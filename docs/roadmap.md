@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-The first five milestones and the first three parts of phase 6 have working prototypes. The compiler still targets a subset of Go.
+The first five milestones and the first four parts of phase 6 have working prototypes. The compiler still targets a subset of Go.
 
 ## 1. Go SSA to standalone WebAssembly
 
@@ -74,9 +74,11 @@ Each batch extends the same direct Go SSA to Wasm pipeline. Compare results with
 
 [Run Pipeline](https://go-wyvern.github.io/go2wasm/play/?example=channels). `Pipeline(4)` returns `30`. Save the module and call `Pipeline(10)` to get `385`. Both work without external events. Rebuild linked hosts and guests together for ABI v4.
 
-### Planned batches
+### 6.4 Compatibility checks and portable library sources
 
-- **6.4 Compatibility checks**. Organize runnable tests by language feature. Expand standard library coverage and track compilation failures, runtime failures and semantic differences separately.
+The [compatibility report](compatibility.md) separates import coverage, exported names, differential tests and upstream fixtures. It compares 44 language cases in standalone modules and linked guests with native Go and runs 22 groups of library behavior tests. Fixes include generic `unsafe` layout, nested shifts, empty string slices and panic diagnostics. The CLI, Go SDK and browser Worker support printed output.
+
+Of the 141 top-level Go 1.26.0 single-file run fixtures, 78 produced matching results. Further work includes runtime APIs, diagnostic detail, deep recursion and packages that rely on reflection.
 
 ### Future performance work
 

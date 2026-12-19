@@ -6,6 +6,8 @@
 
 <!-- guide-body -->
 
+**Phase 6.4 bundles portable library sources and adds reproducible compatibility checks.** The [standard library example](https://go-wyvern.github.io/go2wasm/play/?example=stdlib) uses `slices`, `strconv`, `math` and `fmt`. The [compatibility report](compatibility.md) separates import checks, exported names and execution tests.
+
 **Phase 6.3 adds channels and `select` to the cooperative scheduler.** In [Pipeline](https://go-wyvern.github.io/go2wasm/play/?example=channels) a goroutine receives work and returns results through a buffered channel. The compiled Wasm includes the scheduler, so the program runs without external events. The browser builds and executes in separate Workers. Saved modules skip compilation. Rebuild linked hosts and guests together for ABI v4.
 
 ## 1. The problem

@@ -10,7 +10,7 @@ The CLI and browser compiler both call the SDK in the root Go package. **Wasm by
 
 ## 1. Package map
 
-Seven internal packages support standalone modules and dynamic linking.
+Eight internal packages support standalone modules and dynamic linking.
 
 ```text
 go2wasm/
@@ -31,6 +31,7 @@ go2wasm/
 │   ├── linker/         versioned contracts and compatibility checks
 │   ├── runtime/        allocator, GC, slices, strings, maps, channels and events
 │   ├── frontend/       Go sources → typed Go SSA
+│   ├── stdlib/         bundled library sources, generators and inventory
 │   ├── codegen/        SSA functions → Wasm functions
 │   ├── wasm/           module model, opcodes and binary encoding
 │   └── engine/         execution of existing Wasm bytes
@@ -40,6 +41,7 @@ go2wasm/
 │   ├── language/       generics, UTF-8, maps and complex arithmetic
 │   ├── link/           shared counter and script callbacks
 │   ├── memory/         interior pointers, slices, GC and bounds checks
+│   ├── stdlib/         sorting, statistics and console output
 │   ├── standalone/     native Go and Wasm comparison
 │   └── unwind/         recover a panic and update a named result
 └── docs/               English and Chinese guides, GitHub Pages
@@ -55,6 +57,12 @@ Tests live beside the code they exercise. As the project grows, shared input pro
 | `frontend.BuildPackage` | Entry files, sources by import path and an optional host contract | Root SSA package and its dependency graph, or diagnostics |
 | `codegen.Lower` | Go SSA | Wasm functions, memory declaration and start entry |
 | `wasm.Encode` | Wasm module model | A Wasm binary |
+
+The CLI and browser embed portable Go 1.26.0 source via `internal/stdlib`. Explicit SDK dependencies take precedence over ordinary bundled packages. The emitter keeps dependency initializers and follows SSA operands, closures and interface methods to discover reachable functions. A small set of private math operations lowers to Wasm instructions. Dense integer tables can use one copy from a passive data segment into each fresh mutable array.
+
+The frontend resolves `print` and `println` before lowering them, so locally declared functions with those names keep their meaning. A host holds a byte slice in its static roots. Linked guests find it through shared memory, or use their own buffer with an older host. After a successful call, the Go SDK and Web Worker read the slice through `__go2wasm_output` and clear its length. Standalone Wasm still has no imports.
+
+See [compatibility and reproduction](compatibility.md) for the package inventory, upstream fixtures and known differences.
 
 Directory inputs use `js/wasm` build constraints with cgo disabled. A file input selects that file alone. The CLI finds the nearest `go.mod`, resolves the current module and local `replace` directives, then searches `vendor`, `GOROOT` and `GOPATH` source directories. Resolution is offline. A package found on disk still needs to fit the supported Go subset.
 

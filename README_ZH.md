@@ -4,11 +4,13 @@
 
 go2wasm 是一个纯 Go 编译器，提供命令行工具和 SDK，能从 Go SSA 直接生成 WebAssembly。同一份 Wasm 文件可以在 Go 应用和浏览器中运行。编译过程只使用 Go 库，无需 LLVM、LLD、Binaryen、cgo 或外部编译进程。
 
-**第六阶段 · 6.3。** 打开[在线编辑器](https://go-wyvern.github.io/go2wasm/play/?lang=zh)，点击「运行」即可编译 Go 源码并执行。也可以[直接运行已经编译好的模块](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=wasm)。两条路径都在浏览器本地完成。
+**第六阶段 · 6.4。** 打开[在线编辑器](https://go-wyvern.github.io/go2wasm/play/?lang=zh)，点击「运行」即可编译 Go 源码并执行。也可以[直接运行已经编译好的模块](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=wasm)。两条路径都在浏览器本地完成。
+
+[试用标准库示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=stdlib)。`Score(7)` 用 `slices` 排序，打印均值 `5.75`，返回 `6`。离线 SDK 在 Go 1.26.0 的 176 个公开标准库包中通过了 44 个包的导入与初始化检查。[兼容性清单](docs/zh-CN/compatibility.md)列出具体 API 限制和 Go 官方样本结果。
 
 试试[通道与 select 示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=channels)。一个 goroutine 从无缓冲通道接收数字，计算平方。调用方用 `select` 发送任务，同时从有缓冲通道收集结果。`Pipeline(4)` 返回 `30`，把参数改成 `10` 就能得到 `385`，无需重新编译。也可以试试[异常恢复](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=unwind)和[泛型与路径计数](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=walk)。
 
-**从 ABI v1、v2 或 v3 升级时，请用同一版编译器重建宿主与脚本。** 6.3 采用 ABI v4，让宿主和脚本共享调度器和通道操作。旧版独立 Wasm 仍可直接运行。
+**从 ABI v1、v2 或 v3 升级时，请用同一版编译器重建宿主与脚本。** 6.4 沿用 6.3 引入的 ABI v4，让宿主和脚本共享调度器和通道操作。旧版独立 Wasm 仍可直接运行。
 
 ## 在浏览器中运行
 
@@ -115,6 +117,8 @@ CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
 调度器每次只执行一个任务。任务可以调用 `runtime.Gosched()` 主动让出执行权。`event.Wait(1)` 只在收到事件 1 时恢复，请仅在任务或回调中使用 `event.Wait`。[事件声明](event/event.go)供 Go 工具识别，用标准 Go 编译器构建的程序如果调用这些函数，会触发 panic。
 
 ## 离线解析导入包
+
+CLI、Go SDK 和 Web Worker 共用内置源码。SDK 可用 `Engine.Packages` 显式提供依赖，普通包优先采用调用方提供的源码。CLI 对内置包直接使用随编译器分发的版本。设置 `engine.Output = os.Stdout` 或在浏览器的 `run` 参数中传入 `onOutput`，即可接收打印内容。
 
 命令行从入口递归查找依赖，依次使用最近的 `go.mod`、指向本地目录的 `replace`、`vendor`、GOROOT 和 GOPATH。目录输入按 js/wasm 的构建条件筛选文件，并关闭 cgo。解析器不会下载依赖，也不执行完整的 Go 模块版本选择。可用的标准库和其他依赖都受当前 Go 语法子集限制。
 

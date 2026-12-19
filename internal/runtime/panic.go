@@ -32,7 +32,17 @@ func faultMessage(code int) errorString {
 	case faultSlice:
 		return prefix + "slice bounds out of range"
 	case faultMakeSlice:
-		return prefix + "makeslice: len or cap out of range"
+		return prefix + "makeslice: len out of range"
+	case faultMakeSliceCap:
+		return prefix + "makeslice: cap out of range"
+	case faultUnsafeSliceLen:
+		return prefix + "unsafe.Slice: len out of range"
+	case faultUnsafeSliceNil:
+		return prefix + "unsafe.Slice: ptr is nil and len is not zero"
+	case faultUnsafeStringLen:
+		return prefix + "unsafe.String: len out of range"
+	case faultUnsafeStringNil:
+		return prefix + "unsafe.String: ptr is nil and len is not zero"
 	case faultNilMap:
 		return prefix + "assignment to entry in nil map"
 	case faultUnhashable:
@@ -54,6 +64,27 @@ func faultMessage(code int) errorString {
 	default:
 		return prefix + "invalid memory address or nil pointer dereference"
 	}
+}
+
+// The typed runtime cannot depend on strconv, which itself uses runtime
+// errors. Nonnegative wasm32 lengths have at most ten decimal digits.
+func decimalLength(n int) string {
+	var buf [10]byte
+	i := len(buf)
+	for {
+		i--
+		buf[i] = '0' + byte(n%10)
+		n /= 10
+		if n == 0 {
+			return string(buf[i:])
+		}
+	}
+}
+
+func newArrayPanic(have, want int) *any {
+	msg := "runtime error: cannot convert slice with length " + decimalLength(have) +
+		" to array or pointer to array with length " + decimalLength(want)
+	return newPanic(errorString(msg), 0)
 }
 
 // Use a distinct cell even for a re-panic of the same interface. Consuming

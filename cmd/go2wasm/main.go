@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/go-wyvern/go2wasm"
+	"github.com/go-wyvern/go2wasm/internal/stdlib"
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
 )
@@ -187,6 +188,7 @@ func integerBits(arg string) (uint64, error) {
 }
 
 func run(engine *go2wasm.Engine, host, module []byte, name string, args []string, events []event, out io.Writer) error {
+	engine.Output = out
 	params := make([]uint64, len(args))
 	for i, arg := range args {
 		n, err := integerBits(arg)
@@ -286,7 +288,7 @@ func readSources(input, hostImport string) (map[string][]byte, map[string]map[st
 	for len(pending) > 0 {
 		name := pending[0]
 		pending = pending[1:]
-		if packages[name] != nil || name == "runtime" || name == "github.com/go-wyvern/go2wasm/event" || (hostImport != "" && name == hostImport) {
+		if packages[name] != nil || stdlib.Has(name) || name == "runtime" || name == "github.com/go-wyvern/go2wasm/event" || (hostImport != "" && name == hostImport) {
 			continue
 		}
 		if modules == nil {

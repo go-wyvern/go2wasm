@@ -13,7 +13,7 @@ async function bytes(input, signal) {
   throw new TypeError('Expected Wasm bytes, a Blob or a URL')
 }
 
-function channel(url, name, signal) {
+function channel(url, name, signal, onOutput) {
   signal?.throwIfAborted()
   const worker = new Worker(url, { name })
   let serial = 0
@@ -36,7 +36,7 @@ function channel(url, name, signal) {
     stop(new Error(event.message || `Failed to start ${name}`))
   }
   worker.onmessageerror = () => stop(new Error(`Invalid response from ${name}`))
-  worker.onmessage = ({ data: { id, value, error } }) => {
+  worker.onmessage = ({ data: { id, value, error, output } }) => {
     const request = pending.get(id)
     if (!request) return
     pending.delete(id)
@@ -46,7 +46,12 @@ function channel(url, name, signal) {
       request.reject(failure)
       stop(failure)
     } else {
-      request.resolve(value)
+      try {
+        if (output) onOutput?.(output)
+        request.resolve(value)
+      } catch (err) {
+        request.reject(err)
+      }
     }
   }
 
@@ -74,7 +79,7 @@ export async function compile({ files, packages, mode, hostPath, host, signal })
 
 // A supplied module is authoritative. A failed fetch, validation or link
 // must never silently switch to compiling a different program.
-export async function run({ wasm, files, packages, host, entry = 'main', args = [], signal, onProgress }) {
+export async function run({ wasm, files, packages, host, entry = 'main', args = [], signal, onProgress, onOutput }) {
   signal?.throwIfAborted()
   if (host !== undefined) host = await bytes(host, signal)
   if (wasm === undefined) {
@@ -86,7 +91,7 @@ export async function run({ wasm, files, packages, host, entry = 'main', args = 
   }
 
   onProgress?.('run')
-  const runtime = channel(new URL('./runtime.worker.js', import.meta.url), 'go2wasm-runtime', signal)
+  const runtime = channel(new URL('./runtime.worker.js', import.meta.url), 'go2wasm-runtime', signal, onOutput)
   try {
     // Send a copy so the caller can reuse, download or cache the same bytes.
     const result = await runtime.send({ op: 'start', wasm, host, entry, args })

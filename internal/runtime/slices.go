@@ -44,8 +44,16 @@ func header(p, base, length, capacity uint32) uint32 {
 }
 
 func makeSlice(length, capacity, stride uint32) uint32 {
-	if length > capacity || capacity > 0x7fffffff || (stride != 0 && capacity > (heapMax-16)/stride) {
+	limit := uint32(0x7fffffff)
+	if stride != 0 {
+		limit = (heapMax - heapHeader - 16) / stride
+	}
+	if length > limit {
 		store(fault, faultMakeSlice)
+		return 0
+	}
+	if length > capacity || capacity > limit {
+		store(fault, faultMakeSliceCap)
 		return 0
 	}
 	// Allocate the header and storage together. Keep the data 8-byte aligned

@@ -53,6 +53,7 @@ func Count(start int32) int32 {
 const sourceExamples = new Map([
   ['walk', ['Walk', 2]],
   ['unwind', ['Timeout', 0]],
+  ['stdlib', ['Score', 7]],
   ['channels', ['Pipeline', 4]],
 ])
 
@@ -69,6 +70,8 @@ function status(label, state = 'idle') {
 
 function resetOutput() {
   status(text('Ready', '就绪'))
+  $('console').hidden = true
+  $('console').textContent = ''
   $('result').className = ''
   $('result').textContent = empty
   $('compile-time').textContent = empty
@@ -260,6 +263,10 @@ $('execute').onsubmit = async event => {
     session = await run({
       wasm: binary, files, entry: $('entry').value.trim(), args: parseArgs($('args').value),
       signal: controller.signal,
+      onOutput(chunk) {
+        $('console').hidden = false
+        $('console').textContent += chunk
+      },
       onProgress(phase) {
         if (phase === 'run') {
           running = performance.now()

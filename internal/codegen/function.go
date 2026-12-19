@@ -14,6 +14,7 @@ type emitter struct {
 	wasm.Function
 	unwindState
 	*program
+	tables            map[*ssa.Alloc]tableInit
 	locals            map[ssa.Value]int
 	tuples            map[ssa.Value][]int
 	roots             map[int]int // Wasm local index → byte offset in this shadow frame
@@ -57,7 +58,11 @@ func (e *emitter) function(fn *ssa.Function) error {
 	}
 	// Allocate up front because a Phi can refer to a later block's result.
 	for _, block := range fn.Blocks {
-		for _, inst := range block.Instrs {
+		for i := 0; i < len(block.Instrs); i++ {
+			inst := block.Instrs[i]
+			if alloc, ok := inst.(*ssa.Alloc); ok {
+				i += e.matchTable(alloc, block.Instrs[i+1:])
+			}
 			v, ok := inst.(ssa.Value)
 			if !ok {
 				continue
@@ -303,12 +308,7 @@ func (e *emitter) value(v ssa.Value) error {
 	case *ssa.Slice:
 		return e.slice(x)
 	case *ssa.SliceToArrayPointer:
-		if err := e.load(x.X); err != nil {
-			return err
-		}
-		a := x.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Array)
-		e.i32(int(a.Len()))
-		e.helper("asArray")
+		return e.sliceToArray(x)
 	default:
 		return fmt.Errorf("unsupported SSA instruction %T", v)
 	}

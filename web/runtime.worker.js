@@ -1,5 +1,20 @@
 // No Go compiler, wasm_exec.js or application APIs in the execution worker.
-let program
+let program, parentExports
+
+// A generated program owns its output buffer. Reset its length after
+// each call, and recreate the views in case linear memory has grown.
+function drain(exports) {
+  if (typeof exports?.__go2wasm_output !== 'function') return ''
+  const address = exports.__go2wasm_output() >>> 0
+  const buffer = exports.memory.buffer
+  const header = new DataView(buffer, address, 12)
+  const length = header.getUint32(4, true)
+  if (length > header.getUint32(8, true)) throw new Error('Invalid output length')
+  if (!length) return ''
+  const bytes = new Uint8Array(buffer, header.getUint32(0, true), length)
+  header.setUint32(4, 0, true)
+  return new TextDecoder().decode(bytes)
+}
 
 async function start(wasm, host) {
   const module = await WebAssembly.compile(wasm)
@@ -12,7 +27,8 @@ async function start(wasm, host) {
       throw new Error('Expected a go2wasm ABI v4 guest for this host')
     }
     const { instance } = await WebAssembly.instantiate(host)
-    imports.host = instance.exports
+    parentExports = instance.exports
+    imports.host = parentExports
   }
   program = (await WebAssembly.instantiate(module, imports)).exports
 }
@@ -30,7 +46,8 @@ self.onmessage = async ({ data: { id, op, wasm, host, entry, args } }) => {
     if (!Array.isArray(args) || args.length !== fn.length) {
       throw new Error(`${entry} expects ${fn.length} arguments`)
     }
-    self.postMessage({ id, value: fn(...args) })
+    const value = fn(...args)
+    self.postMessage({ id, value, output: drain(parentExports) + drain(program) })
   } catch (error) {
     self.postMessage({ id, error: error.message || String(error) })
   }

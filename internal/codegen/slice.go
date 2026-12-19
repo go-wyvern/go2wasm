@@ -5,6 +5,7 @@ import (
 	"go/types"
 
 	"github.com/go-wyvern/go2wasm/internal/abi"
+	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
 )
@@ -19,10 +20,10 @@ func (e *emitter) sliceWord(v ssa.Value, offset int) error {
 }
 
 func (e *emitter) makeSlice(x *ssa.MakeSlice) error {
-	if err := e.count(x.Len); err != nil {
+	if err := e.checkedCount(x.Len, runtime.FaultMakeSlice); err != nil {
 		return err
 	}
-	if err := e.count(x.Cap); err != nil {
+	if err := e.checkedCount(x.Cap, runtime.FaultMakeSliceCap); err != nil {
 		return err
 	}
 	e.i32(abi.Size(x.Type().Underlying().(*types.Slice).Elem()))
@@ -55,7 +56,7 @@ func (e *emitter) slice(x *ssa.Slice) error {
 	for i, bound := range []ssa.Value{x.Low, x.High, x.Max} {
 		switch {
 		case bound != nil:
-			if err := e.count(bound); err != nil {
+			if err := e.checkedCount(bound, runtime.FaultSlice); err != nil {
 				return err
 			}
 		case i == 0:
@@ -73,9 +74,48 @@ func (e *emitter) slice(x *ssa.Slice) error {
 	return nil
 }
 
+func (e *emitter) sliceToArray(x *ssa.SliceToArrayPointer) error {
+	if err := e.load(x.X); err != nil {
+		return err
+	}
+	n := int(x.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Array).Len())
+	e.i32(n)
+	e.helper("asArray")
+	if e.fn == nil {
+		return nil
+	}
+	// The shared helper reports a bounds fault. Consume it here, while
+	// both lengths are available, without extending the host/guest ABI.
+	e.checkFault = false
+	e.word(runtime.Fault)
+	e.Code.Op(wasm.If, wasm.Empty)
+	e.clearWord(runtime.Fault)
+	e.i32(runtime.Pending)
+	if err := e.sliceWord(x.X, 4); err != nil {
+		return err
+	}
+	e.i32(n)
+	e.Code.Op(wasm.Call)
+	e.Code.Index(e.indices[e.panicFn.Pkg.Func("newArrayPanic")])
+	e.Code.Mem(wasm.I32Store, 2, 0)
+	e.acceptPanic(1)
+	e.Code.Op(wasm.End)
+	return nil
+}
+
 func (e *emitter) builtin(name string, args []ssa.Value) error {
 	if len(args) == 0 {
 		return fmt.Errorf("unsupported builtin %s", name)
+	}
+	switch name {
+	case "Sizeof", "Alignof", "Offsetof":
+		return e.unsafeLayout(name, args)
+	case "Add":
+		return e.unsafeAdd(args[0], args[1])
+	case "StringData", "SliceData":
+		return e.sliceWord(args[0], 0)
+	case "String", "Slice":
+		return e.unsafeView(name, args[0], args[1])
 	}
 	if name == "complex" || name == "real" || name == "imag" {
 		return e.complexBuiltin(name, args)
@@ -112,4 +152,94 @@ func (e *emitter) builtin(name string, args []ssa.Value) error {
 		return nil
 	}
 	return fmt.Errorf("unsupported builtin %s", name)
+}
+
+// The frontend passes the unevaluated operand's type on a typed nil
+// pointer. Field indices include the path through promoted fields.
+func (e *emitter) unsafeLayout(name string, args []ssa.Value) error {
+	t := args[0].Type().Underlying().(*types.Pointer).Elem()
+	n, err := storageSize(t)
+	if err != nil {
+		return err
+	}
+	switch name {
+	case "Alignof":
+		n = int(abi.Sizes.Alignof(t))
+	case "Offsetof":
+		n = 0
+		for _, index := range args[1:] {
+			s := t.Underlying().(*types.Struct)
+			i := int(index.(*ssa.Const).Int64())
+			n += abi.FieldOffset(s, i)
+			t = s.Field(i).Type()
+		}
+	}
+	e.i32(n)
+	return nil
+}
+
+// unsafe.Add accepts signed offsets, including negative displacements.
+// Narrow only to the target's pointer width.
+func (e *emitter) unsafeAdd(p, offset ssa.Value) error {
+	if err := e.load(p); err != nil {
+		return err
+	}
+	if err := e.load(offset); err != nil {
+		return err
+	}
+	if abi.Size(offset.Type()) == 8 {
+		e.Code.Op(wasm.I32WrapI64)
+	}
+	e.Code.Op(wasm.I32Add)
+	return nil
+}
+
+// unsafe.Slice and unsafe.String borrow existing storage. Reuse subSlice
+// for the header, whose first two words also represent a string. The base
+// stays rooted across allocation and a nil pointer with zero length gives
+// a nil slice or the empty string.
+func (e *emitter) unsafeView(name string, p, length ssa.Value) error {
+	stride := 1
+	badLen, badNil := runtime.FaultUnsafeStringLen, runtime.FaultUnsafeStringNil
+	if name == "Slice" {
+		stride = abi.Size(p.Type().Underlying().(*types.Pointer).Elem())
+		badLen, badNil = runtime.FaultUnsafeSliceLen, runtime.FaultUnsafeSliceNil
+	}
+	if err := e.checkedCount(length, badLen); err != nil {
+		return err
+	}
+	n, base := e.scratch(), e.scratch()
+	e.local(wasm.LocalTee, n)
+	e.i32(0)
+	e.Code.Op(wasm.I32LtS)
+	e.guard(badLen)
+	if err := e.load(p); err != nil {
+		return err
+	}
+	e.local(wasm.LocalTee, base)
+	e.Code.Op(wasm.I32Eqz)
+	e.local(wasm.LocalGet, n)
+	e.Code.Op(wasm.I32Eqz, wasm.I32Eqz, wasm.I32And)
+	e.guard(badNil)
+	if stride != 0 {
+		// Check before multiplying to avoid wrapping a wasm32 address.
+		e.local(wasm.LocalGet, n)
+		e.i32(0)
+		e.local(wasm.LocalGet, base)
+		e.Code.Op(wasm.I32Sub)
+		if stride != 1 {
+			e.i32(stride)
+			e.Code.Op(wasm.I32DivU)
+		}
+		e.Code.Op(wasm.I32GtU)
+		e.guard(badLen)
+	}
+	e.local(wasm.LocalGet, base)
+	e.local(wasm.LocalGet, n)
+	e.i32(0)
+	e.local(wasm.LocalGet, n)
+	e.local(wasm.LocalGet, n)
+	e.i32(stride)
+	e.helper("subSlice")
+	return nil
 }

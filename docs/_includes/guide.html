@@ -1,11 +1,11 @@
-{% assign body = content | split: '<!-- guide-body -->' | last | replace: 'href="roadmap.md"', 'href="roadmap.html"' | replace: 'href="architecture.md"', 'href="architecture.html"' %}
+{% assign body = content | split: '<!-- guide-body -->' | last | replace: 'href="roadmap.md"', 'href="roadmap.html"' | replace: 'href="architecture.md"', 'href="architecture.html"' | replace: 'href="compatibility.md"', 'href="compatibility.html"' %}
 <div class="wrap doc-grid">
   <aside class="toc" hidden>
     <strong>{% if zh %}本页目录{% else %}On this page{% endif %}</strong>
     <nav aria-label="{% if zh %}章节{% else %}Sections{% endif %}"></nav>
   </aside>
   <article class="prose">
-    <span class="status">{% if zh %}第六阶段 · 6.3{% else %}Phase 6.3{% endif %}</span>
+    <span class="status">{% if zh %}第六阶段 · 6.4{% else %}Phase 6.4{% endif %}</span>
     <h1>{{ title }}</h1>
     {% if body contains '<!-- flow-start -->' %}
       {{ body | split: '<!-- flow-start -->' | first }}
@@ -21,6 +21,8 @@
       {% elsif file == 'design.html' %}
         <a class="next" href="{{ home }}architecture.html">{% if zh %}架构设计{% else %}Architecture{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
       {% elsif file == 'architecture.html' %}
+        <a class="next" href="{{ home }}compatibility.html">{% if zh %}兼容性{% else %}Compatibility{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+      {% elsif file == 'compatibility.html' %}
         <a class="next" href="{{ home }}roadmap.html">{% if zh %}开发路线{% else %}Roadmap{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
       {% else %}
         <a class="next" href="{{ home }}use-cases.html">{% if zh %}应用场景{% else %}Use cases{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>

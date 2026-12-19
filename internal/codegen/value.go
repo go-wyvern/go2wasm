@@ -14,7 +14,9 @@ import (
 func scalar(t types.Type) (byte, error) {
 	if b, ok := t.Underlying().(*types.Basic); ok {
 		switch b.Kind() {
-		case types.Bool, types.UntypedBool, types.Int, types.Uint, types.Uintptr, types.Int8, types.Uint8, types.Int16, types.Uint16, types.Int32, types.Uint32:
+		// The inner expression in x << (1 << n) can retain
+		// its untyped integer kind until SSA converts the shift count.
+		case types.UntypedInt, types.UntypedRune, types.Bool, types.UntypedBool, types.Int, types.Uint, types.Uintptr, types.Int8, types.Uint8, types.Int16, types.Uint16, types.Int32, types.Uint32, types.UnsafePointer, types.UntypedNil:
 			return wasm.I32, nil
 		case types.Int64, types.Uint64:
 			return wasm.I64, nil
@@ -40,6 +42,10 @@ func (e *emitter) load(v ssa.Value) error {
 		return e.callback(fn)
 	}
 	if g, ok := v.(*ssa.Global); ok {
+		if g == e.console {
+			e.consoleAddress()
+			return nil
+		}
 		addr, defined := e.globals[g]
 		if !defined {
 			return fmt.Errorf("unknown global %v", g)
@@ -57,7 +63,8 @@ func (e *emitter) load(v ssa.Value) error {
 	if isComplex(c.Type()) {
 		return e.complexConst(c)
 	}
-	if c.IsNil() && (reference(c.Type()) || isFunc(c.Type())) {
+	// SSA may leave both operands of unsafe.Pointer(nil) == nil untyped.
+	if c.IsNil() || (c.Type() == types.Typ[types.UntypedNil] && c.Value == nil) {
 		e.i32(0)
 		return nil
 	}
@@ -112,6 +119,11 @@ func (e *emitter) integer(t byte, n int64) {
 }
 
 func (e *emitter) convert(v ssa.Value, target types.Type) error {
+	// The type checker permits conversions between unsafe.Pointer and
+	// typed pointers or uintptr. All three are wasm32 addresses.
+	if isUnsafePointer(v.Type()) || isUnsafePointer(target) {
+		return e.load(v)
+	}
 	if isString(v.Type()) || isString(target) {
 		return e.stringConvert(v, target)
 	}

@@ -13,8 +13,13 @@ import (
 
 	"github.com/go-wyvern/go2wasm/internal/abi"
 	"github.com/go-wyvern/go2wasm/internal/runtime"
+	"github.com/go-wyvern/go2wasm/internal/stdlib"
+	"golang.org/x/tools/go/ast/astutil"
 	"golang.org/x/tools/go/ssa"
 )
+
+// ConsolePath is reserved for the print and println implementation.
+const ConsolePath = "internal/console"
 
 // EventPath names the event intrinsics shared by type checking and lowering.
 const EventPath = "github.com/go-wyvern/go2wasm/event"
@@ -51,7 +56,7 @@ func BuildPackage(files map[string][]byte, packages map[string]map[string][]byte
 		if hostPath == "" {
 			hostPath = "host"
 		}
-		if _, exists := packages[hostPath]; exists || hostPath == "runtime" || hostPath == EventPath {
+		if _, exists := packages[hostPath]; exists || hostPath == "runtime" || hostPath == EventPath || hostPath == ConsolePath {
 			return nil, fmt.Errorf("conflicting host import path %q", hostPath)
 		}
 		if _, err := i.declarations(hostPath, hostAPI); err != nil {
@@ -104,6 +109,10 @@ func (i *importer) Import(path string) (*types.Package, error) {
 		return pkg, nil
 	}
 	switch path {
+	case "unsafe":
+		i.checked[path] = types.Unsafe
+		i.prog.CreatePackage(types.Unsafe, nil, nil, true)
+		return types.Unsafe, nil
 	case "runtime":
 		pkg, err := i.source(path, runtime.PanicSources(), true, true)
 		if err != nil {
@@ -114,12 +123,19 @@ func (i *importer) Import(path string) (*types.Package, error) {
 	case EventPath:
 		return i.declarations(path, eventAPI)
 	}
-	files, ok := i.sources[path]
-	if !ok {
+	files, provided := i.sources[path]
+	if path == ConsolePath && provided {
+		return nil, fmt.Errorf("reserved import path %q", path)
+	}
+	if !provided {
+		files = stdlib.Files(path)
+	}
+	if files == nil {
 		return nil, fmt.Errorf("no source for import %q", path)
 	}
 	i.checked[path] = nil
-	pkg, err := i.source(path, files, false, true)
+	private := !provided && (path == "math" || path == "math/bits")
+	pkg, err := i.source(path, files, private, true)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -185,22 +201,35 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 		}
 		files = append(files, f)
 	}
-	info := &types.Info{
-		Types:        make(map[ast.Expr]types.TypeAndValue),
-		Defs:         make(map[*ast.Ident]types.Object),
-		Uses:         make(map[*ast.Ident]types.Object),
-		Implicits:    make(map[ast.Node]types.Object),
-		Instances:    make(map[*ast.Ident]types.Instance),
-		Scopes:       make(map[ast.Node]*types.Scope),
-		Selections:   make(map[*ast.SelectorExpr]*types.Selection),
-		FileVersions: make(map[*ast.File]string),
+	newInfo := func() *types.Info {
+		return &types.Info{
+			Types:        make(map[ast.Expr]types.TypeAndValue),
+			Defs:         make(map[*ast.Ident]types.Object),
+			Uses:         make(map[*ast.Ident]types.Object),
+			Implicits:    make(map[ast.Node]types.Object),
+			Instances:    make(map[*ast.Ident]types.Instance),
+			Scopes:       make(map[ast.Node]*types.Scope),
+			Selections:   make(map[*ast.SelectorExpr]*types.Selection),
+			FileVersions: make(map[*ast.File]string),
+		}
 	}
-
+	info := newInfo()
 	conf := types.Config{Sizes: abi.Sizes, Importer: i}
 	pkg, err := conf.Check(path, fset, files, info)
 	if err != nil {
 		return nil, err
 	}
+	// Resolve builtins before lowering so local declarations named print or
+	// println retain normal Go semantics. Let go/types and SSA build the
+	// variadic argument slice, including for go and deferred calls.
+	if lowerPrint(fset, files, info) {
+		info = newInfo()
+		pkg, err = conf.Check(path, fset, files, info)
+		if err != nil {
+			return nil, err
+		}
+	}
+	prepareLayouts(info)
 	result := i.prog.CreatePackage(pkg, files, info, importable)
 	i.order = append(i.order, result)
 	return result, nil
@@ -443,4 +472,79 @@ func (d declarations) expr(t types.Type) (string, error) {
 		return "func" + sig, err
 	}
 	return "", fmt.Errorf("unsupported host type %s", t)
+}
+
+// Lower only references resolved to the two universe builtins. Keep the
+// argument expressions in their original order and evaluate each once.
+func lowerPrint(fset *token.FileSet, files []*ast.File, info *types.Info) bool {
+	builtins := map[*ast.Ident]string{}
+	used := map[string]bool{}
+	for id := range info.Defs {
+		used[id.Name] = true
+	}
+	for id, obj := range info.Uses {
+		used[id.Name] = true
+		if b, ok := obj.(*types.Builtin); ok && (b.Name() == "print" || b.Name() == "println") {
+			builtins[id] = "P" + b.Name()[1:]
+		}
+	}
+	if len(builtins) == 0 {
+		return false
+	}
+	name := "_go2wasmConsole"
+	for used[name] {
+		name += "_"
+	}
+	for _, f := range files {
+		needed := false
+		ast.Inspect(f, func(n ast.Node) bool {
+			c, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			id, _ := ast.Unparen(c.Fun).(*ast.Ident)
+			method := builtins[id]
+			if method == "" {
+				return true
+			}
+			needed = true
+			selector := func(n string) ast.Expr {
+				return &ast.SelectorExpr{X: &ast.Ident{Name: name, NamePos: id.Pos()}, Sel: &ast.Ident{Name: n, NamePos: id.Pos()}}
+			}
+			c.Fun = selector(method)
+			// Preserve statically known header shapes before boxing as any.
+			// A nil map, a nil interface and a nil slice print differently.
+			for i, arg := range c.Args {
+				var format string
+				t := info.TypeOf(arg)
+				if _, generic := types.Unalias(t).(*types.TypeParam); generic {
+					continue
+				}
+				switch u := t.Underlying().(type) {
+				case *types.Basic:
+					if u.Kind() == types.UnsafePointer {
+						format = "Address"
+					} else if _, ok := types.Unalias(t).(*types.Named); ok {
+						format = strings.ToUpper(u.Name()[:1]) + u.Name()[1:]
+					} else {
+						continue
+					}
+				case *types.Slice:
+					format = "Slice"
+				case *types.Chan, *types.Signature, *types.Pointer, *types.Map:
+					format = "Address"
+				case *types.Interface:
+					format = "Interface"
+				default:
+					continue
+				}
+				c.Args[i] = &ast.CallExpr{Fun: selector(format), Lparen: arg.Pos(), Args: []ast.Expr{arg}, Rparen: arg.End() - 1}
+			}
+			return true
+		})
+		if needed {
+			astutil.AddNamedImport(fset, f, name, ConsolePath)
+		}
+	}
+	return true
 }

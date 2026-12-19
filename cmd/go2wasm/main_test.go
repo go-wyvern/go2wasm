@@ -220,3 +220,25 @@ func TestHelp(t *testing.T) {
 		}
 	}
 }
+
+func TestStandardOutput(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeFile(t, "main.go", `package main
+import "fmt"
+func init(){println(1)}
+func main(){
+    type Count int
+    type Text string
+    println(Text("count"), Count(7))
+    defer println("done")
+    defer println((chan int)(nil),[]int(nil),(map[string]int)(nil),(func())(nil),any(nil))
+    print("η")
+    fmt.Printf(" %04d\n",42)
+    println := func(){fmt.Println(true)}
+    println()
+}`)
+	const want = "1\ncount 7\nη 0042\ntrue\n0x0 [0/0]0x0 0x0 0x0 (0x0,0x0)\ndone\n"
+	checkCLI(t, want, "run", "main.go")
+	checkCLI(t, "", "build", "-o", "main.wasm", "main.go")
+	checkCLI(t, want, "run", "main.wasm")
+}

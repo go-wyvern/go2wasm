@@ -21,4 +21,9 @@ const (
 	faultSendClosed
 	faultCloseNil
 	faultCloseClosed
+	faultMakeSliceCap
+	faultUnsafeSliceLen
+	faultUnsafeSliceNil
+	faultUnsafeStringLen
+	faultUnsafeStringNil
 )

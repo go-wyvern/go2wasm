@@ -2,6 +2,7 @@ package go2wasm_test
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"runtime"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/go-wyvern/go2wasm"
 	memrt "github.com/go-wyvern/go2wasm/internal/runtime"
+	"github.com/go-wyvern/go2wasm/testdata/stdlib"
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 )
@@ -476,6 +478,151 @@ func DeferredNil() (stage int) {
 		}
 	}
 	gcCheck(t, m, "DeferredNil", 2)
+}
+
+//go:embed testdata/stdlib/library.go
+var librarySource string
+
+func TestLibraryCompatibility(t *testing.T) {
+	m := gcModule(t, librarySource)
+	for _, probe := range []struct {
+		name   string
+		native func() uint32
+	}{
+		{"Binary", stdlib.Binary},
+		{"Records", stdlib.Records},
+		{"Checksums", stdlib.Checksums},
+		{"Patterns", stdlib.Patterns},
+		{"Parse", stdlib.Parse},
+		{"Durations", stdlib.Durations},
+		{"Text", stdlib.Text},
+
+		{"Unicode", stdlib.Unicode},
+		{"Collections", stdlib.Collections},
+		{"Iterators", stdlib.Iterators},
+		{"Errors", stdlib.Errors},
+		{"Streams", stdlib.Streams},
+		{"Numbers", stdlib.Numbers},
+		{"Paths", stdlib.Paths},
+		{"Encodings", stdlib.Encodings},
+		{"Complex", stdlib.Complex},
+		{"Synchronization", stdlib.Synchronization},
+		{"ReadWriteLock", stdlib.ReadWriteLock},
+		{"Condition", stdlib.Condition},
+		{"Once", stdlib.Once},
+		{"SharedMap", stdlib.SharedMap},
+		{"Containers", stdlib.Containers},
+	} {
+		t.Run(probe.name, func(t *testing.T) {
+			want := probe.native()
+			if want == 0 {
+				t.Fatal("native reference failed")
+			}
+			gcCheck(t, m, probe.name, uint64(want))
+		})
+	}
+}
+
+func TestUnsafe(t *testing.T) {
+	m := gcModule(t, `package test
+import ("runtime"; "unsafe")
+type rec struct { tag byte; value int32 }
+type ptr unsafe.Pointer
+var root ptr
+func Layout() bool {
+    var r rec
+    return unsafe.Sizeof(unsafe.Pointer(nil))==4 && unsafe.Sizeof(uintptr(0))==4 &&
+        unsafe.Alignof(r)==4 && unsafe.Offsetof(r.value)==4 && unsafe.Sizeof(r)==8
+}
+type inner[T any] struct { x T; tail byte }
+type outer[T any] struct { tag int32; inner[T] }
+func layout[T any](p *outer[T], f func() T) uintptr {
+    return unsafe.Sizeof(f())+unsafe.Alignof(p.x)+unsafe.Offsetof(p.tail)+unsafe.Offsetof(p.inner.tail)
+}
+func GenericLayout() bool {
+    return layout[uint16](nil,func() uint16 { panic("evaluated layout operand") })==2+2+6+2 &&
+        layout[uint32](nil,func() uint32 { panic("evaluated layout operand") })==4+4+8+4
+}
+func Pointer() bool {
+    a:=[2]int32{3,3}
+    p:=unsafe.Pointer(&a[1])
+    off:=int64(-4)
+    q:=unsafe.Add(p,off)
+    m:=map[unsafe.Pointer]int{p:1,q:2}
+    return p!=q && q==unsafe.Pointer(&a[0]) && m[p]==1 && m[q]==2 &&
+        unsafe.Pointer(uintptr(q)+unsafe.Sizeof(a[0]))==p &&
+        unsafe.Pointer(nil)==nil && unsafe.Pointer(uintptr(0))==nil
+}
+func save() {
+    r:=&rec{value:42}
+    root=ptr(unsafe.Add(unsafe.Pointer(r),unsafe.Offsetof(r.value)))
+}
+func Interior() bool {
+    save()
+    runtime.GC()
+    return *(*int32)(root)==42
+}
+func Views() bool {
+    b:=[]byte("boat")
+    a:=unsafe.Slice(&b[1],uint64(2))
+    a[1]='o'
+    s:=unsafe.String(unsafe.SliceData(b),uint16(len(b)))
+    runtime.GC()
+    return s=="boot" && unsafe.StringData(s)==&b[0] && len(a)==2 && cap(a)==2 &&
+        unsafe.SliceData(a)==&b[1] && string(unsafe.Slice(unsafe.StringData(s),len(s)))==s
+}
+func EmptySuffix() bool {
+    s:=string([]byte("hello"))[1:][2:]
+    end:=s[len(s):]
+    runtime.GC()
+    return end=="" && unsafe.StringData(end)==unsafe.StringData(s) &&
+        unsafe.StringData(end[:])==unsafe.StringData(s)
+}
+func Empty() bool {
+    z:=unsafe.Slice(new(struct{}),3)
+    return len(z)==3 && cap(z)==3 && unsafe.SliceData(z)!=nil &&
+        unsafe.Slice((*byte)(nil),0)==nil && unsafe.SliceData([]byte(nil))==nil &&
+        unsafe.SliceData([]byte{})!=nil && unsafe.String(nil,0)==""
+}`)
+	for _, name := range []string{"Layout", "GenericLayout", "Pointer", "Interior", "Views", "Empty", "EmptySuffix"} {
+		gcCheck(t, m, name, 1)
+	}
+}
+
+func TestSliceLengthRecovery(t *testing.T) {
+	m := gcModule(t, `package test
+import ("runtime"; "unsafe")
+func reason(which int, n int64) (msg string) {
+    defer func() { if err,ok:=recover().(runtime.Error); ok { msg=err.Error() } }()
+    switch which {
+    case 0: _=make([]byte,n)
+    case 1: _=make([]byte,1,n)
+    case 2: _=unsafe.Slice(new(uint32),n)
+    case 3: _=unsafe.String(new(byte),n)
+    case 4: _=unsafe.Slice((*struct{})(nil),n)
+    case 5: _=unsafe.String(nil,n)
+    case 6: _=(*[120]byte)(make([]byte,n))
+    case 7: _=[120]byte([]byte(nil))
+    }
+    return ""
+}
+func Check() bool {
+    const prefix="runtime error: "
+    for _,n:=range []int64{-1,1<<32} {
+        if reason(0,n)!=prefix+"makeslice: len out of range" ||
+            reason(1,n)!=prefix+"makeslice: cap out of range" ||
+            reason(2,n)!=prefix+"unsafe.Slice: len out of range" ||
+            reason(3,n)!=prefix+"unsafe.String: len out of range" { return false }
+    }
+    return reason(1,0)==prefix+"makeslice: cap out of range" &&
+        reason(2,1<<30)==prefix+"unsafe.Slice: len out of range" &&
+        reason(4,1)==prefix+"unsafe.Slice: ptr is nil and len is not zero" &&
+        reason(5,1)==prefix+"unsafe.String: ptr is nil and len is not zero" &&
+        reason(6,11)==prefix+"cannot convert slice with length 11 to array or pointer to array with length 120" &&
+        reason(7,0)==prefix+"cannot convert slice with length 0 to array or pointer to array with length 120" &&
+        reason(6,120)==""
+}`)
+	gcCheck(t, m, "Check", 1)
 }
 
 func TestChannelSchedule(t *testing.T) {

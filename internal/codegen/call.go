@@ -69,6 +69,9 @@ func (e *emitter) call(x *ssa.Call) error {
 	}
 	id, ok := e.indices[fn]
 	if !ok {
+		if handled, err := e.mathIntrinsic(fn, c.Args); handled {
+			return err
+		}
 		if fn.Pkg != nil && fn.Pkg.Pkg.Path() == frontend.EventPath {
 			if err := e.load(c.Args[0]); err != nil {
 				return err
@@ -91,6 +94,10 @@ func (e *emitter) call(x *ssa.Call) error {
 			default:
 				return fmt.Errorf("unsupported event operation %s", fn)
 			}
+			return nil
+		}
+		if fn.Pkg != nil && fn.Pkg.Pkg.Path() == "runtime" && fn.Name() == "Breakpoint" {
+			e.Code.Op(wasm.Unreachable)
 			return nil
 		}
 		if name := runtimeHelperName(fn); name != "" {

@@ -45,12 +45,18 @@ func subString(s, lo, hi uint32) uint32 {
 		store(fault, faultSlice)
 		return 0
 	}
-	if hi == lo {
-		return 0
+	if lo == 0 && hi == load(s+4) {
+		return s
+	}
+	n := hi - lo
+	if n == 0 {
+		// An empty suffix must not point one byte past the allocation.
+		// Retain the input base, as for a zero-capacity subslice.
+		lo = 0
 	}
 	out := alloc(8)
 	store(out, load(s)+lo)
-	store(out+4, hi-lo)
+	store(out+4, n)
 	return out
 }
 

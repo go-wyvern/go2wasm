@@ -160,3 +160,23 @@ func TestCompileErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestStandardLibrary(t *testing.T) {
+	data := submit(t, map[string]any{"files": map[string]any{"main.go": `package main
+import("fmt";"math";"strconv")
+func Show() int {s:=strconv.Itoa(int(math.Sqrt(49)));fmt.Print("Go ",s);return len(s)}
+`}})
+	exports := instantiate(data, map[string]any{})
+	if exports.Call("Show").Int() != 1 {
+		t.Fatal("incorrect string length")
+	}
+	ptr := exports.Call("__go2wasm_output").Int()
+	mem := exports.Get("memory").Get("buffer")
+	header := js.Global().Get("DataView").New(mem, ptr, 12)
+	data = js.Global().Get("Uint8Array").New(mem, header.Call("getUint32", 0, true), header.Call("getUint32", 4, true))
+	b := make([]byte, data.Length())
+	js.CopyBytesToGo(b, data)
+	if string(b) != "Go 7" {
+		t.Fatalf("output = %q", b)
+	}
+}

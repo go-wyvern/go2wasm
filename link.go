@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"math"
 	"slices"
 	"strings"
@@ -21,6 +22,7 @@ import (
 // Only link mutually trusted code. Calls and lifecycle operations are serialized.
 type Host struct {
 	mu       sync.Mutex
+	output   io.Writer
 	rt       wazero.Runtime
 	mod      api.Module
 	contract linker.Contract
@@ -42,7 +44,7 @@ type instance struct {
 }
 
 // NewHost instantiates a saved host. Package initialization runs once.
-func (*Engine) NewHost(ctx context.Context, module []byte) (*Host, error) {
+func (e *Engine) NewHost(ctx context.Context, module []byte) (*Host, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -60,7 +62,11 @@ func (*Engine) NewHost(ctx context.Context, module []byte) (*Host, error) {
 		rt.Close(ctx)
 		return nil, fmt.Errorf("host ABI does not match its runtime")
 	}
-	return &Host{rt: rt, mod: mod, contract: c, guests: make(map[*Guest]struct{})}, nil
+	if err := engine.Flush(ctx, mod, e.Output); err != nil {
+		rt.Close(ctx)
+		return nil, err
+	}
+	return &Host{output: e.Output, rt: rt, mod: mod, contract: c, guests: make(map[*Guest]struct{})}, nil
 }
 
 // Load checks the contract and imports before any guest initializer runs.
@@ -88,7 +94,7 @@ func (h *Host) Load(ctx context.Context, module []byte) (*Guest, error) {
 		}
 		inst.id = id
 	}
-	if _, err := h.invoke(ctx, inst.mod.ExportedFunction(linker.Open), nil); err != nil {
+	if _, err := h.invoke(ctx, inst.mod, inst.mod.ExportedFunction(linker.Open), nil); err != nil {
 		return nil, err
 	}
 	g := &Guest{host: h, instance: inst}
@@ -182,13 +188,13 @@ func (h *Host) call(ctx context.Context, mod api.Module, name string, args []uin
 	if err != nil {
 		return nil, err
 	}
-	return h.invoke(ctx, fn, params)
+	return h.invoke(ctx, mod, fn, params)
 }
 
 // The executing instruction may be in a different module from the entry
 // function. Interrupt the entire group on cancellation, and join the hook
 // before releasing the host lock so it cannot cancel a later call.
-func (h *Host) invoke(ctx context.Context, fn api.Function, params []uint64) ([]uint64, error) {
+func (h *Host) invoke(ctx context.Context, mod api.Module, fn api.Function, params []uint64) ([]uint64, error) {
 	var stop func() bool
 	var done chan struct{}
 	if ctx.Done() != nil {
@@ -200,6 +206,12 @@ func (h *Host) invoke(ctx context.Context, fn api.Function, params []uint64) ([]
 		})
 	}
 	result, err := fn.Call(ctx, params...)
+	if err == nil {
+		err = engine.Flush(ctx, h.mod, h.output)
+	}
+	if err == nil && mod != nil && mod != h.mod {
+		err = engine.Flush(ctx, mod, h.output)
+	}
 	if stop != nil && !stop() {
 		<-done
 		err = ctx.Err()
@@ -225,7 +237,7 @@ func (g *Guest) Close(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, err := h.invoke(ctx, g.mod.ExportedFunction(linker.Close), nil); err != nil {
+	if _, err := h.invoke(ctx, nil, g.mod.ExportedFunction(linker.Close), nil); err != nil {
 		return err
 	}
 	delete(h.guests, g)
@@ -301,6 +313,6 @@ func (h *Host) dispatch(ctx context.Context, mod api.Module, id uint32, value fl
 	if err != nil {
 		return err
 	}
-	_, err = h.invoke(ctx, fn, params)
+	_, err = h.invoke(ctx, mod, fn, params)
 	return err
 }

@@ -89,6 +89,9 @@ const (
 	F64Le  byte = 0x65
 	F64Ge  byte = 0x66
 
+	I32Clz      byte = 0x67
+	I32Ctz      byte = 0x68
+	I32Popcnt   byte = 0x69
 	I32Add      byte = 0x6a
 	I32Sub      byte = 0x6b
 	I32Mul      byte = 0x6c
@@ -102,6 +105,10 @@ const (
 	I32Shl      byte = 0x74
 	I32ShrS     byte = 0x75
 	I32ShrU     byte = 0x76
+	I32Rotl     byte = 0x77
+	I64Clz      byte = 0x79
+	I64Ctz      byte = 0x7a
+	I64Popcnt   byte = 0x7b
 	I64Add      byte = 0x7c
 	I64Sub      byte = 0x7d
 	I64Mul      byte = 0x7e
@@ -115,6 +122,7 @@ const (
 	I64Shl      byte = 0x86
 	I64ShrS     byte = 0x87
 	I64ShrU     byte = 0x88
+	I64Rotl     byte = 0x89
 	F32Neg      byte = 0x8c
 	F32Add      byte = 0x92
 	F32Sub      byte = 0x93
@@ -124,6 +132,11 @@ const (
 	F32Max      byte = 0x97
 	F64Abs      byte = 0x99
 	F64Neg      byte = 0x9a
+	F64Ceil     byte = 0x9b
+	F64Floor    byte = 0x9c
+	F64Trunc    byte = 0x9d
+	F64Nearest  byte = 0x9e
+	F64Sqrt     byte = 0x9f
 	F64Add      byte = 0xa0
 	F64Sub      byte = 0xa1
 	F64Mul      byte = 0xa2
@@ -145,6 +158,11 @@ const (
 	F64ConvertI64S byte = 0xb9
 	F64ConvertI64U byte = 0xba
 	F64PromoteF32  byte = 0xbb
+
+	I32ReinterpretF32 byte = 0xbc
+	I64ReinterpretF64 byte = 0xbd
+	F32ReinterpretI32 byte = 0xbe
+	F64ReinterpretI64 byte = 0xbf
 
 	TruncSat byte = 0xfc // prefix for non-trapping float-to-integer conversions
 

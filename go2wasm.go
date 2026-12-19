@@ -1,8 +1,13 @@
 // Package go2wasm compiles a subset of Go directly to WebAssembly.
 package go2wasm
 
+import "io"
+
 // Engine compiles Go source and runs Wasm. Live instances belong to the caller.
 type Engine struct {
+	// Output receives buffered print and fmt output after successful calls.
+	// A nil writer discards it. NewHost captures the writer at creation.
+	Output io.Writer
 	// Packages contains selected Go files keyed by import path, then filename.
 	// Dependency packages are shared within one compilation.
 	Packages map[string]map[string][]byte

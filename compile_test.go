@@ -4,12 +4,21 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"go/build"
+	"go/parser"
+	"go/token"
 	"math"
+	"math/bits"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-wyvern/go2wasm"
+	"github.com/go-wyvern/go2wasm/internal/stdlib"
 )
 
 func ExampleEngine_Compile() {
@@ -86,6 +95,9 @@ func TestLargeModule(t *testing.T) {
 
 func TestUnsupportedPrograms(t *testing.T) {
 	e := go2wasm.New()
+	if _, err := e.Compile("hidden.go", []byte("package p; func hidden(){println(1)}")); err == nil {
+		t.Fatal("accepted private console accessor as an entry point")
+	}
 	if _, err := e.CompileFiles(nil); err == nil {
 		t.Fatal("accepted empty input")
 	}
@@ -95,8 +107,6 @@ func TestUnsupportedPrograms(t *testing.T) {
 		"func Test() int { return 1<<32 }",
 		"func Test(c <-chan int) { c<-1 }",
 		"func Test(c chan<- int) { select { case <-c: default: } }",
-		"func Test() { println(1) }",
-		"func init() { println(1) }",
 		"import \"fmt\"",
 	} {
 		if m, err := e.Compile("case.go", []byte("package test\n"+src+"\nfunc OK() {}")); err == nil || m != nil {
@@ -1081,4 +1091,399 @@ func Choice() int {
 	// Both cases are always ready. Catch a fixed source-order preference
 	// without imposing a particular sequence or ratio on the scheduler.
 	gcCheck(t, m, "Choice", 3)
+}
+
+// The portable math routines can differ from native assembly by a few
+// ulps. Check signs of zero, infinities, and the NaN class separately.
+func TestCompileMath(t *testing.T) {
+	unary := map[string]func(float64) float64{
+		"Abs": math.Abs, "Acos": math.Acos, "Acosh": math.Acosh,
+		"Asin": math.Asin, "Asinh": math.Asinh, "Atan": math.Atan, "Atanh": math.Atanh,
+		"Cbrt": math.Cbrt, "Ceil": math.Ceil, "Cos": math.Cos, "Cosh": math.Cosh,
+		"Erf": math.Erf, "Erfc": math.Erfc, "Erfcinv": math.Erfcinv, "Erfinv": math.Erfinv,
+		"Exp": math.Exp, "Exp2": math.Exp2, "Expm1": math.Expm1, "Floor": math.Floor, "Gamma": math.Gamma,
+		"J0": math.J0, "J1": math.J1, "Log": math.Log, "Log10": math.Log10, "Log1p": math.Log1p,
+		"Log2": math.Log2, "Logb": math.Logb, "Round": math.Round, "RoundToEven": math.RoundToEven,
+		"Sin": math.Sin, "Sinh": math.Sinh, "Sqrt": math.Sqrt, "Tan": math.Tan, "Tanh": math.Tanh,
+		"Trunc": math.Trunc, "Y0": math.Y0, "Y1": math.Y1,
+	}
+	binary := map[string]func(float64, float64) float64{
+		"Atan2": math.Atan2, "Copysign": math.Copysign, "Dim": math.Dim, "Hypot": math.Hypot,
+		"Max": math.Max, "Min": math.Min, "Mod": math.Mod, "Nextafter": math.Nextafter,
+		"Pow": math.Pow, "Remainder": math.Remainder,
+	}
+	var src strings.Builder
+	src.WriteString(`package test
+import "math"
+func Other(x float64) (float64,float64,float64,float64,float64,float64,float64,float64,float64,float64) {
+    f,n:=math.Frexp(x)
+    l,s:=math.Lgamma(x)
+    a,b:=math.Sincos(x)
+    i,r:=math.Modf(x)
+    return math.Ldexp(f,n),float64(math.Ilogb(x)),l,float64(s),a,b,i,r,math.Jn(4,x),math.Yn(4,x)
+}
+func Apply(f func(float64)float64,x float64)float64{return f(x)}
+func Special() bool {
+    inf,nan:=math.Inf(1),math.NaN()
+    return math.MaxInt==2147483647 && math.MaxUint==4294967295 &&
+        math.IsInf(math.Max(nan,inf),1) && math.IsNaN(nan) &&
+        math.Signbit(math.Copysign(0,-1)) && math.Pow10(3)==1000 &&
+        math.Float32bits(math.Nextafter32(0,1))==1 && Apply(math.Sqrt,9)==3 &&
+        math.FMA(1+0x1p-40,1-0x1p-40,-1)==-0x1p-80
+}
+func Raw(x uint64) (uint64,uint32){
+    return math.Float64bits(math.Float64frombits(x)), math.Float32bits(math.Float32frombits(uint32(x)))
+}
+`)
+	for name := range unary {
+		fmt.Fprintf(&src, "func %s(x float64) float64 { return math.%s(x) }\n", name, name)
+	}
+	for name := range binary {
+		fmt.Fprintf(&src, "func %s(x,y float64) float64 { return math.%s(x,y) }\n", name, name)
+	}
+	m := gcModule(t, src.String())
+	gcCheck(t, m, "Special", 1)
+	for _, x := range []uint64{0x8000000080000000, 0x7ff800007fc000ad, 0x0123456789abcdef} {
+		got, err := m.ExportedFunction("Raw").Call(t.Context(), x)
+		if err != nil || !slices.Equal(got, []uint64{x, uint64(uint32(x))}) {
+			t.Fatalf("Raw(%x) = %x, %v", x, got, err)
+		}
+	}
+	check := func(name string, args []float64, want ...float64) {
+		t.Helper()
+		var params []uint64
+		for _, x := range args {
+			params = append(params, math.Float64bits(x))
+		}
+		got, err := m.ExportedFunction(name).Call(t.Context(), params...)
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("%s%v = %v, %v", name, args, got, err)
+		}
+		for i, x := range want {
+			y := math.Float64frombits(got[i])
+			if got[i] == math.Float64bits(x) || math.IsNaN(x) && math.IsNaN(y) {
+				continue
+			}
+			if x == 0 || math.IsInf(x, 0) || !(math.Abs(x-y) <= math.Abs(x)*1e-13) {
+				t.Errorf("%s%v[%d] = %g, want %g", name, args, i, y, x)
+			}
+		}
+	}
+	for _, x := range []float64{math.Copysign(0, -1), 0.5, -2.5, 3.5, math.Inf(1), math.NaN()} {
+		for name, f := range unary {
+			check(name, []float64{x}, f(x))
+		}
+		for name, f := range binary {
+			check(name, []float64{x, 1.25}, f(x, 1.25))
+		}
+		l, s := math.Lgamma(x)
+		a, b := math.Sincos(x)
+		i, r := math.Modf(x)
+		check("Other", []float64{x}, x, float64(math.Ilogb(x)), l, float64(s), a, b, i, r, math.Jn(4, x), math.Yn(4, x))
+	}
+	for _, x := range []float64{math.SmallestNonzeroFloat64, 1e100, math.MaxFloat64} {
+		check("Sin", []float64{x}, math.Sin(x))
+		check("Logb", []float64{x}, math.Logb(x))
+	}
+}
+
+func TestCompileMathBits(t *testing.T) {
+	m := gcModule(t, `package test
+import ("math/bits";"runtime")
+func Widths(v uint) bool {
+    x,y,z:=uint8(v),uint16(v),uint32(v)
+    h,l:=bits.Mul(v,13)
+    q,r:=bits.Div(h,l,13)
+    sum,c:=bits.Add(v,^v,1)
+    diff,b:=bits.Sub(sum,1,0)
+    return bits.UintSize==32 && bits.LeadingZeros(v)==bits.LeadingZeros32(z) &&
+        bits.TrailingZeros(v)==bits.TrailingZeros32(z) && bits.OnesCount(v)==bits.OnesCount32(z) &&
+        bits.Len(v)==bits.Len32(z) && bits.RotateLeft(v,-7)==uint(bits.RotateLeft32(z,-7)) &&
+        bits.Reverse(v)==uint(bits.Reverse32(z)) && bits.ReverseBytes(v)==uint(bits.ReverseBytes32(z)) &&
+        bits.Len8(x)+bits.LeadingZeros8(x)==8 && bits.Len16(y)+bits.LeadingZeros16(y)==16 &&
+        bits.TrailingZeros8(x)==bits.LeadingZeros8(bits.Reverse8(x)) &&
+        bits.TrailingZeros16(y)==bits.LeadingZeros16(bits.Reverse16(y)) &&
+        bits.OnesCount8(x)==bits.OnesCount32(uint32(x)) && bits.OnesCount16(y)==bits.OnesCount32(uint32(y)) &&
+        bits.RotateLeft8(x,-4)==x<<4|x>>4 && bits.RotateLeft16(y,-8)==bits.ReverseBytes16(y) &&
+        q==v && r==0 && bits.Rem(h,l,13)==0 && c==1 && b==1 && diff==^uint(0)
+}
+func Wide(x uint64,k int) (int,int,int,int,uint64,uint64,uint64) {
+    return bits.Len64(x),bits.LeadingZeros64(x),bits.TrailingZeros64(x),bits.OnesCount64(x),
+        bits.RotateLeft64(x,k),bits.Reverse64(x),bits.ReverseBytes64(x)
+}
+func Arithmetic(x,y uint64)(uint64,uint64,uint64,uint64,uint64,uint64,uint64,uint64,uint64){
+    sum,c:=bits.Add64(x,y,1)
+    diff,b:=bits.Sub64(x,y,1)
+    h,l:=bits.Mul64(x,y)
+    q,r:=bits.Div64(h,l+1,y)
+    return sum,c,diff,b,h,l,q,r,bits.Rem64(x,y,113)
+}
+func Bad(y uint64)(caught bool){
+    defer func(){ _,caught=recover().(runtime.Error) }()
+    bits.Div64(5,0,y)
+    return false
+}`)
+	check := func(name string, args []uint64, want ...uint64) {
+		t.Helper()
+		got, err := m.ExportedFunction(name).Call(t.Context(), args...)
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s(%x) = %x, %v, want %x", name, args, got, err, want)
+		}
+	}
+	for _, x := range []uint64{0, 1, 0x0123456789abcdef, 1 << 63, math.MaxUint64} {
+		check("Widths", []uint64{uint64(uint32(x))}, 1)
+		check("Wide", []uint64{x, math.MaxUint32 - 6}, uint64(bits.Len64(x)), uint64(bits.LeadingZeros64(x)),
+			uint64(bits.TrailingZeros64(x)), uint64(bits.OnesCount64(x)), bits.RotateLeft64(x, -7), bits.Reverse64(x), bits.ReverseBytes64(x))
+		const y = uint64(0x123456789abcdef)
+		sum, c := bits.Add64(x, y, 1)
+		diff, b := bits.Sub64(x, y, 1)
+		h, l := bits.Mul64(x, y)
+		q, r := bits.Div64(h, l+1, y)
+		check("Arithmetic", []uint64{x, y}, sum, c, diff, b, h, l, q, r, bits.Rem64(x, y, 113))
+	}
+	check("Bad", []uint64{0}, 1)
+	check("Bad", []uint64{5}, 1)
+	check("Bad", []uint64{6}, 0)
+}
+
+func TestCompileMathOverride(t *testing.T) {
+	e := go2wasm.New()
+	e.Packages = map[string]map[string][]byte{
+		"math": {"custom.go": []byte(`package math
+func sqrt(x int)int { return x+1 }
+func Sqrt(x int)int { return sqrt(x) }`)},
+	}
+	src := []byte(`package test
+import "math"
+func Run() int { return math.Sqrt(41) }`)
+	mod, err := e.Compile("main.go", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.Call(t.Context(), mod, "Run"); err != nil || !slices.Equal(got, []uint64{42}) {
+		t.Fatalf("explicit math package returned %v, %v", got, err)
+	}
+	e.Packages["math"]["custom.go"] = []byte(`package math
+func sqrt(float64) float64
+func Sqrt(x int)int { return int(sqrt(float64(x))) }`)
+	if _, err := e.Compile("main.go", src); err == nil || !strings.Contains(err.Error(), "external declarations") {
+		t.Fatalf("allowed bodyless declaration in user math package: %v", err)
+	}
+}
+
+func TestCompileAtomic(t *testing.T) {
+	const src = `package test
+import ("runtime"; "sync/atomic")
+func Concurrent() uint32 {
+    var counter atomic.Uint32
+    done := make(chan bool)
+    for range 7 {
+        go func() {
+            for range 10 {
+                counter.Add(1)
+                runtime.Gosched()
+            }
+            done <- true
+        }()
+    }
+    for range 7 { <-done }
+    return counter.Load()
+}
+func Scalars() bool {
+    var b atomic.Bool
+    var x atomic.Int64
+    x.Store(1<<60)
+    return !b.Load() && !b.Swap(true) && b.CompareAndSwap(true,false) &&
+        x.Add(-1)==1<<60-1 && x.And(255)==1<<60-1 && x.Or(256)==255 && x.Swap(42)==511 &&
+        !x.CompareAndSwap(43,22) && x.CompareAndSwap(42,12) && x.Load()==12
+}
+func Pointers() bool {
+    var p atomic.Pointer[int]
+    var v atomic.Value
+    var nilPtr *int
+    i,j:=5,7
+    p.Store(&i)
+    v.Store(nilPtr)
+    runtime.GC()
+    return p.Load()==&i && *p.Swap(&j)==5 && p.CompareAndSwap(&j,nil) && p.Load()==nil &&
+        v.Load()!=nil && v.Load().(*int)==nil && !v.CompareAndSwap(nil,nilPtr) &&
+        v.CompareAndSwap(nilPtr,&i) && v.Swap(nilPtr)==&i
+}
+func Values() bool {
+    var s,v atomic.Value
+    s.Store([]int{42})
+    if s.Swap([]int{4}).([]int)[0]!=42 || s.Load().([]int)[0]!=4 {return false}
+    return v.Load()==nil && !v.CompareAndSwap("","new") && v.CompareAndSwap(nil,"a") &&
+        !v.CompareAndSwap("b","b") && v.CompareAndSwap("a","b") && v.Swap("done")=="b" && v.Load()=="done"
+}
+func Invalid(n int) (caught bool) {
+    defer func() { caught = recover()!=nil }()
+    var v atomic.Value
+    v.Store(1)
+    switch n {
+    case 0: v.Store(nil)
+    case 1: v.Store("wrong")
+    case 2: v.CompareAndSwap(1,"wrong")
+    case 3: v.CompareAndSwap("wrong","wrong")
+    case 4: v.Swap(nil)
+    case 5: v.Swap("wrong")
+    case 6: v.CompareAndSwap(1,nil)
+    case 7:
+        var z atomic.Value
+        z.Store([]int{1})
+        z.CompareAndSwap([]int{1},[]int{2})
+    }
+    return
+}
+`
+	var source strings.Builder
+	source.WriteString(src)
+	widths := []string{"Int32", "Uint32", "Int64", "Uint64", "Uintptr"}
+	for _, name := range widths {
+		fmt.Fprintf(&source, `func Check%[1]s() bool {
+    var p %[2]s
+    atomic.Store%[1]s(&p,3)
+    return atomic.Load%[1]s(&p)==3 && atomic.Swap%[1]s(&p,12)==3 &&
+        !atomic.CompareAndSwap%[1]s(&p,1,2) && atomic.CompareAndSwap%[1]s(&p,12,24) &&
+        atomic.Add%[1]s(&p,5)==29 && atomic.And%[1]s(&p,15)==29 &&
+        atomic.Or%[1]s(&p,16)==13 && p==29
+}
+`, name, strings.ToLower(name))
+	}
+	m := gcModule(t, source.String())
+	for _, name := range widths {
+		gcCheck(t, m, "Check"+name, 1)
+	}
+	for _, name := range []string{"Scalars", "Pointers", "Values"} {
+		gcCheck(t, m, name, 1)
+	}
+	for i := range 8 {
+		got, err := m.ExportedFunction("Invalid").Call(t.Context(), uint64(i))
+		if err != nil || !slices.Equal(got, []uint64{1}) {
+			t.Fatalf("expected recovered panic in Invalid(%d), got %v, %v", i, got, err)
+		}
+	}
+	gcCheck(t, m, "Concurrent", 70)
+}
+
+// TestUpstreamRun is an opt-in survey of trusted, single-file Go test programs.
+// GO2WASM_GO_TEST=/path/to/go/test go test -v -count=1 -run '^TestUpstreamRun$' .
+func TestUpstreamRun(t *testing.T) {
+	dir := os.Getenv("GO2WASM_GO_TEST")
+	if dir == "" {
+		t.Skip("set GO2WASM_GO_TEST to the test directory of a trusted Go 1.26.0 source tree")
+	}
+	version, err := os.ReadFile(filepath.Join(dir, "..", "VERSION"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line, _, _ := strings.Cut(string(version), "\n"); strings.TrimSpace(line) != "go1.26.0" {
+		t.Fatalf("want Go 1.26.0 sources, found %q", line)
+	}
+
+	// Keep previous passes under regression coverage. Log every other
+	// outcome so new implementations can move into this list.
+	baseline := strings.Fields(`
+	235.go alias1.go align.go armimm.go atomicload.go bigalg.go bigmap.go chancap.go clear.go
+	closure1.go closure2.go closure4.go closure7.go complit.go compos.go const3.go const4.go
+	const8.go convT2X.go convert4.go ddd.go decl.go defer.go defernil.go deferprint.go divide.go
+	escape.go escape3.go float_lit.go float_lit2.go floatcmp.go for.go func.go func5.go func6.go
+	func7.go func8.go gc.go gc1.go helloworld.go if.go indirect.go initcomma.go intcvt.go iota.go
+	literal.go literal2.go makeslice.go map.go method.go method3.go method5.go method7.go named.go
+	newexpr.go nilptr2.go noinit.go print.go range.go range3.go range4.go recover1.go rename.go
+	reorder.go reorder2.go shift3.go simassign.go sizeof.go slicecap.go struct0.go turing.go
+	typeswitch1.go unsafe_string.go unsafebuiltins.go utf.go varinit.go zerodivide.go
+	`)
+	target := build.Default
+	target.GOOS, target.GOARCH, target.CgoEnabled = "js", "wasm", false
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var total int
+	counts := map[string]int{}
+	passed := map[string]bool{}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") {
+			continue
+		}
+		src, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first, _, _ := bytes.Cut(src, []byte("\n")); string(bytes.TrimSpace(first)) != "// run" {
+			continue
+		}
+		total++
+		status, reason := upstreamCase(t, target, dir, name, src)
+		counts[status]++
+		if status == "PASS" {
+			passed[name] = true
+		} else {
+			t.Logf("%-9s %s %s", status, name, reason)
+		}
+	}
+	t.Logf("Go 1.26.0 // run  TOTAL=%d BUILD=%d IMPORT=%d COMPILE=%d TRAP=%d TIMEOUT=%d MISMATCH=%d PASS=%d",
+		total, counts["BUILD"], counts["IMPORT"], counts["COMPILE"], counts["TRAP"], counts["TIMEOUT"], counts["MISMATCH"], counts["PASS"])
+	if total != 141 {
+		t.Errorf("expected 141 top-level // run fixtures, found %d", total)
+	}
+	for _, name := range baseline {
+		if !passed[name] {
+			t.Errorf("previously passing upstream test did not pass: %s", name)
+		}
+	}
+}
+
+func upstreamCase(t *testing.T, target build.Context, dir, name string, src []byte) (string, string) {
+	t.Helper()
+	match, err := target.MatchFile(dir, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !match {
+		return "BUILD", "excluded by js/wasm build constraints"
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), name, src, parser.ImportsOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var missing []string
+	for _, imp := range file.Imports {
+		path, err := strconv.Unquote(imp.Path.Value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if path != "runtime" && !stdlib.Has(path) {
+			missing = append(missing, path)
+		}
+	}
+	if len(missing) > 0 {
+		return "IMPORT", strings.Join(missing, ", ")
+	}
+	want, err := os.ReadFile(filepath.Join(dir, strings.TrimSuffix(name, ".go")+".out"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	e := go2wasm.New()
+	var out bytes.Buffer
+	e.Output = &out
+	mod, err := e.Compile(name, src)
+	if err != nil {
+		return "COMPILE", err.Error()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	if _, err := e.Call(ctx, mod, "main"); err != nil {
+		if ctx.Err() != nil {
+			return "TIMEOUT", ctx.Err().Error()
+		}
+		line, _, _ := strings.Cut(err.Error(), "\n")
+		return "TRAP", line
+	}
+	if !bytes.Equal(out.Bytes(), want) {
+		return "MISMATCH", fmt.Sprintf("got %.120q want %.120q", out.Bytes(), want)
+	}
+	return "PASS", ""
 }

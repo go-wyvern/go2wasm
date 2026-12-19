@@ -75,6 +75,7 @@ small { display: block; font-size: 12px; margin-top: 7px; color: var(--muted) }
 #status[data-state=busy] { color: var(--blue) }
 #status[data-state=error], output.error { color: #b32f33 }
 output { display: block; margin: 13px 0 15px; font: bold 33px/1.3 var(--mono); color: var(--blue); white-space: pre-wrap; overflow-wrap: anywhere }
+#console { margin: 0 0 16px; padding: 12px; max-height: 12rem; overflow: auto; border-radius: 9px; background: #f2f6fc; color: #213754; font: 14px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere }
 output.error { font: 14px/1.5 var(--mono); max-height: 185px; overflow: auto }
 dl { border-top: 1px solid var(--line); padding-top: 10px; font-size: 13px; color: var(--muted) }
 dl div { line-height: 2 }

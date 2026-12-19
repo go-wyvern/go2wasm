@@ -6,6 +6,8 @@
 
 <!-- guide-body -->
 
+**6.4 引入离线标准库和可复现的兼容性检查。** [标准库示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=stdlib)使用 `slices`、`strconv`、`math` 和 `fmt`。包初始化、API 名称和运行行为分开验证，结果见[兼容性清单](compatibility.md)。
+
 **6.3 为协作式调度器增加通道和 `select` 支持。** [Pipeline 示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=channels)用一个 goroutine 接收任务，通过有缓冲通道返回结果。编译出的 Wasm 自带调度器，无需外部事件。浏览器在不同的 Worker 中编译和执行，加载已有模块时跳过编译。动态链接采用 ABI v4，升级时请重建宿主和脚本。
 
 ## 一、要解决的问题

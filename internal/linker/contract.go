@@ -17,6 +17,7 @@ const (
 	Guest    = "guest"
 	Prefix   = "__go2wasm_"
 	Dispatch = Prefix + "dispatch"
+	Output   = Prefix + "output"
 	Open     = Prefix + "open"
 	Close    = Prefix + "close"
 )

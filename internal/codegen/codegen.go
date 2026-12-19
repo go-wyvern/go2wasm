@@ -42,6 +42,8 @@ type program struct {
 	literals           map[string]int
 	literalGlobal      int
 	stringHeaders      []int
+	console            *ssa.Global
+	consoleAddr        int
 	zeroBase, zeroSize int // shared immutable zero value for aggregate constants
 }
 
@@ -134,10 +136,20 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 			if size > abi.MaxBytes-end-runtime.ShadowBytes {
 				return m, fmt.Errorf("static data exceeds linear memory limit")
 			}
+			if unit.Pkg.Path() == frontend.ConsolePath && name == "buf" {
+				p.console = v
+				p.consoleAddr = end
+			}
 			p.globals[v] = end
 			end += (max(1, size) + 7) &^ 7
 			memory = true
 		}
+	}
+	// A host without print can still invoke a callback that prints.
+	// Reserve a slice header in its traced static region for the group.
+	if contract.Kind == linker.Host && p.console == nil {
+		p.consoleAddr = end
+		end += 16
 	}
 	for _, fn := range funcs {
 		if p.needsMemory(fn) {
@@ -243,6 +255,9 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 	p.firstType = first + len(funcs) + len(p.spawns) + 1
 	if m.TableSize != 0 {
 		p.firstType++ // event dispatch
+	}
+	if p.consoleAddr != 0 {
+		p.firstType++ // console accessor
 	}
 	if p.guest {
 		p.firstType++

@@ -4,11 +4,13 @@
 
 go2wasm is a pure Go compiler, CLI and SDK that translates Go SSA directly to WebAssembly. Run the same Wasm bytes in a Go application or a browser. Compilation uses Go libraries and requires no LLVM, LLD, Binaryen, cgo or subprocess toolchain.
 
-**Phase 6.3.** Open the [playground](https://go-wyvern.github.io/go2wasm/play/) and click Run to compile Go and execute it in your browser. You can also [try a saved module](https://go-wyvern.github.io/go2wasm/play/?example=wasm) without downloading the compiler.
+**Phase 6.4.** Open the [playground](https://go-wyvern.github.io/go2wasm/play/) and click Run to compile Go and execute it in your browser. You can also [try a saved module](https://go-wyvern.github.io/go2wasm/play/?example=wasm) without downloading the compiler.
+
+[Try the standard library example](https://go-wyvern.github.io/go2wasm/play/?example=stdlib). `Score(7)` sorts with `slices`, prints a mean of `5.75` and returns `6`. The offline SDK passed import and initialization checks for 44 of 176 public Go 1.26.0 packages. See the [compatibility report](docs/compatibility.md) for API limits and results on upstream Go programs.
 
 Try [Pipeline](https://go-wyvern.github.io/go2wasm/play/?example=channels). A goroutine squares numbers received over an unbuffered channel. The caller uses `select` to send work and collect results from a buffered channel. `Pipeline(4)` returns `30`. Change the input to `10` to get `385` without recompiling. You can also explore [panic recovery](https://go-wyvern.github.io/go2wasm/play/?example=unwind) or [generics and maps](https://go-wyvern.github.io/go2wasm/play/?example=walk).
 
-**Rebuild linked hosts and guests together when upgrading from ABI v1, v2 or v3.** Phase 6.3 uses ABI v4 for the shared scheduler and channel operations. Existing standalone Wasm files still run directly.
+**Rebuild linked hosts and guests together when upgrading from ABI v1, v2 or v3.** Phase 6.4 retains ABI v4 from phase 6.3 for the shared scheduler and channel operations. Existing standalone Wasm files still run directly.
 
 ## Run in the browser
 
@@ -115,6 +117,8 @@ The SDK dispatches to the selected instance with `guest.Dispatch(ctx, id, value)
 The scheduler runs one task at a time. Use `runtime.Gosched()` to yield voluntarily. A handler waiting for `event.Wait(1)` resumes only on event 1. Only use `event.Wait` inside a scheduled task or handler. The [event declarations](event/event.go) support Go tools. Calling them in code built with the standard Go compiler panics.
 
 ## Resolve imports offline
+
+The CLI, Go SDK and browser Worker share bundled sources. Explicit `Engine.Packages` entries override ordinary bundled packages in the SDK. The CLI uses the bundle for those imports. Set `engine.Output = os.Stdout` in a Go host or pass `onOutput` to the browser's `run` to receive printed text.
 
 The CLI follows reachable imports using the nearest `go.mod`, local directory replacements, `vendor`, GOROOT and GOPATH. Directory inputs use js/wasm file selection with cgo disabled. The resolver does not download packages or perform full Go module version selection. All dependencies, including standard library packages, must fit the supported Go subset.
 

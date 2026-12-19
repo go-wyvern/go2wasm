@@ -40,16 +40,16 @@ func aggregate(t types.Type) bool {
 	return isString(t) || isComplex(t)
 }
 
-// The private SSA defer stack is a pointer to a shared list head. It is
-// the only unsafe.Pointer representation accepted here.
-func deferStackType(t types.Type) bool {
-	n, ok := t.(*types.Named)
-	return ok && n.Obj().Name() == "deferStack" && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "$ssa"
+// Raw pointers, including SSA's internal defer stack, must stay rooted.
+// A uintptr is an integer and does not keep the allocation alive.
+func isUnsafePointer(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Kind() == types.UnsafePointer
 }
 
 func reference(t types.Type) bool {
 	_, ptr := t.Underlying().(*types.Pointer)
-	return ptr || isMap(t) || isChan(t) || aggregate(t) || deferStackType(t)
+	return ptr || isMap(t) || isChan(t) || aggregate(t) || isUnsafePointer(t)
 }
 
 func isFunc(t types.Type) bool {
@@ -118,7 +118,7 @@ func checkStorage(t types.Type, seen map[types.Type]bool) error {
 		}
 		return nil
 	default:
-		if isString(t) || isComplex(t) || deferStackType(t) {
+		if isString(t) || isComplex(t) || isUnsafePointer(t) {
 			return nil
 		}
 		_, err := scalar(t)

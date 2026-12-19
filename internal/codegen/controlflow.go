@@ -54,7 +54,8 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 			e.Code.Op(wasm.End)
 		}
 		e.current = e.starts[block.Index]
-		for _, inst := range block.Instrs {
+		for i := 0; i < len(block.Instrs); i++ {
+			inst := block.Instrs[i]
 			split := e.canSuspend(inst)
 			if split {
 				e.Code.Op(wasm.End)
@@ -64,6 +65,9 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 				return fmt.Errorf("block %d, %s: %w", block.Index, inst, err)
 			}
 			e.faultGuard()
+			if alloc, ok := inst.(*ssa.Alloc); ok {
+				i += e.copyTable(alloc)
+			}
 			if split {
 				e.unwind(e.current)
 			}

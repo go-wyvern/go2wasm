@@ -3,7 +3,9 @@ package go2wasm
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"errors"
+	"fmt"
 	"math"
 	stdruntime "runtime"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-wyvern/go2wasm/internal/runtime"
+	"github.com/go-wyvern/go2wasm/testdata/compat"
 )
 
 // Exercise both directions of object ownership and a real guest → host →
@@ -1160,5 +1163,250 @@ func Setup(){
 				t.Fatalf("event %d left %d at %d", step[0], v, addr)
 			}
 		}
+	}
+}
+
+//go:embed testdata/compat/language.go
+var languageSource []byte
+
+// Compile exactly the source used by Go to build the reference functions.
+// Compare the low word, including negative values. Each standalone call
+// starts fresh, while all guest calls share one persistent runtime.
+func TestLinkLanguageCompatibility(t *testing.T) {
+	e := New()
+	module, err := e.Compile("language.go", languageSource)
+	if err != nil {
+		t.Fatal("standalone compile: ", err)
+	}
+	host, err := e.CompileHost(files("package host"))
+	if err != nil {
+		t.Fatal("host compile: ", err)
+	}
+	guest, err := e.CompileGuest(map[string][]byte{"language.go": languageSource}, host)
+	if err != nil {
+		t.Fatal("guest compile: ", err)
+	}
+	g := loadGuest(t, openHost(t, host), guest)
+	for _, probe := range []struct {
+		name   string
+		native func() int32
+	}{
+		{"Initialization", compat.Initialization},
+		{"NestedShift", compat.NestedShift},
+		{"Constants", compat.Constants},
+		{"ShortCircuit", compat.ShortCircuit},
+		{"NarrowArithmetic", compat.NarrowArithmetic},
+		{"WideArithmetic", compat.WideArithmetic},
+		{"BitClear", compat.BitClear},
+		{"FloatConversion", compat.FloatConversion},
+		{"ComplexNumbers", compat.ComplexNumbers},
+		{"BuiltinBounds", compat.BuiltinBounds},
+		{"ParallelAssignments", compat.ParallelAssignments},
+		{"LabeledControl", compat.LabeledControl},
+		{"Goto", compat.Goto},
+		{"SwitchInit", compat.SwitchInit},
+		{"LoopBindings", compat.LoopBindings},
+		{"RangeBindings", compat.RangeBindings},
+		{"RangeFunction", compat.RangeFunction},
+		{"RangeReturn", compat.RangeReturn},
+		{"RangeString", compat.RangeString},
+		{"ConvertedStrings", compat.ConvertedStrings},
+		{"NewExpression", compat.NewExpression},
+		{"SliceToArray", compat.SliceToArray},
+		{"SharedBacking", compat.SharedBacking},
+		{"Overlap", compat.Overlap},
+		{"ByteCopy", compat.ByteCopy},
+		{"ArrayRange", compat.ArrayRange},
+		{"TaggedStructs", compat.TaggedStructs},
+		{"AggregateComparison", compat.AggregateComparison},
+		{"MapOperations", compat.MapOperations},
+		{"NilValues", compat.NilValues},
+		{"MethodValues", compat.MethodValues},
+		{"PromotedMethods", compat.PromotedMethods},
+		{"TypeSwitch", compat.TypeSwitch},
+		{"TypedNil", compat.TypedNil},
+		{"GenericAlias", compat.GenericAlias},
+		{"GenericFunctionValue", compat.GenericFunctionValue},
+		{"GenericIdentity", compat.GenericIdentity},
+		{"Variadic", compat.Variadic},
+		{"TupleCalls", compat.TupleCalls},
+		{"RecursiveClosure", compat.RecursiveClosure},
+		{"NamedResult", compat.NamedResult},
+		{"Recovery", compat.Recovery},
+		{"ChannelRange", compat.ChannelRange},
+		{"ChannelSelect", compat.ChannelSelect},
+	} {
+		t.Run(probe.name, func(t *testing.T) {
+			want := uint64(uint32(probe.native()))
+			got, err := e.Call(t.Context(), module, probe.name)
+			if err != nil || len(got) != 1 || got[0] != want {
+				t.Errorf("standalone = %v, %v, Go = %d", got, err, want)
+			}
+			checkCall(t, g, probe.name, want)
+		})
+	}
+}
+
+// Use Go literals for values whose types survive a %#v round trip. This
+// exercises the guest's portable fmt against the Go toolchain running the test.
+func TestLinkFormatCompatibility(t *testing.T) {
+	cases := []struct {
+		format string
+		args   []any
+	}{
+		{"%+07d/%#x/%#O/%08b", []any{-456, 42, 8, 5}},
+		{"%#U/%+q/%05c", []any{'猫', "猫", 65}},
+		{"%-5.2s/%q/%# X", []any{"a🐱b", "a\n", []byte{0, 13, 255}}},
+		{"%[1]*.[2]*[3]f/%%", []any{8, 3, 4.125}},
+		{"%#x/%.3g/%+.2f", []any{2.5, 0.0006321, 1.25 - 3i}},
+		{"%v/%#v/%q", []any{[]int{1, -2}, []any{"x", nil, true}, []string{"x", "y"}}},
+		{"%T/%#v", []any{[]byte("hi"), []byte{1, 255}}},
+		{"%d/%t/%s", []any{true, false}},
+	}
+	var src strings.Builder
+	src.WriteString(`package main
+import ("fmt"; "errors")
+type writer struct{ b []byte }
+func (w *writer) Write(p []byte) (int, error) {w.b=append(w.b,p...); return len(p),nil}
+type label int
+func (label) String() string {return "ok"}
+func Writer() bool {
+    var w writer
+    n,err:=fmt.Fprintf(&w,"[%s]",label(0))
+    return n==4 && err==nil && string(w.b)=="[ok]"
+}
+func Wrap() bool {
+    a,b:=errors.New("a"),errors.New("b")
+    err:=fmt.Errorf("%w: %w",a,b)
+    return err.Error()=="a: b" && errors.Is(err,a) && errors.Is(err,b)
+}
+`)
+	for i, c := range cases {
+		want := fmt.Sprintf(c.format, c.args...)
+		fmt.Fprintf(&src, "func Case%d() bool { return fmt.Sprintf(%q, %#v...) == %q }\n", i, c.format, c.args, want)
+	}
+	e := New()
+	host, err := e.CompileHost(files("package host"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := e.CompileGuest(files(src.String()), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := loadGuest(t, openHost(t, host), guest)
+	for i, c := range cases {
+		t.Run(c.format, func(t *testing.T) {
+			checkCall(t, g, fmt.Sprintf("Case%d", i), 1)
+		})
+	}
+	checkCall(t, g, "Writer", 1)
+	checkCall(t, g, "Wrap", 1)
+}
+
+func TestLinkConstantTables(t *testing.T) {
+	const src = `package main
+import "runtime"
+type pair [2]int16
+type row struct { Tag byte; Wide uint64; Delta pair; Valid bool }
+var rows = []row{
+    {7,0xfedcba9876543210,pair{-1, 0x1234},true},
+    {9,0x123456789abcdef0,pair{-3,-4},false},
+}
+func makeTable() []uint32 {return []uint32{0x12345678,0x9abcdef0,0xfedcba98,0x76543210}}
+var a = makeTable()
+var b = []uint32{0x12345678,0x9abcdef0,0xfedcba98,0x76543210}
+func Check() bool {
+    a[0]++
+    c := makeTable()
+    runtime.GC()
+    return a[0] == 0x12345679 && b[0] == 0x12345678 && c[0] == b[0] && &c[0] != &b[0] &&
+        rows[0].Valid && rows[0].Delta[0] == -1 && rows[0].Delta[1] == 0x1234 &&
+        rows[1].Tag == 9 && rows[1].Wide == 0x123456789abcdef0 && !rows[1].Valid
+}
+func change(a *[3]int) { a[0]+=10 }
+func Fallback() bool {
+    a:=new([3]int)
+    p:=&a[0]
+    *p=1
+    a[1]=2
+    a[2]=3
+    *p=7
+    b:=new([3]int)
+    b[0]=1
+    change(b)
+    b[1]=2
+    b[2]=3
+    sparse:=[5]int{3:4,0:2}
+    return a[0]==7 && b[0]==11 && sparse[0]==2 && sparse[1]==0 && sparse[3]==4
+}
+`
+	e := New()
+	host, err := e.CompileHost(files("package host"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := e.CompileGuest(files(src), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Confirm both kinds of literals are packed, including struct padding.
+	for _, pattern := range [][]byte{
+		{0x78, 0x56, 0x34, 0x12, 0xf0, 0xde, 0xbc, 0x9a, 0x98, 0xba, 0xdc, 0xfe, 0x10, 0x32, 0x54, 0x76},
+		{7, 0, 0, 0, 0, 0, 0, 0, 0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe, 0xff, 0xff, 0x34, 0x12, 1, 0, 0, 0, 9},
+	} {
+		if n := bytes.Count(guest, pattern); n != 1 {
+			t.Fatalf("literal %x appears %d times, want once", pattern, n)
+		}
+	}
+	h := openHost(t, host)
+	for range 2 {
+		g := loadGuest(t, h, guest)
+		checkCall(t, g, "Check", 1)
+		checkCall(t, g, "Fallback", 1)
+	}
+}
+
+func TestLinkConsole(t *testing.T) {
+	var out bytes.Buffer
+	e := &Engine{Output: &out}
+	host, err := e.CompileHost(files(`package host
+        func init(){println("ready")}
+        func Send(x int){println(x)}
+        var cb func()
+        func Register(f func()){cb=f}
+        func Fire(){cb()}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := e.CompileGuest(files(`package main
+        import ("host"; "fmt"; "runtime")
+        func init(){fmt.Print("loaded\n")}
+        func Send(n int){print("[");host.Send(n);print("]");host.Register(func(){fmt.Print("callback")})}
+        func Echo(n int){fmt.Printf("echo %d\n",n);runtime.GC()}`), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := e.NewHost(t.Context(), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(t.Context())
+	for range 2 {
+		g := loadGuest(t, h, guest)
+		for _, name := range []string{"Send", "Echo", "Echo"} {
+			if _, err := g.Call(t.Context(), name, 3); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := h.Call(t.Context(), "Fire"); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := "ready\n" + strings.Repeat("loaded\n[3\n]echo 3\necho 3\ncallback", 2); out.String() != want {
+		t.Fatalf("got %q, want %q", out.String(), want)
 	}
 }

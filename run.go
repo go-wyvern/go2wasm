@@ -15,6 +15,6 @@ func (e *Engine) Run(wasm []byte) error {
 // Call invokes an export in a fresh instance. Arguments and results are raw
 // Wasm bits. Values of type i32 and f32 occupy the low word of a uint64.
 // On native targets, cancel ctx to interrupt a running call.
-func (*Engine) Call(ctx context.Context, module []byte, name string, args ...uint64) ([]uint64, error) {
-	return engine.Call(ctx, module, name, args...)
+func (e *Engine) Call(ctx context.Context, module []byte, name string, args ...uint64) ([]uint64, error) {
+	return engine.Call(ctx, e.Output, module, name, args...)
 }

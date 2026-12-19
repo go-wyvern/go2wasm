@@ -15,23 +15,32 @@ const (
 	Reclaimed   = heapFreed
 )
 
-// Shared only at calls and returns. Live panic cells and defer records
-// reside in traced locals or in a suspended task, never in these words.
+// Reserved words in shared linear memory.
 const (
+	// Console is an optional pointer to a []byte in the host's static
+	// GC roots. Older v4 hosts leave this reserved word zero.
+	Console = 240
 	Pending = 124 // panic crossing a call boundary
 )
 
 // Expose fault codes to the emitter while keeping them private in the
 // virtual runtime package imported by user programs.
 const (
-	Fault         = fault
-	FaultNil      = faultNil
-	FaultBounds   = faultBounds
-	FaultAssert   = faultAssert
-	FaultDivide   = faultDivide
-	FaultShift    = faultShift
-	FaultNilFunc  = faultNilFunc
-	FaultMakeChan = faultMakeChan
+	Fault                = fault
+	FaultNil             = faultNil
+	FaultBounds          = faultBounds
+	FaultAssert          = faultAssert
+	FaultDivide          = faultDivide
+	FaultShift           = faultShift
+	FaultNilFunc         = faultNilFunc
+	FaultMakeChan        = faultMakeChan
+	FaultSlice           = faultSlice
+	FaultMakeSlice       = faultMakeSlice
+	FaultMakeSliceCap    = faultMakeSliceCap
+	FaultUnsafeSliceLen  = faultUnsafeSliceLen
+	FaultUnsafeSliceNil  = faultUnsafeSliceNil
+	FaultUnsafeStringLen = faultUnsafeStringLen
+	FaultUnsafeStringNil = faultUnsafeStringNil
 )
 
 //go:embed fault.go
@@ -43,9 +52,21 @@ var panics []byte
 // PanicSources form the typed runtime package visible to user programs.
 func PanicSources() map[string][]byte {
 	return map[string][]byte{
-		"runtime.go": []byte("package runtime\nfunc GC()\nfunc Gosched()"),
-		"panic.go":   panics,
-		"fault.go":   faults,
+		"runtime.go": []byte(`package runtime
+
+const GOARCH = "wasm"
+const GOOS = "js"
+const Compiler = "go2wasm"
+
+// One Wasm instance runs one cooperative scheduler.
+func NumCPU() int { return 1 }
+func GOMAXPROCS(n int) int { return 1 }
+func KeepAlive(x any) {}
+func Breakpoint()
+func GC()
+func Gosched()`),
+		"panic.go": panics,
+		"fault.go": faults,
 	}
 }
 

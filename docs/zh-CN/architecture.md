@@ -10,7 +10,7 @@
 
 ## 1. 目录与包边界
 
-七个内部包负责独立模块和动态链接。
+八个内部包负责独立模块和动态链接。
 
 ```text
 go2wasm/
@@ -31,6 +31,7 @@ go2wasm/
 │   ├── linker/         版本化的宿主契约及兼容性检查
 │   ├── runtime/        分配器、GC、切片、字符串、map、通道和事件队列
 │   ├── frontend/       Go 源文件 → 带类型的 Go SSA
+│   ├── stdlib/         内置标准库源码、生成器与清单检查
 │   ├── codegen/        SSA 函数 → Wasm 函数
 │   ├── wasm/           模块结构、指令与二进制编码
 │   └── engine/         加载并执行已有 Wasm
@@ -40,6 +41,7 @@ go2wasm/
 │   ├── language/       泛型、UTF-8、map 和复数运算
 │   ├── link/           共享计数器和脚本回调
 │   ├── memory/         内部指针、结构体切片、回收与越界
+│   ├── stdlib/         排序、统计与控制台输出
 │   ├── standalone/     同一程序的原生 Go 与 Wasm 对照
 │   └── unwind/         捕获 panic 并更新命名返回值
 └── docs/               双语文档与 GitHub Pages
@@ -55,6 +57,12 @@ go2wasm/
 | `frontend.BuildPackage` | 入口文件、按导入路径组织的依赖、可选的宿主契约 | SSA 入口包及其依赖图，或诊断信息 |
 | `codegen.Lower` | Go SSA | Wasm 函数、内存声明和启动入口 |
 | `wasm.Encode` | Wasm 模块结构 | Wasm 二进制 |
+
+CLI 和浏览器使用 `internal/stdlib` 内嵌的 Go 1.26.0 可移植源码。Go SDK 的显式依赖优先于普通内置包。编译器保留依赖的初始化函数，并从 SSA 操作数、闭包和接口方法追踪需要生成代码的函数。数学包的少量私有操作直接降为 Wasm 指令。完整、连续的整数常量数组可以从只读数据段批量复制，写入独立可变副本。
+
+类型检查先识别真正的 `print` 与 `println`，避免改写用户同名函数。框架把输出追加到宿主静态区持有的字节切片。脚本通过共享内存找到这份切片，旧宿主上则使用脚本自身的缓冲区。Go SDK 和 Web Worker 在调用成功后通过 `__go2wasm_output` 读取并清空已用长度。独立 Wasm 保持零导入。
+
+[兼容性与复现步骤](compatibility.md)列出了每个内置包的导入结果、上游样本和已知的运行语义差异。
 
 CLI 对目录按 `js/wasm` 构建条件筛选文件并关闭 cgo。单个文件输入只包含指定文件。CLI 从入口目录向上查找最近的 `go.mod`，按当前模块和本地 `replace` 查找依赖，再查找 `vendor`、`GOROOT` 和 `GOPATH` 下的源码。整个过程离线进行。可找到源码的包仍需符合编译器支持的 Go 子集。
 

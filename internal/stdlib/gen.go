@@ -1,0 +1,205 @@
+//go:build ignore
+
+// Regenerate portable sources from an installed Go toolchain. Run from the
+// repository root with GOTOOLCHAIN=go1.26.0 go run ./internal/stdlib/gen.go.
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"go/ast"
+	"go/format"
+	"go/parser"
+	"go/token"
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+)
+
+// Explicit lists keep architecture-specific files and the system runtime
+// out of the bundle. The originals remain available in the pinned GOROOT.
+var packages = map[string]string{
+	"encoding/csv":         "reader writer",
+	"encoding/pem":         "pem",
+	"go/version":           "version",
+	"hash":                 "hash",
+	"hash/adler32":         "adler32",
+	"hash/crc64":           "crc64",
+	"hash/fnv":             "fnv",
+	"internal/gover":       "gover",
+	"regexp":               "backtrack exec onepass regexp",
+	"regexp/syntax":        "compile op_string parse perl_groups prog regexp simplify",
+	"text/scanner":         "scanner",
+	"text/tabwriter":       "tabwriter",
+	"time":                 "time format",
+	"cmp":                  "cmp",
+	"container/list":       "list",
+	"container/ring":       "ring",
+	"container/heap":       "heap",
+	"encoding":             "encoding",
+	"encoding/base32":      "base32",
+	"encoding/base64":      "base64",
+	"encoding/ascii85":     "ascii85",
+	"encoding/binary":      "binary native_endian_little varint",
+	"encoding/hex":         "hex",
+	"errors":               "errors join wrap",
+	"internal/bytealg":     "bytealg compare_generic count_generic equal_generic indexbyte_generic lastindexbyte_generic",
+	"internal/byteorder":   "byteorder",
+	"internal/stringslite": "strings",
+	"internal/strconv":     "atob atoc atof atofeisel atoi ctoa decimal deps ftoa ftoadbox ftoafixed itoa math pow10tab",
+	"io":                   "io multi pipe",
+	"maps":                 "iter maps",
+	"math/cmplx":           "abs asin conj exp isinf isnan log phase polar pow rect sin sqrt tan",
+	"path":                 "match path",
+	"slices":               "iter slices sort zsortanyfunc zsortordered",
+	"sort":                 "search sort slice zsortinterface zsortfunc",
+	"strconv":              "bytealg isprint number quote",
+	"strings":              "builder clone compare iter reader replace search strings",
+	"bytes":                "buffer bytes iter reader",
+	"bufio":                "bufio scan",
+	"sync":                 "oncefunc",
+	"sync/atomic":          "type",
+	"unicode":              "casetables digit graphic letter tables",
+	"unicode/utf16":        "utf16",
+	"unicode/utf8":         "utf8",
+}
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+func main() {
+	if runtime.Version() != "go1.26.0" {
+		panic("use GOTOOLCHAIN=go1.26.0")
+	}
+	for pkg, files := range packages {
+		generate(pkg, files)
+	}
+}
+
+func adapt(path, src string) string {
+	patch := func(from, to string) {
+		if !strings.Contains(src, from) {
+			panic(path + ": missing " + from)
+		}
+		src = strings.ReplaceAll(src, from, to)
+	}
+	cut := func(first, last string) {
+		i, j := strings.Index(src, first), strings.Index(src, last)
+		if i < 0 || j < i {
+			panic(path + ": missing range " + first)
+		}
+		src = src[:i] + src[j:]
+	}
+	switch path {
+	case "time/time":
+		src = "package time\n" + src[strings.Index(src, "type Duration int64"):strings.Index(src, "func (t Time) Add(")]
+	case "time/format":
+		quote := src[strings.Index(src, "func quote("):]
+		src = `package time
+import "errors"
+const runeError = '\uFFFD'
+const runeSelf = 0x80
+const lowerhex = "0123456789abcdef"
+` + quote[:strings.Index(quote, "\n}")+2] + "\n" + src[strings.Index(src, "var errLeadingInt"):]
+	case "text/scanner/scanner":
+		patch(`"os"`, "")
+		patch("fmt.Fprintf(os.Stderr, ", "fmt.Printf(")
+	case "sort/slice":
+		patch(`"internal/reflectlite"`, "")
+		patch("(x any, less", "[S ~[]E,E any](x S, less")
+		patch("rv := reflectlite.ValueOf(x)", "")
+		patch("swap := reflectlite.Swapper(x)", "swap:=func(i,j int){x[i],x[j]=x[j],x[i]}")
+		patch("rv.Len()", "len(x)")
+	case "internal/bytealg/bytealg":
+		cut("import (", "var MaxLen int")
+		patch("func MakeNoZero(n int) []byte", "func MakeNoZero(n int) []byte {return make([]byte,n)}")
+	case "internal/strconv/deps":
+		patch("import \"unsafe\"", "import \"math\"")
+		for _, t := range []string{"32", "64"} {
+			patch("*(*float"+t+")(unsafe.Pointer(&b))", "math.Float"+t+"frombits(b)")
+			patch("*(*uint"+t+")(unsafe.Pointer(&f))", "math.Float"+t+"bits(f)")
+		}
+	case "maps/maps":
+		patch("func clone(m any) any", "")
+		patch("return clone(m).(M)", "out:=make(M,len(m));Copy(out,m);return out")
+	case "encoding/binary/binary":
+		// Keep the fixed-width scalar/slice fast paths, including empty
+		// slices. Unsupported dynamic layouts must return an error.
+		patch(`"reflect"`, "")
+		patch(`"sync"`, "")
+		for _, prefix := range []string{"", "0, ", "", "0, ", "nil, "} {
+			start := strings.Index(src, "// Fallback to reflect-based")
+			end := strings.Index(src[start:], "\n}")
+			src = src[:start] + "return " + prefix + `errors.New("encoding/binary: unsupported data type")` + src[start+end:]
+		}
+		patch("return dataSize(reflect.Indirect(reflect.ValueOf(v)))", "return -1")
+		cut("var structSize sync.Map", "func intDataSize(")
+		patch("intDataSize(data); n != 0", "intDataSize(data); n >= 0")
+		patch("return 0, nil\n}\n\n// ensure", "return -1, nil\n}\n\n// ensure")
+	case "errors/wrap":
+		cut("import (", "func Unwrap(")
+		cut("func As(", "func AsType[")
+		patch("reflectlite.TypeOf(target).Comparable()", "comparableError(target)")
+	case "strings/builder":
+		patch("\"internal/abi\"", "")
+		patch("(*Builder)(abi.NoEscape(unsafe.Pointer(b)))", "b")
+	}
+	return src
+}
+
+func generate(pkg, files string) {
+	imports := map[string]bool{}
+	copyrights := map[string]bool{}
+	var decls bytes.Buffer
+	for _, file := range strings.Fields(files) {
+		path := pkg + "/" + file
+		raw, err := os.ReadFile(filepath.Join(runtime.GOROOT(), "src", path+".go"))
+		must(err)
+		for _, line := range strings.Split(string(raw), "\n") {
+			if strings.HasPrefix(line, "// Copyright ") {
+				copyrights[line] = true
+			}
+		}
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, path+".go", adapt(path, string(raw)), parser.SkipObjectResolution)
+		must(err)
+		for _, imp := range f.Imports {
+			if imp.Name != nil {
+				if imp.Name.Name == "_" {
+					continue
+				}
+				panic(path + ": unexpected alias")
+			}
+			imports[imp.Path.Value] = true
+		}
+		fmt.Fprintf(&decls, "\n// %s.go\n", file)
+		for _, decl := range f.Decls {
+			if d, ok := decl.(*ast.GenDecl); ok && d.Tok == token.IMPORT {
+				continue
+			}
+			must(format.Node(&decls, fset, decl))
+			decls.WriteByte('\n')
+		}
+	}
+	var out bytes.Buffer
+	fmt.Fprintln(&out, "//go:build ignore\n\n// Code generated from Go 1.26.0 by internal/stdlib/gen.go. DO NOT EDIT.")
+	for _, line := range slices.Sorted(maps.Keys(copyrights)) {
+		fmt.Fprintln(&out, line)
+	}
+	fmt.Fprintln(&out, "// See internal/stdlib/LICENSE.go.txt and LICENSE.math.txt for license terms.")
+	fmt.Fprintln(&out, "package", filepath.Base(pkg))
+	for _, imp := range slices.Sorted(maps.Keys(imports)) {
+		fmt.Fprintln(&out, "import", imp)
+	}
+	out.Write(decls.Bytes())
+	src, err := format.Source(out.Bytes())
+	must(err)
+	dir := filepath.Join("internal/stdlib/src", pkg)
+	must(os.MkdirAll(dir, 0755))
+	must(os.WriteFile(filepath.Join(dir, "zportable.go"), src, 0644))
+}

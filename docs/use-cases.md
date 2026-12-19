@@ -32,6 +32,8 @@ Select Save Wasm, open the editor in a new window and load the file you saved. R
 
 The editor accepts multiple Go files from one package or a standalone module. A custom application can supply packages, hosts and events through the [browser SDK](architecture.md). Plan a separate isolation policy for third-party code.
 
+The [sample mean example](https://go-wyvern.github.io/go2wasm/play/?example=stdlib) displays both printed text and a return value. Change an argument to reuse the module, then edit a measurement to trigger compilation. Check the [library inventory and limits](compatibility.md) before porting existing lessons.
+
 ## 3. Trusted plugins and rules in a Go application
 
 Consider a form builder with a stable validation API and many small field rules. Rebuilding the application for each change makes rules difficult to distribute independently.

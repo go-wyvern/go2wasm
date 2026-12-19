@@ -28,7 +28,7 @@ a:focus-visible,button:focus-visible {outline:3px solid #437bff;outline-offset:4
 .bar {height:78px;justify-content:space-between;gap:30px}
 .brand {gap:8px;font-weight:750;font-size:25px;letter-spacing:-.9px}
 .brand:hover {color:inherit}
-.bar nav {gap:34px;height:100%}
+.bar nav {gap:24px;height:100%}
 .bar nav a,.tools a {font-weight:550;font-size:15px}
 .bar nav a {height:100%;position:relative;color:var(--text)}
 .bar nav a:hover,.bar nav a[aria-current] {color:var(--blue)}
@@ -127,7 +127,7 @@ h1,h2,h3 {font-weight:700;line-height:1.14;text-wrap:balance}
 .pipeline span::before,.pipeline span::after {content:"";position:absolute;left:3px;top:17px;height:100%;width:2px;background:#bfd1ff}
 .pipeline span:last-child::before {display:none}
 .pipeline span::after {left:0;width:8px;height:8px;border-radius:100%;background:var(--blue);box-shadow:0 0 0 3px var(--wash)}
-@media (max-width:1050px) {
+@media (max-width:1140px) {
   .wrap {width:91vw}
   .bar nav {gap:19px}
   .hero-grid {min-height:495px}
@@ -137,7 +137,7 @@ h1,h2,h3 {font-weight:700;line-height:1.14;text-wrap:balance}
   .model>div:first-child {padding:29px}
   .models {padding-block:47px 62px}
 }
-@media (max-width:940px) {
+@media (max-width:1030px) {
   .bar {height:66px;gap:12px}
   .tools {gap:16px}
   .github {padding-left:16px}

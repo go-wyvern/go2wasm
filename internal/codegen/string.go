@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 
+	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
 )
@@ -79,11 +80,11 @@ func (e *emitter) subString(x *ssa.Slice) error {
 	}
 	if x.Low == nil {
 		e.i32(0)
-	} else if err := e.count(x.Low); err != nil {
+	} else if err := e.checkedCount(x.Low, runtime.FaultSlice); err != nil {
 		return err
 	}
 	if x.High != nil {
-		if err := e.count(x.High); err != nil {
+		if err := e.checkedCount(x.High, runtime.FaultSlice); err != nil {
 			return err
 		}
 	} else if err := e.sliceWord(x.X, 4); err != nil {

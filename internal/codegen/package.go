@@ -25,7 +25,7 @@ func (p *program) packages() []*ssa.Package {
 			p.table = true
 			return
 		}
-		if pkg.Path() == "runtime" || (p.guest && pkg.Path() == p.hostPath) {
+		if pkg == types.Unsafe || pkg.Path() == "runtime" || (p.guest && pkg.Path() == p.hostPath) {
 			return
 		}
 		deps := slices.Clone(pkg.Imports())
@@ -171,6 +171,12 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 	}
 	for _, pkg := range packages {
 		for _, name := range slices.Sorted(maps.Keys(pkg.Members)) {
+			// A dependency contributes its initializer and the functions
+			// reachable from SSA operands, including methods used via
+			// interfaces. Its other exports are not Wasm entry points.
+			if pkg != p.root && name != "init" {
+				continue
+			}
 			switch m := pkg.Members[name].(type) {
 			case *ssa.Function:
 				// The package contains generic declarations with free type
@@ -218,6 +224,7 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 	// Discover lexical closures, bound method wrappers and method sets
 	// reachable only through boxing a value into an interface.
 	unwind := p.hostPath != ""
+	arrayConversion := false
 	for i := 0; ; i++ {
 		if i == len(funcs) {
 			if !unwind || p.panicFn != nil {
@@ -230,6 +237,9 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 			p.panicFn = pkg.Func("newPanic")
 			p.table = true
 			add(p.panicFn)
+			if arrayConversion {
+				add(pkg.Func("newArrayPanic"))
+			}
 		}
 		fn := funcs[i]
 		for _, child := range fn.AnonFuncs {
@@ -247,6 +257,8 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 					p.table = true
 				}
 				switch x := inst.(type) {
+				case *ssa.SliceToArrayPointer:
+					arrayConversion = true
 				case *ssa.Panic, *ssa.Defer:
 					unwind = true
 				case ssa.CallInstruction:

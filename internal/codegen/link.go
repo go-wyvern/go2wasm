@@ -144,6 +144,11 @@ func (p *program) start(m *wasm.Module, end int, memory bool) {
 			e.helper("initHeap")
 		}
 	}
+	if p.consoleAddr != 0 && !p.guest && p.hostPath != "" {
+		e.i32(runtime.Console)
+		e.i32(p.consoleAddr)
+		e.Code.Mem(wasm.I32Store, 2, 0)
+	}
 	if len(m.Data) > 0 {
 		e.address(end - len(m.Data))
 		e.Code.Op(wasm.GlobalSet)
@@ -177,6 +182,14 @@ func (p *program) start(m *wasm.Module, end int, memory bool) {
 	start := len(m.Imports) + len(m.Functions)
 	m.Start = &start
 	m.Functions = append(m.Functions, e.Function)
+	if p.consoleAddr != 0 {
+		output := emitter{program: p}
+		output.Export = linker.Output
+		output.Results = []byte{wasm.I32}
+		output.consoleAddress()
+		output.Code.Op(wasm.End)
+		m.Functions = append(m.Functions, output.Function)
+	}
 	if p.guest {
 		close := emitter{program: p}
 		close.Export = linker.Close
@@ -311,4 +324,20 @@ func (e *emitter) indirect(c *ssa.CallCommon) error {
 	e.Code.Index(0)
 	e.module.Types = append(e.module.Types, typ)
 	return nil
+}
+
+// Host and guests append to one buffer in program order, even when a call
+// crosses several module boundaries. On a pre-console host, a guest falls
+// back to its own static header, which is traced while it is attached.
+func (e *emitter) consoleAddress() {
+	if !e.guest {
+		e.i32(e.consoleAddr)
+		return
+	}
+	e.word(runtime.Console)
+	e.Code.Op(wasm.If, wasm.I32)
+	e.word(runtime.Console)
+	e.Code.Op(wasm.Else)
+	e.address(e.consoleAddr)
+	e.Code.Op(wasm.End)
 }

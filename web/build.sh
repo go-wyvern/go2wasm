@@ -14,6 +14,7 @@ goroot=$(go env GOROOT)
 cp "$goroot/lib/wasm/wasm_exec.js" "$out/"
 cp examples/language/main.go "$out/walk.go.txt"
 cp examples/unwind/main.go "$out/unwind.go.txt"
+cp examples/stdlib/main.go "$out/stdlib.go.txt"
 cp examples/channels/main.go "$out/channels.go.txt"
 cp web/index.html web/play.css web/play.js docs/assets/mark.svg "$out/"
 cp web/go2wasm.js web/compiler.worker.js web/runtime.worker.js "$out/"
@@ -21,6 +22,8 @@ cp web/go2wasm.js web/compiler.worker.js web/runtime.worker.js "$out/"
 {
     echo "Go"
     cat "$goroot/LICENSE"
+    printf '\nGo 1.26.0 portable library and math sources\n'
+    cat internal/stdlib/LICENSE.go.txt internal/stdlib/LICENSE.math.txt
     for name in golang.org/x/mod golang.org/x/tools github.com/tetratelabs/wazero; do
         dir=$(go list -m -f '{{.Dir}}' "$name")
         printf '\n%s\n' "$name"
