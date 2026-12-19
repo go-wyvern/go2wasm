@@ -10,22 +10,25 @@ The root Go package owns the public API. The CLI is one client of that API. **Wa
 
 ## 1. Package map
 
-Six internal packages implement standalone compilation and execution.
+Seven internal packages support standalone modules and dynamic linking.
 
 ```text
 go2wasm/
 ├── go2wasm.go          Engine and New
-├── compile.go          Compile and CompileFiles
+├── compile.go          Compile, CompileFiles, CompileHost, CompileGuest
+├── link.go             host and guest instance lifecycle
 ├── run.go              Run and Call
 ├── cmd/go2wasm/        CLI entry point, file selection and output
 ├── internal/
 │   ├── abi/            wasm32 sizes, alignment and field offsets
+│   ├── linker/         versioned contracts and compatibility checks
 │   ├── runtime/        allocator, GC and slice operations compiled to Wasm
 │   ├── frontend/       Go sources → typed Go SSA
 │   ├── codegen/        SSA functions → Wasm functions
 │   ├── wasm/           module model, opcodes and binary encoding
 │   └── engine/         execution of existing Wasm bytes
 ├── examples/
+│   ├── link/           shared counter and script callbacks
 │   ├── memory/         interior pointers, slices, GC and bounds checks
 │   └── standalone/     native Go and Wasm comparison
 └── docs/               English and Chinese guides, GitHub Pages
@@ -40,7 +43,7 @@ Tests live beside the code they exercise. As the project grows, shared input pro
 | CLI or caller | File, directory or virtual files | Selected Go source bytes |
 | `frontend.Build` | One package keyed by filename | An SSA package or diagnostics |
 | `codegen.Lower` | Go SSA | Wasm functions, memory declaration and start entry |
-| `wasm.Encode` | Wasm module model | A standalone Wasm binary |
+| `wasm.Encode` | Wasm module model | A Wasm binary |
 
 The CLI selects directory inputs using js/wasm build constraints with cgo disabled. SDK callers select files themselves. Sorting filenames makes compilation independent of map iteration order.
 
@@ -92,29 +95,60 @@ Programs can allocate with `new` and `make` and manipulate slices with `append`,
 
 1. The allocator reuses free blocks first and grows memory in 64 KiB pages when necessary. It aligns each allocation to eight bytes and clears it before use.
 2. Functions mirror reference locals on the shadow stack. The collector scans static data and active frames. A sorted block index maps an interior address back to its allocation. For example, retaining only `&buf[255]` after a function returns keeps the entire array alive.
-3. The initial allocation budget is 64 KiB. The next allocation after exhaustion triggers collection. Subsequent budgets track live block bytes with a 64 KiB minimum. Programs can also use `import "runtime"` to call `runtime.GC()`, the sole supported import.
+3. The initial allocation budget is 64 KiB. The next allocation after exhaustion triggers collection. Subsequent budgets track live block bytes with a 64 KiB minimum. Programs can also use `import "runtime"` to call `runtime.GC()`, the standalone runtime import.
 4. The collector synchronously marks reachable objects, sweeps unreachable objects including cycles and coalesces adjacent free blocks. Live addresses remain stable. Freed storage is reusable. The linear memory itself never shrinks.
 
 Conservative scanning can retain an object when an integer resembles an address. A local slot can also retain an object until overwritten or until its function returns. The module exports `memory` for inspection. A numeric offset held externally does not root an object. It is valid only in its original instance while the object remains live.
 
 ### Calling the module
 
-The SDK uses a pure Go engine through `internal/engine`. Each call creates a fresh instance. `Run` invokes `main`. `Call` invokes a named function with a context and raw Wasm values. The low 32 bits carry i32 and f32 values. Use Go's `math.Float32bits` or `math.Float64bits` for floating-point arguments.
+The SDK uses a pure Go engine through `internal/engine`. Each standalone call creates a fresh instance. `Run` invokes `main`. `Call` invokes a named function with a context and raw Wasm values. The low 32 bits carry i32 and f32 values. Use Go's `math.Float32bits` or `math.Float64bits` for floating-point arguments.
 
 An external engine can instantiate the same file directly. The browser interop test passes the emitted bytes to the JavaScript WebAssembly API. It exercises the format independently of the SDK runner.
 
-## 5. Where future work belongs
+## 5. How host and guest linking works
 
-| Package | Responsibility |
+The host and every guest have separate Wasm instances. All instances refer to one `WebAssembly.Memory` and one `WebAssembly.Table`. The host owns the allocator and GC. Load only trusted scripts because all participants have write access to the same memory.
+
+| Stage | Implementation |
 |---|---|
-| `internal/abi` | Extend the layout with symbol names, calling conventions and versioned host contracts. |
-| `internal/linker` | Resolve symbols, reserve memory and table ranges, and relocate guest references. |
-| `internal/runtime` | Extend allocation and GC with scheduling and cross-module roots. |
-| `internal/cache` | Track sources, compile options, dependencies and function invalidation. |
+| Build the host | `internal/frontend` extracts public functions and associated types. `internal/linker` defines ABI v1. A `go2wasm.link` custom section carries the version, declarations and fingerprint. |
+| Build the guest | Read the contract from `host.wasm` to type check `import "host"`. Code generation imports the host functions and runtime directly. The host sources are unnecessary. |
+| Load | Verify the ABI and resolve imports. Each guest receives a heap block for globals and a group of table slots. Guest global addresses are offsets from its own base. |
+| Call back | Guests can pass package functions. The host checks the handle generation and slot, then invokes the typed function with `call_indirect`. Host-owned handles survive the guest that passed them. |
+| Unload | Clear the guest slots and global root, then collect. Other guests and the host can keep objects alive. Stale guest callbacks trap even after their slots have been reused. |
 
-A standalone module carries its own required services. A host will export runtime services and application APIs. A compatible guest will import them and share the host's memory and function table. Shared writable memory assumes mutual trust. The runtime must keep cross-module references alive until callbacks finish and the guest can safely unload.
+The registry lives in the host’s static GC roots. All instances use the same shadow stack. A single interior pointer to a detached guest’s global variable keeps the containing block alive.
 
-The runtime travels with the program or its host. The engine lives in the embedding environment. Keeping these responsibilities separate lets the same module run under different engines. Host and guest support, browser Workers and incremental builds are later milestones.
+### Run directly in the browser
+
+Build both files using section 6 and serve them from the same HTTP directory. Run this in a browser console or a module script.
+
+```js
+const load = async file => WebAssembly.compile(
+  await (await fetch(file)).arrayBuffer()
+)
+const host = new WebAssembly.Instance(await load("host.wasm")).exports
+const script = await load("guest.wasm")
+const attach = () => new WebAssembly.Instance(script, {host}).exports
+
+const a = attach()
+const b = attach()
+console.log(a.memory === b.memory && b.memory === host.memory) // true
+console.log(a.__indirect_function_table === host.__indirect_function_table) // true
+console.log(a.Step(5), b.Step(5)) // 11 21
+a.__go2wasm_close()
+const replacement = attach()
+console.log(replacement.Step(1), b.Step(1), host.Total()) // 23 26 12
+replacement.__go2wasm_close()
+b.__go2wasm_close()
+```
+
+### Limits and lifecycle
+
+- The group shares a 256 MiB linear memory limit. Up to 63 guests can run at once. Each module has 255 usable function slots, including public functions on the host. Callbacks support synchronous package functions.
+- The SDK serializes calls, loading and unloading. Incompatible imports leave the existing host usable. A trap or interruption during execution closes the group. In a browser, discard the group after a trap.
+- The SDK reuses the last detached VM for identical bytes, allocates fresh globals and repeats initialization. wazero 1.10.1 retains references to table participants. Reloading different binaries can increase Go process memory until the host closes. Linear memory figures exclude engine overhead.
 
 ## 6. Verification strategy
 
@@ -138,6 +172,22 @@ CGO_ENABLED=0 go test ./...
 CGO_ENABLED=0 go test -v -count=1 -run 'Test(GC|Memory)' . ./examples/memory
 CGO_ENABLED=0 go test -run '^$' -bench . -count=3 ./examples/standalone
 ```
+
+### Phase 3 linking example
+
+In `examples/link`, one host owns the shared counter and each guest counts its own calls. The two `go.mod` files allow native Go checks. The guest compiler needs only the guest sources and host binary.
+
+```sh
+./go2wasm build -buildmode=host -o host.wasm ./examples/link/host
+./go2wasm build -buildmode=guest -host host.wasm -o guest.wasm ./examples/link/guest
+./go2wasm run -host host.wasm -func Step guest.wasm 5  # 11
+CGO_ENABLED=0 go test -count=1 -v -run '^TestLink' .
+GOOS=js GOARCH=wasm go test -count=1 -v -run '^TestLink' -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" .
+```
+
+This build produced a 5,912-byte host and a 1,159-byte guest. Chrome 159 assigned slots 257 and 513 to the two scripts. The second still called back after the first unloaded. Only the host slots remained after both unloaded. Linear memory stayed at 320 KiB through another 100 load, run and unload cycles.
+
+A separate SDK test triggered 300 collections over 100 reloads and left zero live heap blocks. Other cases cover layout mismatches, missing imports, stale callbacks and the lifetime of cross-module pointers.
 
 ### Phase 2 memory example
 

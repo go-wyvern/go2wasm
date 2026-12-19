@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-These are proposed workflows. The [roadmap](roadmap.md) tracks the capabilities each one requires.
+The first and third workflows have runnable examples. The [roadmap](roadmap.md) tracks the capabilities each one requires.
 
 ## 1. A calculation shared between a service and a web page
 
@@ -39,6 +39,8 @@ A host could expose selected validation operations. A rule author could import t
 When a rule changes, publish only the new guest if the contract is unchanged. A change to type layouts, calling conventions or required capabilities can require rebuilding guests.
 
 For rules supplied by unrelated tenants, prefer independent instances, explicit data exchange and execution limits. Shared writable memory makes the host and guest a single trust domain.
+
+In `examples/link` the host owns a shared counter. Each guest tracks its own call count. Calling `Step(5)` on two new guests in turn returns `11` and `21`. Removing the first guest preserves the second guest’s count and the host total.
 
 ## 4. Scriptable games and interactive editors
 

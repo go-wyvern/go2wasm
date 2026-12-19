@@ -86,7 +86,7 @@ func opcode(op token.Token, t byte, u bool) byte {
 }
 
 func (e *emitter) binary(x *ssa.BinOp) error {
-	if reference(x.X.Type()) {
+	if reference(x.X.Type()) || isFunc(x.X.Type()) {
 		if x.Op != token.EQL && x.Op != token.NEQ {
 			return fmt.Errorf("unsupported pointer operation %s", x.Op)
 		}
@@ -96,7 +96,7 @@ func (e *emitter) binary(x *ssa.BinOp) error {
 				if err := e.sliceWord(v, 0); err != nil {
 					return err
 				}
-			case *types.Pointer:
+			case *types.Pointer, *types.Signature:
 				if err := e.load(v); err != nil {
 					return err
 				}

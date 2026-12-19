@@ -97,3 +97,92 @@ func TestMemoryAndStart(t *testing.T) {
 		t.Fatalf("read = %v, %v", result, err)
 	}
 }
+
+func TestLinkedModules(t *testing.T) {
+	ctx := t.Context()
+	rt := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfigInterpreter())
+	defer rt.Close(ctx)
+	// Host writes a word, then calls a guest function of type () -> i32
+	// at table slot 1. Its type is appended after the two host functions.
+	inc := Function{Export: "inc", Params: []byte{I32}, Results: []byte{I32}}
+	host := Module{
+		MemoryPages: 2, TableSize: 8,
+		Types: []Function{{Results: []byte{I32}}},
+		Functions: []Function{
+			inc,
+			{Export: "dispatch", Params: []byte{I32}, Results: []byte{I32}, Code: Buf{
+				I32Const, 16, LocalGet, 0, I32Store, 2, 0,
+				I32Const, 1, CallIndirect, 2, 0, End,
+			}},
+		},
+	}
+	host.Functions[0].Code = Buf{LocalGet, 0, I32Const, 1, I32Add, End}
+	h, err := rt.InstantiateWithConfig(ctx, Encode(host), wazero.NewModuleConfig().WithName("host"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Function 0 is imported. The guest registers function 1 in its
+	// initializer and reads host storage at an offset in a private global.
+	start := 2
+	guest := Module{
+		ImportFrom: "host", Imports: []Function{inc}, TableSize: 8, Globals: 1,
+		Declared: []int{1}, Start: &start,
+		Functions: []Function{
+			{Results: []byte{I32}, Code: Buf{GlobalGet, 0, I32Load, 2, 0, Call, 0, End}},
+			{Code: Buf{
+				I32Const, 16, GlobalSet, 0,
+				I32Const, 1, RefFunc, 1, TableSet, 0, End,
+			}},
+			{Export: "clear", Code: Buf{I32Const, 1, RefNull, FuncRef, TableSet, 0, End}},
+		},
+	}
+	g, err := rt.Instantiate(ctx, Encode(guest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.ExportedMemory(MemoryName) != h.ExportedMemory(MemoryName) {
+		t.Fatal("guest memory differs from host memory")
+	}
+	call := h.ExportedFunction("dispatch")
+	if got, err := call.Call(ctx, 41); err != nil || len(got) != 1 || got[0] != 42 {
+		t.Fatalf("dispatch(41) = %v, %v", got, err)
+	}
+	if _, err := g.ExportedFunction("clear").Call(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := call.Call(ctx, 1); err == nil {
+		t.Fatal("cleared table slot remained callable")
+	}
+}
+
+func TestReadContract(t *testing.T) {
+	payload := bytes.Repeat([]byte("link"), 64)
+	module := Buf(Encode(Module{Contract: payload}))
+	module.section(0, Buf{1, 'x', 0, 1, 2})
+	module = module[:len(module):len(module)]
+	if got, err := ReadContract(module); err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("ReadContract = %q, %v", got, err)
+	}
+	var link Buf
+	link.vector([]byte(ContractName))
+	standalone := Buf(Encode(Module{}))
+	standalone.section(0, link)
+	duplicate := module[:len(module):len(module)]
+	duplicate.section(0, append(link, 1))
+	for name, invalid := range map[string][]byte{
+		"bad header":      module[1:],
+		"missing":         Encode(Module{}),
+		"empty":           standalone,
+		"duplicate":       duplicate,
+		"trailing data":   module[:len(module)-1],
+		"truncated name":  append(module, 0, 1, 1),
+		"invalid UTF-8":   append(module, 0, 2, 1, 0xff),
+		"length overflow": append(module, 0, 0xff, 0xff, 0xff, 0xff, 0x7f),
+		"overlong length": append(module, 0, 0x81, 0x80, 0x80, 0x80, 0x80, 0, 0),
+	} {
+		if _, err := ReadContract(invalid); err == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+}

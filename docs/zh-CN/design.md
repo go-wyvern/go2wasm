@@ -2,11 +2,11 @@
 ---
 # go2wasm 技术设计
 
-[项目首页](../../README.md) · [应用场景](use-cases.md) · [架构设计](architecture.md) · [开发路线](roadmap.md) · [English](../design.md)
+[项目首页](../../readme_zh.md) · [应用场景](use-cases.md) · [架构设计](architecture.md) · [开发路线](roadmap.md) · [English](../design.md)
 
 <!-- guide-body -->
 
-**第二阶段已支持带堆和 GC 的独立模块，Wasm 导入表为空。** 宿主与客体契约、浏览器 Worker 和缓存仍处于设计阶段。
+**第三阶段支持独立运行和 Host / Guest 动态链接。** 浏览器内编译与执行已经过验证，打包为 Worker 和增量编译仍在规划中。
 
 ## 一、要解决的问题
 
@@ -57,40 +57,46 @@ flowchart TD
 
 ### 宿主契约
 
-提议由宿主构建过程生成版本化清单。编译客体需要宿主的 Go 包声明、导出符号及类型布局，运行客体需要核对实际导入、调用约定和运行时版本。清单可以嵌入自定义段，也可以另行分发，格式在第三阶段确定。
+构建 Host 时，编译器把公开函数签名、关联类型声明、ABI 版本和指纹写进 `go2wasm.link` 自定义段。构建 Guest 时，前端读取这个段并为 `import "host"` 提供类型信息。只需要 `host.wasm`，不需要提供宿主源码，也无需再次编译分配器和 GC。
 
-- 缺少符号、签名不符或 ABI 版本不兼容时，在客体执行前报告差异。仅凭文件名无法判断兼容性。
-- 初版只允许值参数。共享堆对象之前，必须约定分配、GC 根、跨模块引用的保活和释放规则。
-- 卸载时先阻止新调用，处理未完成的回调，再移除引用和表项。存在活跃引用时不得提前复用地址。
-- 共享可写内存只适合互信模块。运行第三方代码时，应采用独立内存、有限导入、执行预算和可中断的运行环境。
+同一契约下可以独立更新函数实现。签名、字段布局和 ABI 版本必须相容。SDK 在运行脚本初始化之前验证契约与实际导入。浏览器直接实例化时，带契约指纹的导入名也会阻止错误的组合。
+
+在模块之间传递指针和切片时，双方引用同一片线性内存。脚本可以把包级函数传给宿主，宿主通过函数表发起同步回调。释放脚本时先清理表项和全局根，再触发一次回收。共享写权限只适合互信的模块。
 
 ## 四、CLI 与 SDK
 
-前五条命令可用当前 CLI 验证。后三条是宿主和客体模式的接口草案。
+在仓库根目录运行以下示例。每次执行 CLI 都会创建新实例。
 
 ```sh
-go2wasm build -o calc.wasm ./examples/standalone
-go2wasm run -func SumSquares calc.wasm 10
-go2wasm run ./examples/standalone
-go2wasm build -o memory.wasm ./examples/memory
-go2wasm run -func Simulate memory.wasm 10  # 102256
+CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
+./go2wasm build -o calc.wasm ./examples/standalone
+./go2wasm run -func SumSquares calc.wasm 10
+./go2wasm run ./examples/standalone
+./go2wasm build -o memory.wasm ./examples/memory
+./go2wasm run -func Simulate memory.wasm 10  # 102256
 
-go2wasm build -buildmode=host -o host.wasm ./host
-go2wasm build -buildmode=guest -host host.wasm -o plugin.wasm ./plugin
-go2wasm run -host host.wasm plugin.wasm
+./go2wasm build -buildmode=host -o host.wasm ./examples/link/host
+./go2wasm build -buildmode=guest -host host.wasm -o guest.wasm ./examples/link/guest
+./go2wasm run -host host.wasm -func Step guest.wasm 5  # 11
 ```
 
 默认模式是 `standalone`。编译时的 `-host` 提供契约，运行时的 `-host` 指定要实例化的宿主。CLI 负责文件读取和参数处理，编译与执行走同一套根包 API。
 
 | 当前 Go SDK 接口 | 职责 |
 |---|---|
-| `go2wasm.New()` | 创建独立模块的编译和执行入口。 |
+| `go2wasm.New()` | 创建编译和执行入口。 |
 | `engine.Compile(filename, src)` | 编译单个 Go 文件，返回 Wasm 字节和错误。 |
 | `engine.CompileFiles(files)` | 将 `map[string][]byte` 作为一个包编译，返回相同格式的字节和错误。 |
-| `engine.Run(module)` | 执行模块入口，第一阶段约定为导出的 `main`。 |
+| `engine.Run(module)` | 调用独立模块导出的 `main`。 |
 | `engine.Call(ctx, module, name, args...)` | 调用指定导出函数，返回结果或错误，允许取消。 |
+| `engine.CompileHost(files)` | 构建宿主并写入契约。 |
+| `engine.CompileGuest(files, hostBytes)` | 按保存的宿主契约编译脚本。 |
+| `engine.NewHost(ctx, hostBytes)` | 启动一个持久宿主。 |
+| `host.Load(ctx, guestBytes)` | 加载一份脚本，返回独立的 Guest 句柄。 |
+| `host.Call` 和 `guest.Call` | 通过 `ctx, name, args...` 调用导出函数，保留状态。 |
+| `guest.Close(ctx)` 和 `host.Close(ctx)` | 分别卸载单个脚本或关闭整组实例。 |
 
-保存模块只需保存编译返回的字节。发布端可以直接把这些字节传给 `Run` 或 `Call`。持久化事件需要有明确生命周期的实例句柄，后续单独设计，避免把宿主状态混入编译器。
+发布时保存编译返回的 Wasm 字节。独立模块使用 `Run` 或 `Call`。链接模式从 `NewHost` 和 `Load` 开始，替换某个脚本时保留原宿主。
 
 ## 五、浏览器与缓存
 
@@ -104,8 +110,8 @@ go2wasm run -host host.wasm plugin.wasm
 
 ## 六、当前边界与待定事项
 
-目标为 wasm32。`int`、`uint`、`uintptr` 和指针占 32 位。可在单个包中使用全局变量、`init`、静态调用、多返回值、数组、结构体、指针和切片。模块导出 Go 公开函数以及主包的 `main`。SDK 的每次调用都会创建新实例，对外参数和返回值建议使用固定位宽的标量。
+目标为 wasm32。`int`、`uint`、`uintptr` 和指针占 32 位。可在单个包中使用全局变量、`init`、静态调用、多返回值、数组、结构体、指针和切片。模块导出 Go 公开函数以及主包的 `main`。独立模式下 SDK 每次调用都会创建新实例，对外参数和返回值建议使用固定位宽的标量。
 
-只有 `runtime.GC()` 可通过导入调用。编译器直接生成对模块内部回收器的调用。自动回收无需导入。通用包解析、完整标准库、并发和宿主链接仍在规划中。
+支持 `runtime.GC()` 和脚本中的 `import "host"`。自动回收无需导入。当前只支持同步的包级函数回调。通用包解析、方法、闭包、并发、可挂起回调和增量编译仍待实现。
 
-后续设计需要明确宿主契约的打包方式、跨模块对象表示、回调与挂起恢复机制、运行预算，以及浏览器编译器的体积限制。兼容已有编译器产物需要单独的互操作测试。
+已有的第三方 Wasm 需要单独做契约和互操作验证。

@@ -23,7 +23,7 @@ func (e *emitter) call(x *ssa.Call) error {
 	}
 	fn := c.StaticCallee()
 	if fn == nil {
-		return fmt.Errorf("indirect calls are unsupported")
+		return e.indirect(c)
 	}
 	if e.intrinsics && fn.Blocks == nil {
 		return e.intrinsic(fn.Name(), c.Args)

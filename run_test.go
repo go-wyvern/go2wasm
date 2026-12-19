@@ -2,13 +2,39 @@ package go2wasm_test
 
 import (
 	"context"
+	"errors"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/go-wyvern/go2wasm"
 	memrt "github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 )
+
+func TestCancelLoop(t *testing.T) {
+	e := go2wasm.New()
+	m, err := e.Compile("loop.go", []byte("package loop\nfunc Spin(){ for {} }"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled, stop := context.WithCancel(t.Context())
+	stop()
+	if _, err = e.Call(cancelled, m, "Spin"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected canceled context, got %v", err)
+	}
+	if runtime.GOARCH == "wasm" {
+		// A busy Wasm loop may prevent the cancellation goroutine from running.
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Millisecond)
+	defer cancel()
+	_, err = e.Call(ctx, m, "Spin")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected interrupted loop, got %v", err)
+	}
+}
 
 func gcModule(t *testing.T, src string) api.Module {
 	t.Helper()

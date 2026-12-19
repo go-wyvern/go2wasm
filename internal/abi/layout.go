@@ -7,12 +7,12 @@ import "go/types"
 // target has 64-bit words and StdSizes omits trailing struct padding.
 var Sizes = types.SizesFor("gc", "amd64p32")
 
-// MaxBytes is the standalone address space limit. Individual allocations
+// MaxBytes is the linear address space limit. Individual allocations
 // must also leave space for runtime metadata and other live objects.
 const MaxBytes = 256 << 20
 
 // Size returns the byte size of a concrete type, including all padding,
-// or -1 when it is invalid or cannot fit in the standalone address space.
+// or -1 when it is invalid or cannot fit in the linear address space.
 // For arrays this makes Size(elem) the stride between successive elements.
 func Size(t types.Type) int {
 	if t == nil {

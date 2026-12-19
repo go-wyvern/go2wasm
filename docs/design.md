@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-**Phase 2 supports import-free standalone modules with an embedded heap and GC.** Host and guest contracts, browser Workers and caching are design proposals.
+**Phase 3 supports standalone execution and dynamic host/guest linking.** The compiler and generated code run in browsers. Worker packaging and incremental builds remain planned.
 
 ## 1. The problem
 
@@ -57,40 +57,46 @@ The host and guest are separate Wasm instances. The guest imports the host's mem
 
 ### The host contract
 
-A host build would create a versioned manifest. Guest compilation needs Go package declarations, exported symbols and type layouts. Loading a guest requires checking actual imports, calling conventions and runtime versions. The third milestone will evaluate an embedded custom section and a separately distributed manifest.
+A host carries a `go2wasm.link` custom section containing exported signatures, reachable type declarations, an ABI version and a fingerprint. The guest frontend reads this section to type check `import "host"`. It needs only `host.wasm` and skips compilation of the host, allocator and collector.
 
-- Report missing symbols, mismatched signatures and incompatible ABI versions before executing guest code. Filenames alone cannot establish compatibility.
-- Start with value parameters. Heap sharing requires rules for allocation, GC roots, ownership and the lifetime of references across modules.
-- Before unloading, stop new calls and settle outstanding callbacks. Release references and table slots only when no active code can still use them.
-- Shared writable memory assumes mutual trust. Third-party code calls for separate memory, limited imports, execution budgets and an interruptible environment.
+Changing function bodies preserves the contract. Signatures, field layouts and the ABI version must agree. The SDK checks the contract and resolves imports before guest initialization. A fingerprint in the actual import name enforces the same pairing in browser engines.
+
+Pointers and slices refer to the same linear memory on both sides. Guests may pass named package functions for synchronous callbacks through the shared table. Detachment removes table entries and static roots before collecting. Shared write access requires mutually trusted modules.
 
 ## 4. CLI and SDK
 
-The first five commands work with the current CLI. The last three illustrate the proposed host and guest interface.
+Run these examples from the repository root. Each CLI run starts a fresh instance.
 
 ```sh
-go2wasm build -o calc.wasm ./examples/standalone
-go2wasm run -func SumSquares calc.wasm 10
-go2wasm run ./examples/standalone
-go2wasm build -o memory.wasm ./examples/memory
-go2wasm run -func Simulate memory.wasm 10  # 102256
+CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
+./go2wasm build -o calc.wasm ./examples/standalone
+./go2wasm run -func SumSquares calc.wasm 10
+./go2wasm run ./examples/standalone
+./go2wasm build -o memory.wasm ./examples/memory
+./go2wasm run -func Simulate memory.wasm 10  # 102256
 
-go2wasm build -buildmode=host -o host.wasm ./host
-go2wasm build -buildmode=guest -host host.wasm -o plugin.wasm ./plugin
-go2wasm run -host host.wasm plugin.wasm
+./go2wasm build -buildmode=host -o host.wasm ./examples/link/host
+./go2wasm build -buildmode=guest -host host.wasm -o guest.wasm ./examples/link/guest
+./go2wasm run -host host.wasm -func Step guest.wasm 5  # 11
 ```
 
 The default build mode is `standalone`. At build time, `-host` identifies the contract. At run time, it identifies the host to instantiate. The CLI handles file selection and arguments, then delegates to the root Go package.
 
 | Current SDK API | Responsibility |
 |---|---|
-| `go2wasm.New()` | Create a standalone compiler and runner. |
+| `go2wasm.New()` | Create a compiler and runner. |
 | `engine.Compile(filename, src)` | Compile a single Go file and return Wasm bytes or an error. |
 | `engine.CompileFiles(files)` | Compile a `map[string][]byte` of Go files as one package with the same output format. |
-| `engine.Run(module)` | Invoke the entry point, initially the exported `main` function. |
+| `engine.Run(module)` | Invoke the standalone module’s exported `main`. |
 | `engine.Call(ctx, module, name, args...)` | Call a named export, allow cancellation and return results or an error. |
+| `engine.CompileHost(files)` | Build a host with an embedded contract. |
+| `engine.CompileGuest(files, hostBytes)` | Compile a script against a saved host. |
+| `engine.NewHost(ctx, hostBytes)` | Start a persistent host. |
+| `host.Load(ctx, guestBytes)` | Attach one script and return a separate guest handle. |
+| `host.Call` and `guest.Call` | Invoke an export with `ctx, name, args...` and retain state. |
+| `guest.Close(ctx)` and `host.Close(ctx)` | Unload one script or close the entire group. |
 
-Callers can persist the bytes returned by either compile operation and pass them directly to `Run` or `Call`. Persistent event handlers will need a separate instance handle with an explicit lifetime so that the compiler never owns live application state.
+Persist the bytes returned by compilation. Use `Run` or `Call` for standalone modules. Linked programs start at `NewHost` and `Load`. Keep the host alive while replacing a guest.
 
 ## 5. Browser execution and caching
 
@@ -104,8 +110,8 @@ Applications that cache compiled output should include selected sources, compile
 
 ## 6. Current limits and open questions
 
-The target is wasm32 with 32-bit `int`, `uint`, `uintptr` and pointers. One package can use globals, `init`, static calls, multiple results, arrays, structs, pointers and slices. The module exports public functions and the `main` entry point. Each SDK call creates a fresh instance. Prefer fixed-width scalars at the boundary.
+The target is wasm32 with 32-bit `int`, `uint`, `uintptr` and pointers. One package can use globals, `init`, static calls, multiple results, arrays, structs, pointers and slices. The module exports public functions and the `main` entry point. Each standalone SDK call creates a fresh instance. Prefer fixed-width scalars at the boundary.
 
-The only supported import provides `runtime.GC()`, which the compiler resolves to the collector inside the module. Automatic collection requires no source import. General package resolution, the full standard library, concurrency and host linking remain future work.
+All modes support `runtime.GC()`. Guests also support `import "host"`. Collection runs automatically. Callbacks currently support synchronous package functions. General imports, methods, closures, concurrency, suspension and incremental builds remain future work.
 
-Open questions include manifest packaging, object representation across modules, callback suspension and resumption, execution budgets and acceptable browser compiler size. Compatibility with artifacts from other compilers needs separate interoperability tests.
+Third-party Wasm requires separate ABI and interoperability checks.

@@ -1,4 +1,4 @@
-// Package runtime provides the source compiled into standalone Wasm modules
+// Package runtime provides the source compiled into hosts and standalone Wasm modules
 // that need linear memory. The compiler only links these helpers on demand.
 package runtime
 
@@ -39,4 +39,14 @@ func Sources() map[string][]byte {
 		"slices.go":     slices,
 		"intrinsics.go": []byte(intrinsics),
 	}
+}
+
+//go:embed registry.go
+var registry []byte
+
+// HostSources includes the table registry only in host builds.
+func HostSources() map[string][]byte {
+	files := Sources()
+	files["registry.go"] = registry
+	return files
 }

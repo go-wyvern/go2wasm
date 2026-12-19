@@ -1,6 +1,10 @@
 package wasm
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"errors"
+	"unicode/utf8"
+)
 
 // Buf collects the binary instruction or section stream.
 type Buf []byte
@@ -42,41 +46,105 @@ func (b *Buf) vector(v []byte) {
 	b.Op(v...)
 }
 
-// Encode writes an import-free module with function indices in slice order.
+const moduleHeader = "\x00asm\x01\x00\x00\x00"
+
+func (b *Buf) signature(fn Function) {
+	b.Op(0x60)
+	b.vector(fn.Params)
+	b.vector(fn.Results)
+}
+
+func (b *Buf) limits(minimum, maximum int) {
+	b.Op(1) // explicit maximum
+	b.Index(minimum)
+	b.Index(maximum)
+}
+
+// Encode emits imports and definitions in the same index order used by
+// callers, table entries, exports and the optional start function.
 func Encode(m Module) []byte {
-	funcs := m.Functions
-	var types, functions, names, bodies Buf
-	types.Index(len(funcs))
-	functions.Index(len(funcs))
-	bodies.Index(len(funcs))
+	var types, imports, functions, names, bodies Buf
+	types.Index(len(m.Imports) + len(m.Functions) + len(m.Types))
+	functions.Index(len(m.Functions))
+	bodies.Index(len(m.Functions))
+	guest := m.ImportFrom != ""
+	if guest {
+		count := len(m.Imports) + 1 // memory
+		if m.TableSize > 0 {
+			count++
+		}
+		imports.Index(count)
+		for i, fn := range m.Imports {
+			types.signature(fn)
+			imports.vector([]byte(m.ImportFrom))
+			imports.vector([]byte(fn.Export))
+			imports.Op(0)
+			imports.Index(i)
+		}
+		imports.vector([]byte(m.ImportFrom))
+		imports.vector([]byte(MemoryName))
+		imports.Op(2)
+		imports.limits(max(1, m.MemoryPages), MaxMemoryPages)
+		if m.TableSize > 0 {
+			imports.vector([]byte(m.ImportFrom))
+			imports.vector([]byte(TableName))
+			imports.Op(1, FuncRef)
+			imports.limits(m.TableSize, m.TableSize)
+		}
+	}
+
 	exports := 0
-	for i, fn := range funcs {
-		types.Op(0x60)
-		types.vector(fn.Params)
-		types.vector(fn.Results)
-		functions.Index(i)
+	for i, fn := range m.Functions {
+		index := i + len(m.Imports)
+		types.signature(fn)
+		functions.Index(index)
 		if fn.Export != "" {
 			exports++
 			names.vector([]byte(fn.Export))
-			names.Op(0) // function
-			names.Index(i)
+			names.Op(0)
+			names.Index(index)
 		}
 		var body Buf
 		body.locals(fn.Locals)
 		body.Op(fn.Code...)
 		bodies.vector(body)
 	}
-	mod := Buf{0, 'a', 's', 'm', 1, 0, 0, 0}
+	for _, fn := range m.Types {
+		types.signature(fn)
+	}
+	mod := Buf(moduleHeader)
 	mod.section(1, types)
+	if guest {
+		mod.section(2, imports)
+	}
 	mod.section(3, functions)
-	if m.MemoryPages > 0 {
-		memory := Buf{1, 1} // one memory, explicit minimum and maximum
-		memory.Index(m.MemoryPages)
-		memory.Index(MaxMemoryPages)
-		mod.section(5, memory)
-		names.vector([]byte("memory"))
-		names.Op(2, 0) // memory index zero
+	if m.TableSize > 0 {
+		if !guest {
+			table := Buf{1, FuncRef}
+			table.limits(m.TableSize, m.TableSize)
+			mod.section(4, table)
+		}
+		names.vector([]byte(TableName))
+		names.Op(1, 0)
 		exports++
+	}
+	if guest || m.MemoryPages > 0 {
+		if !guest {
+			memory := Buf{1}
+			memory.limits(m.MemoryPages, MaxMemoryPages)
+			mod.section(5, memory)
+		}
+		names.vector([]byte(MemoryName))
+		names.Op(2, 0)
+		exports++
+	}
+	if m.Globals > 0 {
+		var globals Buf
+		globals.Index(m.Globals)
+		for range m.Globals {
+			globals.Op(I32, 1, I32Const, 0, End)
+		}
+		mod.section(6, globals)
 	}
 	var exported Buf
 	exported.Index(exports)
@@ -87,8 +155,74 @@ func Encode(m Module) []byte {
 		start.Index(*m.Start)
 		mod.section(8, start)
 	}
+	if len(m.Declared) > 0 {
+		// One declarative segment permits ref.func without touching any
+		// table slot until a guest explicitly registers its functions.
+		elements := Buf{1, 3, 0}
+		elements.Index(len(m.Declared))
+		for _, index := range m.Declared {
+			elements.Index(index)
+		}
+		mod.section(9, elements)
+	}
 	mod.section(10, bodies)
+	if len(m.Contract) > 0 {
+		var custom Buf
+		custom.vector([]byte(ContractName))
+		custom.Op(m.Contract...)
+		mod.section(0, custom)
+	}
 	return mod
+}
+
+// ReadContract returns the unique link section payload as a slice of module.
+// The Wasm engine validates instructions and the linker checks the payload.
+func ReadContract(module []byte) ([]byte, error) {
+	if len(module) < len(moduleHeader) || string(module[:len(moduleHeader)]) != moduleHeader {
+		return nil, errors.New("wasm: invalid module header")
+	}
+	var contract []byte
+	for rest := module[len(moduleHeader):]; len(rest) > 0; {
+		kind := rest[0]
+		rest = rest[1:]
+		section, ok := readVector(&rest)
+		if !ok {
+			return nil, errors.New("wasm: invalid section size")
+		}
+		if kind != 0 {
+			continue
+		}
+		name, ok := readVector(&section)
+		if !ok || !utf8.Valid(name) {
+			return nil, errors.New("wasm: invalid custom section name")
+		}
+		if string(name) != ContractName {
+			continue
+		}
+		if contract != nil {
+			return nil, errors.New("wasm: duplicate link contract")
+		}
+		if len(section) == 0 {
+			return nil, errors.New("wasm: empty link contract")
+		}
+		contract = section
+	}
+	if contract == nil {
+		return nil, errors.New("wasm: missing link contract")
+	}
+	return contract, nil
+}
+
+// Wasm lengths are unsigned LEB128 u32 values. Check the length against
+// the remaining input before converting to an index on 32-bit hosts.
+func readVector(data *[]byte) ([]byte, bool) {
+	n, k := binary.Uvarint(*data)
+	if k <= 0 || k > 5 || n > 1<<32-1 || n > uint64(len(*data)-k) {
+		return nil, false
+	}
+	block := (*data)[k : k+int(n)]
+	*data = (*data)[k+int(n):]
+	return block, true
 }
 
 func (b *Buf) section(id byte, data Buf) {
@@ -114,4 +248,34 @@ func (b *Buf) locals(types []byte) {
 		b.Op(types[0])
 		types = types[n:]
 	}
+}
+
+// DeferStart removes the start section from a guest without modifying
+// the input. This lets the SDK resolve all imports before invoking the
+// same exported initializer. A link error cannot run any guest code.
+func DeferStart(module []byte) ([]byte, error) {
+	if len(module) < len(moduleHeader) || string(module[:len(moduleHeader)]) != moduleHeader {
+		return nil, errors.New("wasm: invalid module header")
+	}
+	start, end := 0, 0
+	for rest := module[len(moduleHeader):]; len(rest) > 0; {
+		offset := len(module) - len(rest)
+		kind := rest[0]
+		rest = rest[1:]
+		data, ok := readVector(&rest)
+		if !ok {
+			return nil, errors.New("wasm: invalid section size")
+		}
+		if kind == 8 {
+			_, n := binary.Uvarint(data)
+			if start != 0 || n <= 0 || n > 5 || n != len(data) {
+				return nil, errors.New("wasm: invalid start section")
+			}
+			start, end = offset, len(module)-len(rest)
+		}
+	}
+	if start == 0 {
+		return nil, errors.New("wasm: missing guest start")
+	}
+	return append(module[:start:start], module[end:]...), nil
 }

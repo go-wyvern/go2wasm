@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-The first two milestones have working prototypes. Milestones 3 through 6 describe planned work and its acceptance criteria.
+The first three milestones have working prototypes. Milestones 4 through 6 describe planned work and its acceptance criteria.
 
 ## 1. Go SSA to standalone WebAssembly
 
@@ -26,13 +26,13 @@ The first two milestones have working prototypes. Milestones 3 through 6 describ
 
 ## 3. Host and guest linking
 
-Specify a versioned contract, host declarations and permitted imports. Start with scalar calls, then add memory, table slots, relocations and cross-module roots.
+**Verified.** A host exports its memory, function table, allocator and GC. Guests use `import "host"` to reference exported functions and their associated types. The host uses `call_indirect` to invoke named guest callbacks synchronously.
 
-**Acceptance** — Two compatible guests can use one host. Replace one guest without rebuilding the other. Reject missing imports and incompatible layouts before guest execution. Verify object lifetime through collection and unload.
+**Acceptance results** cover two simultaneous guests, replacing one guest, cross-module pointer lifetime, stale callbacks and incompatible layouts. The pure Go test ran 100 load, call and unload cycles with 300 collections and zero remaining heap blocks. Chrome checked memory and table identity and confirmed that guest slots were cleared after unload.
 
 ## 4. Imports and scripting semantics
 
-Resolve host package types and symbols. Cache unchanged dependency information. Expand support for strings, maps, interfaces, methods, closures, deferred calls, panic recovery, scheduling and suspended callbacks.
+Extend the synthetic host import to general package resolution. Cache unchanged dependency information. Expand support for strings, maps, interfaces, methods, closures, deferred calls, panic recovery, scheduling and suspended callbacks.
 
 **Acceptance** — A script imports a host package, calls an object method, suspends and resumes on later events. Unloading the instance releases subscriptions and retained objects.
 

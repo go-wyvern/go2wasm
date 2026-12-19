@@ -20,6 +20,12 @@ type emitter struct {
 }
 
 func (e *emitter) function(fn *ssa.Function) error {
+	if e.guest {
+		// A JavaScript caller may still hold an export or table reference after close.
+		e.Code.Op(wasm.GlobalGet, dataBase)
+		e.helper("nonnull")
+		e.Code.Op(wasm.Drop)
+	}
 	for _, p := range fn.Params {
 		t, err := representation(p.Type())
 		if err != nil {

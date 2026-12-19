@@ -1,23 +1,33 @@
-// Package wasm encodes import-free WebAssembly modules directly in binary form.
+// Package wasm encodes WebAssembly modules directly in binary form.
 package wasm
 
 // Function is one Wasm function before section encoding.
 type Function struct {
-	Export                  string // empty for a private function
+	Export                  string // import name for Imports, empty for a private definition
 	Params, Results, Locals []byte
 	Code                    Buf // instruction stream including the final end
 }
 
-// Module defines an import-free module. Functions are indexed in slice order.
-// A zero MemoryPages omits linear memory entirely. Start, if present, is the
-// index of a no-argument, no-result initializer run once per instance.
+// Module numbers each imported function before all defined functions. Its
+// type index is the same as its absolute function index. A guest imports and
+// re-exports its host's memory and table. Other modules define their own.
 type Module struct {
+	ImportFrom  string // host module name for a guest, otherwise empty
+	Imports     []Function
 	Functions   []Function
-	MemoryPages int
-	Start       *int
+	Types       []Function // extra signatures for call_indirect, after all function types
+	MemoryPages int        // initial memory pages, zero for memory-free modules
+	TableSize   int        // fixed funcref table capacity, zero to omit the table
+	Globals     int        // private mutable i32 globals initialized to zero
+	Start       *int       // absolute function index to call at instantiation
+	Declared    []int      // absolute function indices used by ref.func
+	Contract    []byte
 }
 
 const (
 	PageSize       = 64 << 10
-	MaxMemoryPages = 4096 // 256 MiB for the standalone runtime
+	MaxMemoryPages = 4096 // 256 MiB
+	MemoryName     = "memory"
+	TableName      = "__indirect_function_table"
+	ContractName   = "go2wasm.link"
 )

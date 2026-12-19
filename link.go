@@ -1,0 +1,270 @@
+package go2wasm
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/go-wyvern/go2wasm/internal/engine"
+	"github.com/go-wyvern/go2wasm/internal/linker"
+	"github.com/go-wyvern/go2wasm/internal/runtime"
+	"github.com/go-wyvern/go2wasm/internal/wasm"
+	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/api"
+)
+
+// Host owns one interpreter, linear memory, function table and collector.
+// Only link mutually trusted code. Calls and lifecycle operations are serialized.
+type Host struct {
+	mu       sync.Mutex
+	rt       wazero.Runtime
+	mod      api.Module
+	contract linker.Contract
+	guests   map[*Guest]struct{}
+	idle     instance
+}
+
+// Guest is one live script. Loading identical bytes twice creates two
+// independent sets of globals and callbacks in the same host.
+type Guest struct {
+	host *Host
+	instance
+}
+
+type instance struct {
+	id       [32]byte
+	mod      api.Module
+	compiled wazero.CompiledModule
+}
+
+// NewHost instantiates a saved host. Package initialization runs once.
+func (*Engine) NewHost(ctx context.Context, module []byte) (*Host, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c, err := linker.Read(module, linker.Host)
+	if err != nil {
+		return nil, err
+	}
+	rt := engine.NewRuntime(ctx)
+	mod, err := rt.InstantiateWithConfig(ctx, module, wazero.NewModuleConfig().WithName(linker.Host).WithStartFunctions())
+	if err != nil {
+		rt.Close(ctx)
+		return nil, err
+	}
+	if mod.ExportedFunction(c.Symbol("attach")) == nil {
+		rt.Close(ctx)
+		return nil, fmt.Errorf("host ABI does not match its runtime")
+	}
+	return &Host{rt: rt, mod: mod, contract: c, guests: make(map[*Guest]struct{})}, nil
+}
+
+// Load checks the contract and imports before any guest initializer runs.
+func (h *Host) Load(ctx context.Context, module []byte) (*Guest, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.rt == nil {
+		return nil, fmt.Errorf("host is closed")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(h.guests) >= runtime.MaxGuests {
+		return nil, fmt.Errorf("host guest limit reached (%d)", runtime.MaxGuests)
+	}
+	id := sha256.Sum256(module)
+	var inst instance
+	if h.idle.mod != nil && h.idle.id == id {
+		inst, h.idle = h.idle, instance{}
+	} else {
+		var err error
+		inst, err = h.instantiate(ctx, module)
+		if err != nil {
+			return nil, err
+		}
+		inst.id = id
+	}
+	if _, err := h.invoke(ctx, inst.mod.ExportedFunction(linker.Open), nil); err != nil {
+		return nil, err
+	}
+	g := &Guest{host: h, instance: inst}
+	h.guests[g] = struct{}{}
+	return g, nil
+}
+
+func (h *Host) instantiate(ctx context.Context, module []byte) (instance, error) {
+	c, err := linker.Read(module, linker.Guest)
+	if err != nil {
+		return instance{}, err
+	}
+	if c.ID != h.contract.ID {
+		return instance{}, fmt.Errorf("guest ABI mismatch: rebuild against this host")
+	}
+	deferred, err := wasm.DeferStart(module)
+	if err != nil {
+		return instance{}, err
+	}
+	code, err := h.rt.CompileModule(ctx, deferred)
+	if err != nil {
+		return instance{}, err
+	}
+	if err := h.checkImports(code); err != nil {
+		code.Close(ctx)
+		return instance{}, err
+	}
+	mod, err := h.rt.InstantiateModule(ctx, code, wazero.NewModuleConfig().WithName("").WithStartFunctions())
+	if err != nil {
+		code.Close(ctx)
+		return instance{}, err
+	}
+	return instance{mod: mod, compiled: code}, nil
+}
+
+func (h *Host) checkImports(code wazero.CompiledModule) error {
+	attached := false
+	for _, fn := range code.ImportedFunctions() {
+		from, name, _ := fn.Import()
+		target := h.mod.ExportedFunction(name)
+		if from != linker.Host || target == nil {
+			return fmt.Errorf("missing host import %s.%s", from, name)
+		}
+		def := target.Definition()
+		if !slices.Equal(fn.ParamTypes(), def.ParamTypes()) || !slices.Equal(fn.ResultTypes(), def.ResultTypes()) {
+			return fmt.Errorf("incompatible signature for host.%s", name)
+		}
+		if name == h.contract.Symbol("attach") {
+			attached = true
+		}
+	}
+	for _, name := range []string{linker.Open, linker.Close} {
+		fn := code.ExportedFunctions()[name]
+		if fn == nil || len(fn.ParamTypes())+len(fn.ResultTypes()) != 0 {
+			return fmt.Errorf("invalid guest lifecycle export %s", name)
+		}
+	}
+	if !attached || len(code.ImportedMemories()) != 1 {
+		return fmt.Errorf("incomplete guest ABI")
+	}
+	return nil
+}
+
+// Call invokes a host export, preserving state between calls. An execution
+// trap invalidates the entire shared group. Argument errors do not.
+func (h *Host) Call(ctx context.Context, name string, args ...uint64) ([]uint64, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.call(ctx, h.mod, name, args)
+}
+
+// Call invokes an export with the same raw Wasm arguments as Engine.Call.
+func (g *Guest) Call(ctx context.Context, name string, args ...uint64) ([]uint64, error) {
+	h := g.host
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.call(ctx, g.mod, name, args)
+}
+
+func (h *Host) call(ctx context.Context, mod api.Module, name string, args []uint64) ([]uint64, error) {
+	if h.rt == nil || mod == nil {
+		return nil, fmt.Errorf("module is closed")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if strings.HasPrefix(name, linker.Prefix) {
+		return nil, fmt.Errorf("reserved runtime export %q", name)
+	}
+	fn, params, err := engine.Prepare(mod, name, args)
+	if err != nil {
+		return nil, err
+	}
+	return h.invoke(ctx, fn, params)
+}
+
+// The executing instruction may be in a different module from the entry
+// function. Interrupt the entire group on cancellation, and join the hook
+// before releasing the host lock so it cannot cancel a later call.
+func (h *Host) invoke(ctx context.Context, fn api.Function, params []uint64) ([]uint64, error) {
+	var stop func() bool
+	var done chan struct{}
+	if ctx.Done() != nil {
+		done = make(chan struct{})
+		rt := h.rt
+		stop = context.AfterFunc(ctx, func() {
+			rt.Close(context.Background())
+			close(done)
+		})
+	}
+	result, err := fn.Call(ctx, params...)
+	if stop != nil && !stop() {
+		<-done
+		err = ctx.Err()
+	}
+	if err != nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		h.close(context.Background())
+	}
+	return result, err
+}
+
+// Close removes table entries and the guest root and invalidates the handle.
+// Objects still reachable from the host or another guest survive collection.
+func (g *Guest) Close(ctx context.Context) error {
+	h := g.host
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if g.mod == nil || h.rt == nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := h.invoke(ctx, g.mod.ExportedFunction(linker.Close), nil); err != nil {
+		return err
+	}
+	delete(h.guests, g)
+	// wazero retains table participants for the table's lifetime. Reuse
+	// the most recently detached VM on identical reloads. Its next open
+	// allocates fresh globals, installs new handles and runs package init.
+	old := h.idle
+	h.idle, g.instance = g.instance, instance{}
+	if old.mod != nil {
+		err := old.mod.Close(ctx)
+		codeErr := old.compiled.Close(ctx)
+		if err != nil {
+			return err
+		}
+		return codeErr
+	}
+	return nil
+}
+
+// Close releases the host and all guests, including attached callbacks.
+func (h *Host) Close(ctx context.Context) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.close(ctx)
+}
+
+func (h *Host) close(ctx context.Context) error {
+	if h.rt == nil {
+		return nil
+	}
+	err := h.rt.Close(ctx)
+	// Closed handles may be retained by the caller. Drop all references
+	// to compiled functions, tables and linear memory even on a trap.
+	for g := range h.guests {
+		g.mod = nil
+		g.compiled = nil
+	}
+	h.guests = nil
+	h.idle = instance{}
+	h.rt = nil
+	h.mod = nil
+	return err
+}

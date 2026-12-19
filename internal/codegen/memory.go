@@ -24,8 +24,13 @@ func reference(t types.Type) bool {
 	return ptr || aggregate(t)
 }
 
+func isFunc(t types.Type) bool {
+	_, ok := t.Underlying().(*types.Signature)
+	return ok
+}
+
 func representation(t types.Type) (byte, error) {
-	if reference(t) {
+	if reference(t) || isFunc(t) {
 		_, err := storageSize(t)
 		return wasm.I32, err
 	}
@@ -59,6 +64,15 @@ func checkStorage(t types.Type, seen map[types.Type]bool) error {
 		return checkStorage(u.Elem(), seen)
 	case *types.Pointer:
 		return checkStorage(u.Elem(), seen)
+	case *types.Signature:
+		for _, tuple := range []*types.Tuple{u.Params(), u.Results()} {
+			for i := range tuple.Len() {
+				if err := checkStorage(tuple.At(i).Type(), seen); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	case *types.Struct:
 		for i := 0; i < u.NumFields(); i++ {
 			if err := checkStorage(u.Field(i).Type(), seen); err != nil {

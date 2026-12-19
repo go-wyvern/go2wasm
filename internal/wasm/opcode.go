@@ -1,32 +1,37 @@
 package wasm
 
-// Numeric value types and the empty block type.
+// Value types and the empty block type.
 const (
-	I32   byte = 0x7f
-	I64   byte = 0x7e
-	F32   byte = 0x7d
-	F64   byte = 0x7c
-	Empty byte = 0x40
+	I32     byte = 0x7f
+	I64     byte = 0x7e
+	F32     byte = 0x7d
+	F64     byte = 0x7c
+	FuncRef byte = 0x70
+	Empty   byte = 0x40
 )
 
-// Core instructions used by the standalone emitter.
+// Core instructions used by the emitter.
 const (
-	Unreachable byte = 0x00
-	Block       byte = 0x02
-	Loop        byte = 0x03
-	If          byte = 0x04
-	Else        byte = 0x05
-	End         byte = 0x0b
-	Br          byte = 0x0c
-	BrIf        byte = 0x0d
-	BrTable     byte = 0x0e
-	Return      byte = 0x0f
-	Call        byte = 0x10
-	Drop        byte = 0x1a
-	Select      byte = 0x1b
-	LocalGet    byte = 0x20
-	LocalSet    byte = 0x21
-	LocalTee    byte = 0x22
+	Unreachable  byte = 0x00
+	Block        byte = 0x02
+	Loop         byte = 0x03
+	If           byte = 0x04
+	Else         byte = 0x05
+	End          byte = 0x0b
+	Br           byte = 0x0c
+	BrIf         byte = 0x0d
+	BrTable      byte = 0x0e
+	Return       byte = 0x0f
+	Call         byte = 0x10
+	CallIndirect byte = 0x11
+	Drop         byte = 0x1a
+	Select       byte = 0x1b
+	LocalGet     byte = 0x20
+	LocalSet     byte = 0x21
+	LocalTee     byte = 0x22
+	GlobalGet    byte = 0x23
+	GlobalSet    byte = 0x24
+	TableSet     byte = 0x26
 
 	I32Load    byte = 0x28
 	I64Load    byte = 0x29
@@ -126,4 +131,7 @@ const (
 	I64ExtendI32U byte = 0xad
 	F32DemoteF64  byte = 0xb6
 	F64PromoteF32 byte = 0xbb
+
+	RefNull byte = 0xd0
+	RefFunc byte = 0xd2
 )

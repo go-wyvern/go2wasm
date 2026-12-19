@@ -1,4 +1,4 @@
-// Command go2wasm builds and runs standalone WebAssembly modules.
+// Command go2wasm builds and runs standalone and dynamically linked WebAssembly modules.
 package main
 
 import (
@@ -18,9 +18,12 @@ import (
 
 const usage = `Usage:
   go2wasm build [-buildmode=standalone] [-o main.wasm] [file.go | directory]
-  go2wasm run [-func main] [file.go | directory | file.wasm] [args...]
+  go2wasm build -buildmode=host -o host.wasm [file.go | directory]
+  go2wasm build -buildmode=guest -host host.wasm -o guest.wasm [file.go | directory]
+  go2wasm run [-host host.wasm] [-func main] [file.go | directory | file.wasm] [args...]
 
 The input defaults to the current directory. Directory builds target js/wasm.
+The default output is main.wasm. Use -host to link a guest against a compiled host.
 Arguments are decimal unless prefixed with 0x, 0o or 0b.
 Results are printed as unsigned integers representing raw Wasm bits.`
 
@@ -38,7 +41,8 @@ func cli(args []string, out io.Writer) error {
 	cmd := args[0]
 	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	var output, mode, name string
+	var output, mode, name, hostPath string
+	flags.StringVar(&hostPath, "host", "", "compiled host module")
 	switch cmd {
 	case "build":
 		flags.StringVar(&output, "o", "main.wasm", "output file")
@@ -62,25 +66,61 @@ func cli(args []string, out io.Writer) error {
 		input, rest = rest[0], rest[1:]
 	}
 
-	engine := go2wasm.New()
 	if cmd == "build" {
 		if len(rest) != 0 {
 			return errors.New("build expects one file or directory")
 		}
-		if mode != "standalone" {
-			return fmt.Errorf("unsupported build mode %q (only standalone is available)", mode)
-		}
-		if strings.EqualFold(filepath.Ext(output), ".go") {
-			return fmt.Errorf("refusing to overwrite Go source %q", output)
-		}
-		wasm, err := compile(engine, input)
-		if err != nil {
+		if err := checkBuild(mode, hostPath, output); err != nil {
 			return err
 		}
-		return writeModule(output, wasm)
 	}
 
-	return run(engine, input, name, rest, out)
+	var host, module []byte
+	var err error
+	if hostPath != "" {
+		host, err = os.ReadFile(hostPath)
+		if err != nil {
+			return fmt.Errorf("read host: %w", err)
+		}
+	}
+
+	engine := go2wasm.New()
+	if cmd == "run" && filepath.Ext(input) == ".wasm" {
+		module, err = os.ReadFile(input)
+	} else {
+		module, err = compile(engine, input, mode, host)
+	}
+	if err != nil {
+		return err
+	}
+	if cmd == "build" {
+		return writeModule(output, module)
+	}
+	return run(engine, host, module, name, rest, out)
+}
+
+func checkBuild(mode, hostPath, output string) error {
+	switch mode {
+	case "standalone", "host":
+		if hostPath != "" {
+			return errors.New("build -host requires -buildmode=guest")
+		}
+	case "guest":
+		if hostPath == "" {
+			return errors.New("guest build requires -host host.wasm")
+		}
+		if outInfo, err := os.Stat(output); err == nil {
+			if hostInfo, err := os.Stat(hostPath); err == nil && os.SameFile(outInfo, hostInfo) {
+				return fmt.Errorf("refusing to overwrite host %q with guest", hostPath)
+			}
+		}
+	default:
+		return fmt.Errorf("unsupported build mode %q", mode)
+	}
+	if strings.EqualFold(filepath.Ext(output), ".go") {
+		return fmt.Errorf("refusing to overwrite Go source %q", output)
+	}
+	return nil
 }
 
 func integerBits(arg string) (uint64, error) {
@@ -98,7 +138,7 @@ func integerBits(arg string) (uint64, error) {
 	return strconv.ParseUint(strings.TrimPrefix(arg, "+"), base, 64)
 }
 
-func run(engine *go2wasm.Engine, input, name string, args []string, out io.Writer) error {
+func run(engine *go2wasm.Engine, host, module []byte, name string, args []string, out io.Writer) error {
 	params := make([]uint64, len(args))
 	for i, arg := range args {
 		n, err := integerBits(arg)
@@ -107,17 +147,23 @@ func run(engine *go2wasm.Engine, input, name string, args []string, out io.Write
 		}
 		params[i] = n
 	}
-	var wasm []byte
+	ctx := context.Background()
+	var results []uint64
 	var err error
-	if filepath.Ext(input) == ".wasm" {
-		wasm, err = os.ReadFile(input)
+	if host == nil {
+		results, err = engine.Call(ctx, module, name, params...)
 	} else {
-		wasm, err = compile(engine, input)
+		instance, loadErr := engine.NewHost(ctx, host)
+		if loadErr != nil {
+			return loadErr
+		}
+		defer instance.Close(ctx)
+		guest, loadErr := instance.Load(ctx, module)
+		if loadErr != nil {
+			return loadErr
+		}
+		results, err = guest.Call(ctx, name, params...)
 	}
-	if err != nil {
-		return err
-	}
-	results, err := engine.Call(context.Background(), wasm, name, params...)
 	if err != nil || len(results) == 0 {
 		return err
 	}
@@ -129,7 +175,22 @@ func run(engine *go2wasm.Engine, input, name string, args []string, out io.Write
 	return err
 }
 
-func compile(engine *go2wasm.Engine, path string) ([]byte, error) {
+func compile(engine *go2wasm.Engine, path, mode string, host []byte) ([]byte, error) {
+	files, err := readSources(path)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case host != nil:
+		return engine.CompileGuest(files, host)
+	case mode == "host":
+		return engine.CompileHost(files)
+	default:
+		return engine.CompileFiles(files)
+	}
+}
+
+func readSources(path string) (map[string][]byte, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -142,7 +203,7 @@ func compile(engine *go2wasm.Engine, path string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		return engine.Compile(path, src)
+		return map[string][]byte{path: src}, nil
 	}
 
 	target := build.Default
@@ -159,7 +220,7 @@ func compile(engine *go2wasm.Engine, path string) ([]byte, error) {
 			return nil, err
 		}
 	}
-	return engine.CompileFiles(files)
+	return files, nil
 }
 
 // Replace the output atomically, without following a link into a source file.

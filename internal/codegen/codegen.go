@@ -2,6 +2,7 @@
 package codegen
 
 import (
+	"encoding/json"
 	"fmt"
 	"go/token"
 	"go/types"
@@ -11,12 +12,16 @@ import (
 
 	"github.com/go-wyvern/go2wasm/internal/abi"
 	"github.com/go-wyvern/go2wasm/internal/frontend"
+	"github.com/go-wyvern/go2wasm/internal/linker"
 	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
 )
 
 type program struct {
+	module             *wasm.Module
+	guest              bool
+	firstType          int // first extra signature for indirect calls
 	indices            map[*ssa.Function]int
 	globals            map[*ssa.Global]int
 	helpers            map[string]int
@@ -33,7 +38,15 @@ type library struct {
 // Keeping the library at index zero makes its internal calls relocatable
 // across user programs without patching any instruction bytes.
 var runtimeLibrary = sync.OnceValues(func() (*library, error) {
-	pkg, err := frontend.BuildRuntime(runtime.Sources())
+	return buildRuntime(runtime.Sources())
+})
+
+var hostLibrary = sync.OnceValues(func() (*library, error) {
+	return buildRuntime(runtime.HostSources())
+})
+
+func buildRuntime(sources map[string][]byte) (*library, error) {
+	pkg, err := frontend.BuildRuntime(sources)
 	if err != nil {
 		return nil, err
 	}
@@ -51,16 +64,29 @@ var runtimeLibrary = sync.OnceValues(func() (*library, error) {
 		return nil, err
 	}
 	return &library{functions: m.Functions, names: names}, nil
-})
+}
 
-// Lower preserves the compact, memory-free format for scalar-only modules.
-func Lower(pkg *ssa.Package) (wasm.Module, error) {
+// Lower shares the same emitter across all three build modes.
+func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 	var m wasm.Module
-	p := program{globals: make(map[*ssa.Global]int)}
+	p := program{indices: make(map[*ssa.Function]int), globals: make(map[*ssa.Global]int), guest: contract.Kind == linker.Guest}
+	if contract.Kind != "" {
+		var err error
+		m.Contract, err = json.Marshal(contract)
+		if err != nil {
+			return m, err
+		}
+		m.TableSize = runtime.TableSize
+	}
 	var funcs []*ssa.Function
 	end := runtime.StaticBase // nil guard and heap metadata
 	hasExport := false
-	memory := len(pkg.Pkg.Imports()) > 0
+	memory := m.TableSize != 0 || len(pkg.Pkg.Imports()) > 0
+	if p.guest {
+		end = 0 // offsets relative to the block allocated during guest start
+	} else if m.TableSize != 0 {
+		end += runtime.RegistryBytes
+	}
 	for _, name := range slices.Sorted(maps.Keys(pkg.Members)) {
 		switch v := pkg.Members[name].(type) {
 		case *ssa.Global:
@@ -86,7 +112,7 @@ func Lower(pkg *ssa.Package) (wasm.Module, error) {
 			funcs = append(funcs, v)
 		}
 	}
-	if !hasExport {
+	if !hasExport && contract.Kind != linker.Host {
 		return m, fmt.Errorf("package has no exported function or main entry point")
 	}
 	init := pkg.Func("init")
@@ -96,38 +122,29 @@ func Lower(pkg *ssa.Package) (wasm.Module, error) {
 		memory = memory || needsMemory(init)
 	}
 	if memory {
-		lib, err := runtimeLibrary()
-		if err != nil {
-			return m, fmt.Errorf("compile standalone runtime: %w", err)
+		if m.TableSize != 0 {
+			if err := p.link(&m, funcs, contract); err != nil {
+				return m, err
+			}
+		} else {
+			lib, err := runtimeLibrary()
+			if err != nil {
+				return m, fmt.Errorf("compile standalone runtime: %w", err)
+			}
+			m.Functions = append(m.Functions, lib.functions...)
+			p.helpers = lib.names
 		}
-		p.helpers = lib.names
 		p.zeroBase = end
-		m.Functions = append(m.Functions, lib.functions...)
 	}
 	if err := p.emit(&m, funcs); err != nil {
 		return wasm.Module{}, err
 	}
 	if memory || hasInit {
-		var code wasm.Buf
-		if memory {
-			end += (p.zeroSize + 7) &^ 7
-			if end > abi.MaxBytes-runtime.ShadowBytes {
-				return wasm.Module{}, fmt.Errorf("static data exceeds linear memory limit")
-			}
-			m.MemoryPages = (end + runtime.ShadowBytes + wasm.PageSize - 1) / wasm.PageSize
-			code.Op(wasm.I32Const)
-			code.Int(int64(end))
-			code.Op(wasm.Call)
-			code.Index(p.helpers["initHeap"])
+		end += (p.zeroSize + 7) &^ 7
+		if end > abi.MaxBytes-runtime.ShadowBytes {
+			return wasm.Module{}, fmt.Errorf("static data exceeds linear memory limit")
 		}
-		if hasInit {
-			code.Op(wasm.Call)
-			code.Index(p.indices[init])
-		}
-		code.Op(wasm.End)
-		start := len(m.Functions)
-		m.Start = &start
-		m.Functions = append(m.Functions, wasm.Function{Code: code})
+		p.start(&m, end, memory, init)
 	}
 	return m, nil
 }
@@ -165,9 +182,26 @@ func needsMemory(fn *ssa.Function) bool {
 }
 
 func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
-	p.indices = make(map[*ssa.Function]int, len(funcs))
+	p.module = m
+	if p.indices == nil {
+		p.indices = make(map[*ssa.Function]int)
+	}
+	first := len(m.Imports) + len(m.Functions)
+	// Linked modules append a start function, guests also append close.
+	p.firstType = first + len(funcs) + 1
+	if p.guest {
+		p.firstType++
+	}
 	for i, fn := range funcs {
-		p.indices[fn] = len(m.Functions) + i
+		p.indices[fn] = first + i
+		// Reserve host-owned callback slots in declaration-name order.
+		// A guest can pass a host export back to the host as a function value.
+		if m.TableSize != 0 && !p.guest && token.IsExported(fn.Name()) {
+			if len(m.Declared) >= runtime.GroupSize-1 {
+				return fmt.Errorf("host exports exceed %d function slots", runtime.GroupSize-1)
+			}
+			m.Declared = append(m.Declared, first+i)
+		}
 	}
 	for _, fn := range funcs {
 		e := emitter{program: p, locals: make(map[ssa.Value]int), tuples: make(map[ssa.Value][]int), roots: make(map[int]int)}

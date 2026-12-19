@@ -36,19 +36,22 @@ func (e *emitter) load(v ssa.Value) error {
 		e.local(wasm.LocalGet, id)
 		return nil
 	}
+	if fn, ok := v.(*ssa.Function); ok {
+		return e.callback(fn)
+	}
 	if g, ok := v.(*ssa.Global); ok {
 		addr, defined := e.globals[g]
 		if !defined {
 			return fmt.Errorf("unknown global %v", g)
 		}
-		e.i32(addr)
+		e.address(addr)
 		return nil
 	}
 	c, ok := v.(*ssa.Const)
 	if !ok {
 		return fmt.Errorf("unsupported operand %s", v)
 	}
-	if c.IsNil() && reference(c.Type()) {
+	if c.IsNil() && (reference(c.Type()) || isFunc(c.Type())) {
 		e.i32(0)
 		return nil
 	}
@@ -60,7 +63,7 @@ func (e *emitter) load(v ssa.Value) error {
 			return err
 		}
 		e.zeroSize = max(e.zeroSize, size, 1)
-		e.i32(e.zeroBase)
+		e.address(e.zeroBase)
 		return nil
 	}
 	t, err := scalar(c.Type())

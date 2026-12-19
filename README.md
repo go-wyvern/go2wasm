@@ -1,67 +1,95 @@
 # go2wasm
 
-A pure Go compiler and SDK that turns Go SSA directly into WebAssembly.
+[简体中文](readme_zh.md) · [Documentation](https://go-wyvern.github.io/go2wasm/)
 
-[Project website](https://go-wyvern.github.io/go2wasm/) · [中文站点](https://go-wyvern.github.io/go2wasm/zh-CN/)
+go2wasm is a pure Go compiler, CLI and SDK that translates Go SSA directly to WebAssembly. Run the same Wasm bytes in a Go application or a browser. Compilation uses Go libraries and requires no LLVM, LLD, Binaryen, cgo or subprocess toolchain.
 
-**Phase 2 prototype.** Compile Go functions that use pointers, arrays, structs and slices into an import-free Wasm module. Modules that use memory include their own allocator and garbage collector. Run it with the Go SDK or load the saved bytes directly in a WebAssembly engine. The compiler uses Go libraries with no LLVM, LLD, Binaryen, cgo or subprocess toolchain.
+**Phase 3 prototype.** Choose a standalone module for an independent calculation. For a scriptable application, keep the services in a host and load trusted scripts as guests. The host and its guests share linear memory, a function table and one garbage collector.
 
-**中文** · 第二阶段已支持指针、数组、结构体和切片。生成的独立 Wasm 模块按需内置分配器和 GC。可从[架构设计和运行示例](docs/zh-CN/architecture.md)开始，再阅读[应用场景](docs/zh-CN/use-cases.md)、[技术设计](docs/zh-CN/design.md)和[开发路线](docs/zh-CN/roadmap.md)。
+## Try a standalone module
 
-## Try the CLI
-
-Use Go 1.26 or later. From the repository root, build the CLI once, then try both source and saved-module execution.
+Use Go 1.26 or later. From the repository root, build the CLI and try both source and saved modules.
 
 ```sh
 CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
 ./go2wasm run -func SumSquares ./examples/standalone 10   # 385
 ./go2wasm build -o calc.wasm ./examples/standalone
-./go2wasm run -func Fib calc.wasm 10                     # 55
-./go2wasm run calc.wasm                                 # calls main
+./go2wasm run -func Fib calc.wasm 10                      # 55
 ./go2wasm build -o memory.wasm ./examples/memory
-./go2wasm run -func Simulate memory.wasm 10              # 102256
+./go2wasm run -func Simulate memory.wasm 10               # 102256
 ```
 
-The [memory example](examples/memory/main.go) keeps pointers to individual array elements in a slice of records. It replaces the arrays and calls `runtime.GC()` at every step. Each run checks the result through a single integer return value.
+The [scalar example](examples/standalone/main.go) exports `SumSquares`, `Fib` and `main`. The [memory example](examples/memory/main.go) retains pointers into arrays through a slice of records and calls `runtime.GC()` at each step. Standalone modules include their own allocator and collector when needed.
 
-The [scalar example](examples/standalone/main.go) exports `SumSquares`, `Fib` and `main`. Its private helper stays inside the module. The CLI accepts a single Go file or a directory. The default entry point is `main`. Arguments use integer bit patterns and results are printed as unsigned decimals.
+The CLI accepts a Go source file or directory. The default entry point is `main`. Arguments use integer bit patterns. Results are printed as unsigned decimals.
+
+## Link a host and guest
+
+Build the [host](examples/link/host) once. The [guest](examples/link/guest) uses `import "host"` to call its exported functions. Compiling the guest reads the interface from the host binary. You can distribute a new guest independently while the contract stays compatible.
+
+```sh
+./go2wasm build -buildmode=host -o host.wasm ./examples/link/host
+./go2wasm build -buildmode=guest -host host.wasm -o guest.wasm ./examples/link/guest
+./go2wasm run -host host.wasm -func Step guest.wasm 5              # 11
+./go2wasm run -host host.wasm -func Step ./examples/link/guest 5   # 11
+```
+
+Each CLI run creates a fresh host. Use the SDK to keep host state across calls or load multiple guests. The shared function table lets the host call named package functions passed by a guest.
 
 ## Use the SDK
+
+Pass each package as filenames mapped to Go source bytes. With the example above, the first call to `Step(5)` returns `11`.
 
 ```go
 import (
     "context"
-    "fmt"
 
     "github.com/go-wyvern/go2wasm"
 )
 
-func calculate(ctx context.Context) error {
+func step(ctx context.Context, hostFiles, guestFiles map[string][]byte) (uint64, error) {
     e := go2wasm.New()
-    module, err := e.Compile("calc.go", []byte(`package calc
-        func Add(x, y int32) int32 { return x + y }`))
+    hostWasm, err := e.CompileHost(hostFiles)
     if err != nil {
-        return err
+        return 0, err
     }
-    result, err := e.Call(ctx, module, "Add", 20, 22)
+    guestWasm, err := e.CompileGuest(guestFiles, hostWasm)
     if err != nil {
-        return err
+        return 0, err
     }
-    fmt.Println(result[0]) // 42
-    return nil
+
+    host, err := e.NewHost(ctx, hostWasm)
+    if err != nil {
+        return 0, err
+    }
+    defer host.Close(context.Background())
+
+    guest, err := host.Load(ctx, guestWasm)
+    if err != nil {
+        return 0, err
+    }
+    result, err := guest.Call(ctx, "Step", 5)
+    if err != nil {
+        return 0, err
+    }
+    return result[0], nil
 }
 ```
 
-Use `CompileFiles(map[string][]byte)` for a package split across files. Save the returned bytes as a `.wasm` file and pass them to `Run` or `Call` later. Each invocation starts with a fresh instance.
+- **To reuse a build**, save the bytes from `CompileHost` and `CompileGuest`. To run them later, start at `NewHost` and `host.Load`.
+- **To manage a live instance**, call host exports with `host.Call(ctx, name, args...)`. Use `guest.Close(ctx)` to unload one script before loading a replacement. `host.Close(ctx)` releases the entire group.
+- **Load only trusted guests** into a shared host. Calls within a group are serialized. After a Wasm trap, discard the whole group. Use scalar arguments and results at SDK boundaries. Raw offsets are valid only within the same live memory and do not keep objects alive.
+- **For standalone modules**, use `e.Compile(filename, src)` or `e.CompileFiles(files)`. Pass the resulting bytes to `e.Run(module)` or `e.Call(ctx, module, name, args...)`. Each invocation creates a fresh instance.
 
-## Supported subset
+A host supports up to 63 simultaneous guests with 255 function slots per module. The SDK reinitializes the most recently detached instance when reloading identical bytes. wazero can retain references to different module instances for the table’s lifetime. Close the host at the end of the session.
 
-- One package, globals, `init`, static calls, recursion, branches, loops and multiple results.
-- Booleans, 32-bit `int`, `uint` and `uintptr`, signed and unsigned integers of all standard widths, and 32/64-bit floats. Integer-to-float and float-to-integer conversions remain unsupported.
-- Pointers, arrays, structs and slices, including `new`, `make`, `len`, `cap`, `append`, `copy` and `clear`. Invalid indices and nil dereferences trap.
-- The only supported import is `runtime` for `runtime.GC()`. Automatic collection also works without an import. The conservative, non-moving collector can retain extra objects. The [memory layout](docs/architecture.md) describes limits and lifetimes.
-- Use scalar arguments and results at SDK boundaries. Memory offsets belong to a single instance. The SDK does not marshal Go pointers or slices.
-- Only `standalone` is available. Strings, maps, methods, interfaces, goroutines, host/guest linking and incremental compilation remain future work.
+## Supported Go subset
+
+- One package per module, globals, `init`, direct calls, recursion, branches, loops and multiple results.
+- Booleans, 32-bit `int`, `uint` and `uintptr`, signed and unsigned integers of all standard widths, and 32/64-bit floats. Conversions between integers and floats remain unsupported.
+- Pointers, arrays, structs and slices with `new`, `make`, `len`, `cap`, `append`, `copy` and `clear`. Invalid indices and nil dereferences trap.
+- Guests can use exported functions and associated types from `host`. All modes support `runtime.GC()`. Automatic collection requires no import. The conservative, non-moving collector may retain extra objects.
+- General package imports, strings, maps, methods, interfaces, goroutines and incremental compilation remain future work.
 
 ## Verify
 
@@ -70,19 +98,14 @@ CGO_ENABLED=0 go test ./...
 CGO_ENABLED=0 go test -run '^$' -bench . -benchmem ./examples/standalone
 ```
 
-With Node.js available, the following optional test runs the Go compiler library itself in Wasm. It compares the emitted bytes in both wazero and the JavaScript WebAssembly engine against the Go implementation.
+With Node.js installed, compile the test harness to Wasm and run the examples in JavaScript.
 
 ```sh
-GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" -v ./examples/...
+GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" -v . ./examples/...
 ```
 
 ## Guides
 
-| Guide | English | 简体中文 |
-|---|---|---|
-| Choose a deployment model | [Use cases](docs/use-cases.md) | [应用场景](docs/zh-CN/use-cases.md) |
-| Follow source through compilation and execution | [Design](docs/design.md) | [技术设计](docs/zh-CN/design.md) |
-| Navigate packages and their responsibilities | [Architecture](docs/architecture.md) | [架构设计](docs/zh-CN/architecture.md) |
-| See the scope and acceptance criteria | [Roadmap](docs/roadmap.md) | [开发路线](docs/zh-CN/roadmap.md) |
+[Use cases](docs/use-cases.md) · [Design](docs/design.md) · [Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md)
 
-Feedback is especially useful if it includes a small Go program, the target environment, and the APIs the program needs from its host.
+When reporting a problem, include a small Go program, the target environment and any APIs the program expects from its host.
