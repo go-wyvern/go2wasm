@@ -6,14 +6,14 @@
 
 <!-- guide-body -->
 
-All milestones are proposed. Each one has an observable outcome. Later milestones depend on the contracts established by earlier ones.
+The first milestone has a working prototype. Milestones 2 through 6 describe planned work and its acceptance criteria.
 
 ## 1. Go SSA to standalone WebAssembly
 
 **Question** — Can a pure Go library turn an in-memory Go package into a portable, executable Wasm file?
 
 - Parse and type check selected files. Build Go SSA, lower scalar operations and emit binary Wasm directly.
-- Exercise arithmetic, branching, Phi copies in loops, private helpers, recursion and multiple files through the proposed CLI and SDK.
+- Exercise arithmetic, branching, Phi copies in loops, private helpers, recursion and multiple files through the CLI and SDK.
 - Reject unsupported language constructs with useful errors. Keep source compilation separate from loading a saved file.
 
 **Acceptance** — Build with cgo disabled. Compile a small package with no tools on the subprocess search path. Validate an empty import table and run the same bytes in a pure Go engine and a browser-compatible engine. Compare with native Go, including `SumSquares(10) = 385`, `Fib(10) = 55`, integer edge cases and simultaneous variable swaps. Record module size and compile time separately from engine startup.

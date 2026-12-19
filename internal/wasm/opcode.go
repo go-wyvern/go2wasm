@@ -1,0 +1,108 @@
+package wasm
+
+// Numeric value types and the empty block type.
+const (
+	I32   byte = 0x7f
+	I64   byte = 0x7e
+	F32   byte = 0x7d
+	F64   byte = 0x7c
+	Empty byte = 0x40
+)
+
+// Core instructions used by the standalone emitter.
+const (
+	Unreachable byte = 0x00
+	Block       byte = 0x02
+	Loop        byte = 0x03
+	If          byte = 0x04
+	Else        byte = 0x05
+	End         byte = 0x0b
+	Br          byte = 0x0c
+	BrTable     byte = 0x0e
+	Return      byte = 0x0f
+	Call        byte = 0x10
+	LocalGet    byte = 0x20
+	LocalSet    byte = 0x21
+
+	I32Const byte = 0x41
+	I64Const byte = 0x42
+	F32Const byte = 0x43
+	F64Const byte = 0x44
+
+	I32Eqz byte = 0x45
+	I32Eq  byte = 0x46
+	I32Ne  byte = 0x47
+	I32LtS byte = 0x48
+	I32LtU byte = 0x49
+	I32GtS byte = 0x4a
+	I32GtU byte = 0x4b
+	I32LeS byte = 0x4c
+	I32LeU byte = 0x4d
+	I32GeS byte = 0x4e
+	I32GeU byte = 0x4f
+	I64Eq  byte = 0x51
+	I64Ne  byte = 0x52
+	I64LtS byte = 0x53
+	I64LtU byte = 0x54
+	I64GtS byte = 0x55
+	I64GtU byte = 0x56
+	I64LeS byte = 0x57
+	I64LeU byte = 0x58
+	I64GeS byte = 0x59
+	I64GeU byte = 0x5a
+	F32Eq  byte = 0x5b
+	F32Ne  byte = 0x5c
+	F32Lt  byte = 0x5d
+	F32Gt  byte = 0x5e
+	F32Le  byte = 0x5f
+	F32Ge  byte = 0x60
+	F64Eq  byte = 0x61
+	F64Ne  byte = 0x62
+	F64Lt  byte = 0x63
+	F64Gt  byte = 0x64
+	F64Le  byte = 0x65
+	F64Ge  byte = 0x66
+
+	I32Add  byte = 0x6a
+	I32Sub  byte = 0x6b
+	I32Mul  byte = 0x6c
+	I32DivS byte = 0x6d
+	I32DivU byte = 0x6e
+	I32RemS byte = 0x6f
+	I32RemU byte = 0x70
+	I32And  byte = 0x71
+	I32Or   byte = 0x72
+	I32Xor  byte = 0x73
+	I32Shl  byte = 0x74
+	I32ShrS byte = 0x75
+	I32ShrU byte = 0x76
+	I64Add  byte = 0x7c
+	I64Sub  byte = 0x7d
+	I64Mul  byte = 0x7e
+	I64DivS byte = 0x7f
+	I64DivU byte = 0x80
+	I64RemS byte = 0x81
+	I64RemU byte = 0x82
+	I64And  byte = 0x83
+	I64Or   byte = 0x84
+	I64Xor  byte = 0x85
+	I64Shl  byte = 0x86
+	I64ShrS byte = 0x87
+	I64ShrU byte = 0x88
+	F32Neg  byte = 0x8c
+	F32Add  byte = 0x92
+	F32Sub  byte = 0x93
+	F32Mul  byte = 0x94
+	F32Div  byte = 0x95
+	F64Neg  byte = 0x9a
+	F64Add  byte = 0xa0
+	F64Sub  byte = 0xa1
+	F64Mul  byte = 0xa2
+	F64Div  byte = 0xa3
+
+	I32WrapI64    byte = 0xa7
+	I64ExtendI32S byte = 0xac
+	I64ExtendI32U byte = 0xad
+	F32DemoteF64  byte = 0xb6
+	F64PromoteF32 byte = 0xbb
+)

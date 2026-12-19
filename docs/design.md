@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-**Design proposal.** The CLI, SDK and module contract are open for discussion. The first milestone targets import-free standalone modules only.
+**Phase 1 implements standalone modules for a scalar subset of Go.** Host and guest contracts, browser Workers and caching are design proposals.
 
 ## 1. The problem
 
@@ -66,12 +66,12 @@ A host build would create a versioned manifest. Guest compilation needs Go packa
 
 ## 4. CLI and SDK
 
-The following commands sketch the proposed interface. The example directories refer to the caller's projects.
+The first three commands work with the current CLI. The last three illustrate the proposed host and guest interface.
 
 ```sh
-go2wasm build -o calc.wasm ./calc
+go2wasm build -o calc.wasm ./examples/standalone
 go2wasm run -func SumSquares calc.wasm 10
-go2wasm run ./app
+go2wasm run ./examples/standalone
 
 go2wasm build -buildmode=host -o host.wasm ./host
 go2wasm build -buildmode=guest -host host.wasm -o plugin.wasm ./plugin
@@ -80,9 +80,9 @@ go2wasm run -host host.wasm plugin.wasm
 
 The default build mode is `standalone`. At build time, `-host` identifies the contract. At run time, it identifies the host to instantiate. The CLI handles file selection and arguments, then delegates to the root Go package.
 
-| Proposed SDK API | Responsibility |
+| Current SDK API | Responsibility |
 |---|---|
-| `go2wasm.New(options...)` | Select target, build mode, package resolver and execution environment. Default to standalone. |
+| `go2wasm.New()` | Create a standalone compiler and runner. |
 | `engine.Compile(filename, src)` | Compile a single Go file and return Wasm bytes or an error. |
 | `engine.CompileFiles(files)` | Compile a `map[string][]byte` of Go files as one package with the same output format. |
 | `engine.Run(module)` | Invoke the entry point, initially the exported `main` function. |
@@ -102,7 +102,7 @@ Applications that cache compiled output should include selected sources, compile
 
 ## 6. Initial bounds and open questions
 
-The first target is wasm32 with a proposed 32-bit `int` and `uint`. Prefer explicit widths at exported boundaries. Start with booleans, 32-bit and 64-bit integers and floats, branches, loops, recursion and static calls. Export public Go functions and the `main` entry point of a main package.
+The first target is wasm32 with 32-bit `int` and `uint`. Prefer explicit widths at exported boundaries. Start with booleans, 32-bit and 64-bit integers and floats, branches, loops, recursion and static calls. Export public Go functions and the `main` entry point of a main package.
 
 Package imports, global initialization, heap-backed structures, a full standard library, concurrency, host linking and a general Go runtime are outside the first milestone. Expand the supported subset using differential tests against native Go and independent Wasm engines.
 

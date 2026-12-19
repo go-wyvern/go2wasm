@@ -1,5 +1,5 @@
 title: go2wasm
-description: A proposed pure Go compiler and SDK for building WebAssembly from Go source.
+description: A pure Go compiler and SDK for building standalone WebAssembly modules from Go SSA.
 baseurl: /go2wasm
 url: https://go-wyvern.github.io
 repository: go-wyvern/go2wasm

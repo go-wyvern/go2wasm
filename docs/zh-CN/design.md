@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-**状态为设计提案。** 文中的命令、API 与模块契约用于讨论，尚未发布。第一阶段只验证无导入的独立模块。
+**第一阶段已支持无导入的独立模块，输入为 Go 标量子集。** 宿主与客体契约、浏览器 Worker 和缓存仍处于设计阶段。
 
 ## 一、要解决的问题
 
@@ -66,12 +66,12 @@ flowchart TD
 
 ## 四、CLI 与 SDK
 
-以下命令是接口草案，示例目录代表调用方自己的项目。
+前三条命令可用当前 CLI 验证。后三条是宿主和客体模式的接口草案。
 
 ```sh
-go2wasm build -o calc.wasm ./calc
+go2wasm build -o calc.wasm ./examples/standalone
 go2wasm run -func SumSquares calc.wasm 10
-go2wasm run ./app
+go2wasm run ./examples/standalone
 
 go2wasm build -buildmode=host -o host.wasm ./host
 go2wasm build -buildmode=guest -host host.wasm -o plugin.wasm ./plugin
@@ -80,9 +80,9 @@ go2wasm run -host host.wasm plugin.wasm
 
 默认模式是 `standalone`。编译时的 `-host` 提供契约，运行时的 `-host` 指定要实例化的宿主。CLI 负责文件读取和参数处理，编译与执行走同一套根包 API。
 
-| 拟议的 Go SDK 接口 | 职责 |
+| 当前 Go SDK 接口 | 职责 |
 |---|---|
-| `go2wasm.New(options...)` | 配置目标、构建模式、包解析器和执行环境。默认使用独立模式。 |
+| `go2wasm.New()` | 创建独立模块的编译和执行入口。 |
 | `engine.Compile(filename, src)` | 编译单个 Go 文件，返回 Wasm 字节和错误。 |
 | `engine.CompileFiles(files)` | 将 `map[string][]byte` 作为一个包编译，返回相同格式的字节和错误。 |
 | `engine.Run(module)` | 执行模块入口，第一阶段约定为导出的 `main`。 |
@@ -102,7 +102,7 @@ go2wasm run -host host.wasm plugin.wasm
 
 ## 六、第一阶段边界与待定事项
 
-首个目标为 wasm32。提议 `int` 和 `uint` 使用 32 位，对外接口优先使用显式位宽。首批程序使用布尔值、32/64 位整数与浮点数、分支、循环、递归和静态调用。导出 Go 的公开函数以及 `package main` 的 `main`。
+首个目标为 wasm32。`int` 和 `uint` 使用 32 位，对外接口优先使用显式位宽。首批程序使用布尔值、32/64 位整数与浮点数、分支、循环、递归和静态调用。导出 Go 的公开函数以及 `package main` 的 `main`。
 
 第一阶段不支持包导入、全局初始化、依赖堆的数据结构、完整标准库、并发、宿主链接或通用 Go 运行时。需要通过原生 Go 与独立引擎的对照测试来逐步扩大支持范围。
 

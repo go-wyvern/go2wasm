@@ -1,16 +1,16 @@
 <section class="hero">
   <div class="wrap hero-grid">
     <div class="intro">
-      <span class="status">{% if zh %}设计提案{% else %}Design proposal{% endif %}</span>
+      <span class="status">{% if zh %}第一阶段原型{% else %}Phase 1 prototype{% endif %}</span>
       {% if zh %}
       <h1>从 Go 到<br><span>WebAssembly</span></h1>
-      <p>用纯 Go 将 Go SSA 直接编译为 Wasm。通过命令行或 SDK 构建独立模块，或为宿主应用生成插件。</p>
+      <p>通过命令行或 SDK，从 Go SSA 直接生成独立 Wasm 模块。在 Go 应用和浏览器里运行同一份文件。</p>
       {% else %}
       <h1>Go to Wasm<br><span>in pure Go.</span></h1>
-      <p>Compile Go SSA directly to WebAssembly with a CLI or an embeddable SDK. Build standalone modules or plugins for a host application.</p>
+      <p>Compile Go SSA directly to WebAssembly with a CLI or an embeddable SDK. Run the same standalone module in a Go application and a browser.</p>
       {% endif %}
       <div class="actions">
-        <a class="btn primary" href="{{ home }}design.html">{% if zh %}阅读技术设计{% else %}Read the design{% endif %} <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+        <a class="btn primary" href="{{ home }}architecture.html">{% if zh %}查看架构与示例{% else %}See how it works{% endif %} <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
         <a class="btn" href="{{ home }}use-cases.html">{% if zh %}了解应用场景{% else %}Explore use cases{% endif %}</a>
       </div>
     </div>
@@ -38,7 +38,7 @@
   </div>
   <div class="model" id="paired">
     <div>
-      <h3>{% if zh %}复用宿主，单独更新插件{% else %}One host, replaceable plugins{% endif %}</h3>
+      <h3>{% if zh %}宿主与插件（规划中）{% else %}Host and plugins (planned){% endif %}</h3>
       <p>{% if zh %}宿主提供稳定的服务。只要接口契约保持兼容，就可以单独重新编译和分发可信的脚本模块。{% else %}Keep common services in a host. Rebuild and distribute a trusted guest independently while its contract stays compatible.{% endif %}</p>
     </div>
     <div class="model-diagram" aria-label="{% if zh %}插件导入宿主服务{% else %}The plugin imports services from its host{% endif %}">
@@ -48,7 +48,7 @@
     </div>
   </div>
   <div class="proposal">
-    <p>{% if zh %}项目处于设计阶段，尚未发布编译器。第一个里程碑是验证无导入的独立模块。{% else %}The compiler is still in design. The first milestone targets standalone modules with no imports.{% endif %}</p>
+    <p>{% if zh %}目前支持无导入的 Go 标量子集。宿主与客体动态链接计划在第三阶段实现。{% else %}The prototype supports import-free scalar programs. Host and guest linking is planned for phase 3.{% endif %}</p>
     <a class="next" href="{{ home }}roadmap.html">{% if zh %}查看开发路线{% else %}View roadmap{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
   </div>
 </section>

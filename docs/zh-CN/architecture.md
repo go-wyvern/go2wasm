@@ -94,3 +94,27 @@ SDK 通过 `internal/engine` 调用纯 Go 引擎。每次调用都会创建新�
 - 用原生 Go 对照纯 Go 引擎和 JavaScript WebAssembly 引擎的执行结果，同时检查模块的导入表与导出函数。
 - 在源码发生变化后重新运行保存的文件，测试无效模块、缺少导出和不支持的语法。
 - 分开测量编译和引擎启动。小型标量示例用于验证正确性，并为后续比较提供基线。
+
+使用 Go 1.26 或更高版本，克隆仓库后运行示例。
+
+```sh
+git clone https://github.com/go-wyvern/go2wasm.git
+cd go2wasm
+CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
+./go2wasm build -o calc.wasm ./examples/standalone
+./go2wasm run -func SumSquares calc.wasm 10   # 385
+./go2wasm run -func Fib calc.wasm 10          # 55
+CGO_ENABLED=0 go test ./...
+CGO_ENABLED=0 go test -run '^$' -bench . -count=3 ./examples/standalone
+```
+
+第一阶段示例产物为 **288 字节**，导入表为空。CLI 和 Chrome 159 加载了同一份文件。下面列出在 Apple M5、Go 1.27.1、关闭 cgo 的条件下，三轮原生 Go 基准测试的中位数。
+
+| 测量内容 | 单次耗时 |
+|---|---:|
+| 内存中编译源码，包含解析和 SSA 构建 | 28.34 µs |
+| 创建新解释器、校验、实例化和关闭 | 14.36 µs |
+| 复用已有解释器，校验、实例化和关闭模块 | 14.21 µs |
+| 在已就绪的实例上调用 `SumSquares(10)` | 1.61 µs |
+
+各行单独测量，启动耗时已经包含实例化。数据仅对应这个四函数示例，不包括命令行进程启动、浏览器下载或完整应用加载。
