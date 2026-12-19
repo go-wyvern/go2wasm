@@ -1,6 +1,10 @@
+---
+---
 # go2wasm 技术设计
 
 [项目首页](../../README.md) · [应用场景](use-cases.md) · [开发路线](roadmap.md) · [English](../design.md)
+
+<!-- guide-body -->
 
 **状态为设计提案。** 文中的命令、API 与模块契约用于讨论，尚未发布。第一阶段只验证无导入的独立模块。
 
@@ -16,6 +20,8 @@
 
 ## 二、从源码到执行
 
+<!-- flow-start -->
+
 ```mermaid
 flowchart TD
     A[Go 源文件] --> B[解析与类型检查]
@@ -28,6 +34,8 @@ flowchart TD
     H --> I[浏览器 WebAssembly 引擎或纯 Go 引擎]
     I --> J[实例化与调用]
 ```
+
+<!-- flow-end -->
 
 **前端**使用 `go/parser`、`go/types` 与 `golang.org/x/tools/go/ssa`。一个输入集合表示一个已选好文件的包。后续由包解析器提供依赖的类型信息和可用符号。SDK 无需访问本地 Go 模块缓存。
 

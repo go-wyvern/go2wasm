@@ -1,0 +1,52 @@
+{% assign zh = false %}{% if page.lang == 'zh-CN' %}{% assign zh = true %}{% endif %}
+{% assign root = site.baseurl | append: '/' %}
+{% assign cn = root | append: 'zh-CN/' %}
+{% if zh %}{% assign home = cn %}{% assign other = root %}{% else %}{% assign home = root %}{% assign other = cn %}{% endif %}
+{% assign file = page.name | replace: '.md', '.html' | remove: 'index.html' %}
+{% assign repo = 'https://github.com/' | append: site.repository %}
+{% if file == '' %}{% assign title = page.title %}{% else %}{% assign title = content | split: '</h1>' | first | strip_html | strip %}{% endif %}
+<!doctype html>
+<html lang="{{ page.lang }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title | escape }} · go2wasm</title>
+  <meta name="description" content="{% if zh %}go2wasm 设计提案，探索用纯 Go 从 Go SSA 直接生成 WebAssembly，支持独立运行和宿主加载。{% else %}{{ site.description }}{% endif %}">
+  <link rel="alternate" hreflang="en" href="{{ site.url }}{{ root }}{{ file }}">
+  <link rel="alternate" hreflang="zh-CN" href="{{ site.url }}{{ cn }}{{ file }}">
+  <link rel="icon" href="{{ root }}assets/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="{{ root }}assets/site.css">
+  <script defer src="{{ root }}assets/site.js"></script>
+</head>
+<body>
+  {% include icons.html %}
+  <a href="#main" class="skip">{% if zh %}跳至正文{% else %}Skip to content{% endif %}</a>
+  <header class="top">
+    <div class="wrap bar">
+      <a class="brand" href="{{ home }}"><img alt="" src="{{ root }}assets/mark.svg" width="37" height="37">go2wasm</a>
+      <nav id="nav" aria-label="{% if zh %}主导航{% else %}Main{% endif %}">
+        <a href="{{ home }}"{% if file == '' %} aria-current="page"{% endif %}>{% if zh %}概览{% else %}Overview{% endif %}</a>
+        <a href="{{ home }}use-cases.html"{% if file == 'use-cases.html' %} aria-current="page"{% endif %}>{% if zh %}应用场景{% else %}Use cases{% endif %}</a>
+        <a href="{{ home }}design.html"{% if file == 'design.html' %} aria-current="page"{% endif %}>{% if zh %}技术设计{% else %}Design{% endif %}</a>
+        <a href="{{ home }}roadmap.html"{% if file == 'roadmap.html' %} aria-current="page"{% endif %}>{% if zh %}开发路线{% else %}Roadmap{% endif %}</a>
+      </nav>
+      <div class="tools">
+        <a class="language" href="{{ other }}{{ file }}" lang="{% if zh %}en{% else %}zh-CN{% endif %}"><svg class="icon" aria-hidden="true"><use href="#globe"/></svg>{% if zh %}English{% else %}中文{% endif %}</a>
+        <a href="{{ repo }}" aria-label="GitHub" class="github"><svg class="icon" aria-hidden="true"><use href="#github"/></svg><span>GitHub</span><svg class="icon ext" aria-hidden="true"><use href="#external"/></svg></a>
+        <button class="menu" aria-controls="nav" aria-expanded="false" aria-label="{% if zh %}菜单{% else %}Menu{% endif %}"><svg class="icon" aria-hidden="true"><use href="#menu"/></svg></button>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+  {% if file == '' %}
+    {% include home.html %}
+  {% else %}
+    {% include guide.html %}
+  {% endif %}
+  </main>
+  <footer class="wrap footer">
+    <span><img alt="" width="27" height="27" src="{{ root }}assets/mark.svg">go2wasm</span>
+    <a href="{{ repo }}/issues">{% if zh %}参与设计讨论{% else %}Discuss the design{% endif %} <svg class="icon ext" aria-hidden="true"><use href="#external"/></svg></a>
+  </footer>
+</body>
+</html>

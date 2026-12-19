@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 485" fill="none">
+  <defs>
+    <linearGradient id="ice" x2=".85" y2=".9">
+      <stop stop-color="#fff"/><stop offset=".65" stop-color="#f6fbff"/><stop offset="1" stop-color="#cbdbff"/>
+    </linearGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#b3cbff"/><stop offset=".485" stop-color="#e4edff"/><stop offset=".525" stop-color="#a3bdfa"/><stop offset="1" stop-color="#789afa"/>
+    </linearGradient>
+    <linearGradient id="core" x1=".1" x2=".85" y2="1">
+      <stop stop-color="#6ea8ff"/><stop offset=".65" stop-color="#346bff"/><stop offset="1" stop-color="#103ef6"/>
+    </linearGradient>
+    <linearGradient id="wall">
+      <stop stop-color="#163de0"/><stop offset=".49" stop-color="#386aff"/><stop offset=".52" stop-color="#0d2ebc"/><stop offset="1" stop-color="#001877"/>
+    </linearGradient>
+    <linearGradient id="ink" x1="0" x2=".9" y2="1">
+      <stop stop-color="#546ea5"/><stop offset=".58" stop-color="#273c70"/><stop offset="1" stop-color="#091a43"/>
+    </linearGradient>
+    <linearGradient id="base">
+      <stop stop-color="#141f43"/><stop offset=".48" stop-color="#304777"/><stop offset=".53" stop-color="#112244"/><stop offset="1" stop-color="#070f28"/>
+    </linearGradient>
+    <clipPath id="clip"><use href="#tile"/></clipPath>
+    <path id="tile" d="M-177-7 -14-90Q0-97 14-90L177-7Q191 0 177 7L14 90Q0 97-14 90L-177 7Q-191 0-177-7Z"/>
+    <path id="side" d="M-184 0V19Q-184 23-177 26L-14 109Q0 116 14 109L177 26Q184 22 184 19V0Z"/>
+    <path id="traces" d="M-181 24 -285 77M-181-24 -300-84M-133-49 -300-134M-61-84 -253-182M-61 84 -269 190M-135 47 -285 124M-40 93 -196 173M131 52 270 122M163 33 337 121M83 75 300 185M38 96 228 192M133-50 296-132M69-82 254-176M-104-63 -200-112M-180 32 -241 63M138 51 288 128"/>
+    <pattern id="cells" width="48" height="24" patternUnits="userSpaceOnUse">
+      <path d="m0 0 48 24M48 0 0 24" stroke="#b3ccff" stroke-width=".9"/>
+    </pattern>
+    <pattern id="pins" width="8" height="8" patternUnits="userSpaceOnUse"><circle cx="2.5" cy="2.5" r="1.2" fill="#b4caff"/></pattern>
+    <filter id="soft" x="-50%" y="-100%" width="200%" height="300%"><feGaussianBlur stdDeviation="14"/></filter>
+    <filter id="blur" x="-50%" y="-100%" width="200%" height="300%"><feGaussianBlur stdDeviation="7"/></filter>
+    <g id="plus" stroke="#96b0ed" stroke-width="1.6"><path d="M-5 0H5 M0-5V5"/></g>
+    <g id="call" fill="none"><path d="m0 0 57-30h40" stroke="#839bd3" stroke-width="1.2"/><circle r="4.8" fill="white" stroke="#436cff" stroke-width="2"/><circle cx="97" cy="-30" r="2.3" fill="#5274c0"/></g>
+  </defs>
+  <g stroke="#aec6f6" stroke-width="1" opacity=".62">
+    <use href="#traces" transform="translate(266 237)" opacity=".53"/>
+    <path d="m14 164 58 30v35l73 38M73 100l107 55v65M321 386l81 42v23M396 320l44 22h55l59 30M219 353 97 415H32M126 339l-54 28H16M231 416l-62 32M362 60l55-28h55"/>
+    <path d="M38 258 123 301M314 30l154 78v216L266 432 63 324V109l142-72" stroke-dasharray="3 6"/>
+  </g>
+  <use href="#plus" x="73" y="100"/><use href="#plus" x="32" y="415"/><use href="#plus" x="495" y="342"/><use href="#plus" x="473" y="32"/><use href="#plus" x="402" y="451"/>
+  <g transform="translate(266 337)">
+    <use href="#tile" transform="translate(0 36)" fill="#234cac" opacity=".21" filter="url(#soft)"/>
+    <use href="#side" fill="url(#base)" stroke="#091633"/>
+    <use href="#tile" fill="url(#ink)" stroke="#101f4d"/>
+    <use href="#tile" transform="scale(.96)" stroke="#a7c8ff" opacity=".56"/>
+    <use href="#tile" transform="scale(.89)" fill="url(#cells)" opacity=".22"/>
+    <g clip-path="url(#clip)"><use href="#tile" transform="translate(0 -32) scale(.86)" fill="#0a101f" opacity=".34" filter="url(#blur)"/></g>
+    <g transform="matrix(1 .51 0 1 -154 31)" fill="#c7e6ff">
+      <rect width="6" height="6" rx="1.4"/><rect x="12" width="6" height="6" rx="1.4"/><rect x="24" width="6" height="6" rx="1.4" fill="#779eff"/>
+    </g>
+    <g transform="matrix(1 -.51 0 1 118 41)" stroke="#5672a8" stroke-width="2"><path d="M0 0v9m5-9v9m5-9v9m5-9v9m5-9v9m5-9v9m5-9v9m5-9v9m5-9v9"/></g>
+  </g>
+  <g stroke="#7599ff" stroke-width="1.4" stroke-dasharray="4 5">
+    <path d="M82 122v214m368-214v214M266 215v216M176 177l0 203m180-203v203"/>
+  </g>
+  <g transform="translate(266 228)">
+    <use href="#tile" transform="translate(0 29) scale(.86)" fill="#3063ff" opacity=".36" filter="url(#soft)"/>
+    <use href="#side" fill="url(#wall)" stroke="#153ac2"/>
+    <use href="#tile" fill="url(#core)" stroke="#1947e5"/>
+    <use href="#tile" transform="scale(.962)" stroke="#a5d8ff"/>
+    <use href="#tile" transform="scale(.9)" fill="url(#cells)" opacity=".63"/>
+    <g clip-path="url(#clip)"><use href="#tile" transform="translate(0 -30) scale(.77)" fill="#143ac8" opacity=".24" filter="url(#blur)"/></g>
+    <g fill="white">
+      <circle cx="-88" cy="52" r="3"/><circle cx="88" cy="52" r="3"/><circle cx="-112" cy="40" r="3"/><circle cy="73" r="3"/>
+    </g>
+    <path d="m-133 38 66 34" stroke="#a2d6ff" stroke-width="3.5" stroke-linecap="round"/>
+  </g>
+  <g transform="translate(266 121)">
+    <use href="#side" fill="url(#edge)" stroke="#678bec"/>
+    <use href="#tile" fill="url(#ice)" stroke="#83a1f7" stroke-width="1.2"/>
+    <use href="#tile" transform="scale(.96)" stroke="white" stroke-width="2"/>
+    <use href="#tile" transform="scale(.84)" stroke="#c8d9ff" stroke-dasharray="3 4"/>
+    <g transform="matrix(1 .51 -1 .51 0 0) translate(-56 -24)" fill="#214ef3">
+      <path d="M6 23h21l-2 4H4zm-5 8h22l-1 4H0zm12-16h21l-4 4H11z"/>
+      <path d="M78 15 65 18c-2-5-6-7-11-7-10 0-18 8-18 17 0 7 5 12 13 12 6 0 11-3 14-8H48l4-10h27C79 39 65 51 48 51 33 51 23 42 23 29 23 13 38 0 55 0c12 0 20 5 23 15Z"/>
+      <path fill-rule="evenodd" d="M102 10c13 0 21 8 21 18 0 13-11 23-24 23-12 0-20-7-20-18 0-12 11-23 23-23Zm-1 11c-6 0-11 5-11 11 0 5 4 8 9 8 6 0 12-5 12-11 0-5-4-8-10-8Z"/>
+    </g>
+    <g transform="matrix(1 -.51 0 1 121 36)" stroke="#4168ba" stroke-width="2"><path d="M0 0v9m6-9v9m6-9v9m6-9v9m6-9v9m6-9v9m6-9v9"/></g>
+  </g>
+  <g fill="#25365e" font-size="14" font-weight="600" font-family="ui-monospace, Menlo, monospace">
+    <use href="#call" x="393" y="116"/><text x="500" y="91">main.go</text>
+    <use href="#call" x="409" y="232"/><text x="516" y="207">Go SSA</text>
+    <use href="#call" x="395" y="339"/><text x="502" y="314">.wasm</text>
+  </g>
+</svg>

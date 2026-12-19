@@ -1,0 +1,28 @@
+{% assign body = content | split: '<!-- guide-body -->' | last | replace: 'href="roadmap.md"', 'href="roadmap.html"' %}
+<div class="wrap doc-grid">
+  <aside class="toc" hidden>
+    <strong>{% if zh %}本页目录{% else %}On this page{% endif %}</strong>
+    <nav aria-label="{% if zh %}章节{% else %}Sections{% endif %}"></nav>
+  </aside>
+  <article class="prose">
+    <span class="status">{% if zh %}设计提案{% else %}Design proposal{% endif %}</span>
+    <h1>{{ title }}</h1>
+    {% if body contains '<!-- flow-start -->' %}
+      {{ body | split: '<!-- flow-start -->' | first }}
+      {% include pipeline.html %}
+      {{ body | split: '<!-- flow-end -->' | last }}
+    {% else %}
+      {{ body }}
+    {% endif %}
+    <div class="doc-end">
+      <a href="{{ repo }}/blob/main/docs/{{ page.path }}">{% if zh %}在 GitHub 查看原文{% else %}View source{% endif %} <svg class="icon ext" aria-hidden="true"><use href="#external"/></svg></a>
+      {% if file == 'use-cases.html' %}
+        <a class="next" href="{{ home }}design.html">{% if zh %}技术设计{% else %}Design{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+      {% elsif file == 'design.html' %}
+        <a class="next" href="{{ home }}roadmap.html">{% if zh %}开发路线{% else %}Roadmap{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+      {% else %}
+        <a class="next" href="{{ home }}use-cases.html">{% if zh %}应用场景{% else %}Use cases{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+      {% endif %}
+    </div>
+  </article>
+</div>

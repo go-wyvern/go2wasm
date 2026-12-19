@@ -1,6 +1,10 @@
+---
+---
 # Roadmap
 
 [Overview](../README.md) · [Design](design.md) · [Use cases](use-cases.md) · [简体中文](zh-CN/roadmap.md)
+
+<!-- guide-body -->
 
 All milestones are proposed. Each one has an observable outcome. Later milestones depend on the contracts established by earlier ones.
 

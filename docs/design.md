@@ -1,6 +1,10 @@
+---
+---
 # go2wasm design
 
 [Overview](../README.md) · [Use cases](use-cases.md) · [Roadmap](roadmap.md) · [简体中文](zh-CN/design.md)
+
+<!-- guide-body -->
 
 **Design proposal.** The CLI, SDK and module contract are open for discussion. The first milestone targets import-free standalone modules only.
 
@@ -16,6 +20,8 @@ Three constraints guide the design.
 
 ## 2. From source to execution
 
+<!-- flow-start -->
+
 ```mermaid
 flowchart TD
     A[Go files] --> B[Parse and type check]
@@ -28,6 +34,8 @@ flowchart TD
     H --> I[Browser WebAssembly engine or pure Go engine]
     I --> J[Instantiate and call]
 ```
+
+<!-- flow-end -->
 
 The **frontend** uses `go/parser`, `go/types` and `golang.org/x/tools/go/ssa`. A set of files represents a single package after file selection. A future package resolver supplies dependency types and available symbols. The SDK should work without access to a local Go module cache.
 

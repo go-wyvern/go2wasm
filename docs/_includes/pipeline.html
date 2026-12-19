@@ -1,0 +1,17 @@
+<figure class="pipeline">
+  <div>
+    <strong>{% if zh %}源码编译{% else %}Compile{% endif %}</strong>
+    <span>{% if zh %}Go 文件{% else %}Go files{% endif %}</span>
+    <span>{% if zh %}解析与类型检查{% else %}Parse and type check{% endif %}</span>
+    <span>Go SSA</span>
+    <span>{% if zh %}转换类型、调用和控制流{% else %}Lower types, calls and control flow{% endif %}</span>
+    <span>{% if zh %}Wasm 编码{% else %}Encode Wasm{% endif %}</span>
+  </div>
+  <div>
+    <strong>{% if zh %}加载与执行{% else %}Run{% endif %}</strong>
+    <span>{% if zh %}新编译或已保存的 .wasm{% else %}New or saved .wasm{% endif %}</span>
+    <span>{% if zh %}校验模块与导入{% else %}Check module and imports{% endif %}</span>
+    <span>{% if zh %}浏览器或纯 Go 引擎{% else %}Browser or pure Go engine{% endif %}</span>
+    <span>{% if zh %}实例化与调用{% else %}Instantiate and call{% endif %}</span>
+  </div>
+</figure>

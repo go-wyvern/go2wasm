@@ -1,6 +1,10 @@
+---
+---
 # Where go2wasm could fit
 
 [Overview](../README.md) · [Design](design.md) · [简体中文](zh-CN/use-cases.md)
+
+<!-- guide-body -->
 
 These are proposed workflows. The [roadmap](roadmap.md) tracks the capabilities each one requires.
 

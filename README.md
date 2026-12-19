@@ -2,6 +2,8 @@
 
 A proposed pure Go compiler and SDK for building WebAssembly modules from Go source.
 
+[Project website](https://go-wyvern.github.io/go2wasm/) · [中文站点](https://go-wyvern.github.io/go2wasm/zh-CN/)
+
 **Design stage.** This repository currently contains the design and roadmap. The commands and APIs below describe the intended experience. There is no compiler release to install yet.
 
 **中文** · 本项目处于设计阶段，计划用纯 Go 将 Go SSA 直接编译为 WebAssembly。可以先读[应用场景](docs/zh-CN/use-cases.md)、[技术设计](docs/zh-CN/design.md)和[开发路线](docs/zh-CN/roadmap.md)。

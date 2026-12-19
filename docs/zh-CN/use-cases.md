@@ -1,6 +1,10 @@
+---
+---
 # go2wasm 适合哪些应用
 
 [项目首页](../../README.md) · [技术设计](design.md) · [English](../use-cases.md)
+
+<!-- guide-body -->
 
 下面描述的是计划支持的工作流。每个场景依赖的能力和验收条件见[开发路线](roadmap.md)。
 

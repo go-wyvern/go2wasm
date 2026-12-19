@@ -1,0 +1,24 @@
+title: go2wasm
+description: A proposed pure Go compiler and SDK for building WebAssembly from Go source.
+baseurl: /go2wasm
+url: https://go-wyvern.github.io
+repository: go-wyvern/go2wasm
+theme: null
+markdown: kramdown
+kramdown:
+  input: GFM
+  hard_wrap: false
+relative_links:
+  enabled: false
+titles_from_headings:
+  enabled: false
+defaults:
+  - scope:
+      path: ""
+    values:
+      layout: default
+      lang: en
+  - scope:
+      path: "zh-CN"
+    values:
+      lang: zh-CN
