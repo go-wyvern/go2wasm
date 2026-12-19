@@ -2,41 +2,42 @@ package codegen
 
 import (
 	"fmt"
+	"go/token"
 	"go/types"
 
+	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
 )
 
 type emitter struct {
 	wasm.Function
-	indices map[*ssa.Function]int
-	locals  map[ssa.Value]int
-	pc      int
+	*program
+	locals    map[ssa.Value]int
+	tuples    map[ssa.Value][]int
+	roots     map[int]int // Wasm local index → byte offset in this shadow frame
+	frame, pc int
 }
 
 func (e *emitter) function(fn *ssa.Function) error {
 	for _, p := range fn.Params {
-		t, err := scalar(p.Type())
+		t, err := representation(p.Type())
 		if err != nil {
 			return err
 		}
-		e.locals[p] = len(e.Params)
+		id := len(e.Params)
+		e.locals[p] = id
+		e.addRoot(id, p.Type())
 		e.Params = append(e.Params, t)
 	}
 	results := fn.Signature.Results()
-	switch results.Len() {
-	case 0:
-	case 1:
-		t, err := scalar(results.At(0).Type())
+	for i := 0; i < results.Len(); i++ {
+		t, err := representation(results.At(i).Type())
 		if err != nil {
 			return err
 		}
-		e.Results = []byte{t}
-	default:
-		return fmt.Errorf("multiple results are unsupported")
+		e.Results = append(e.Results, t)
 	}
-
 	// Allocate up front because a Phi can refer to a later block's result.
 	for _, block := range fn.Blocks {
 		for _, inst := range block.Instrs {
@@ -44,19 +45,55 @@ func (e *emitter) function(fn *ssa.Function) error {
 			if !ok {
 				continue
 			}
-			if tuple, ok := v.Type().(*types.Tuple); ok && tuple.Len() == 0 {
-				continue // void call
+			if tuple, ok := v.Type().(*types.Tuple); ok {
+				for i := 0; i < tuple.Len(); i++ {
+					id, err := e.addLocal(tuple.At(i).Type())
+					if err != nil {
+						return err
+					}
+					e.tuples[v] = append(e.tuples[v], id)
+				}
+				continue
 			}
-			t, err := scalar(v.Type())
+			id, err := e.addLocal(v.Type())
 			if err != nil {
 				return fmt.Errorf("%s: %w", inst, err)
 			}
-			e.locals[v] = len(e.Params) + len(e.Locals)
-			e.Locals = append(e.Locals, t)
+			e.locals[v] = id
 		}
 	}
-
+	if len(e.roots) > 0 {
+		e.frame = len(e.Params) + len(e.Locals)
+		e.Locals = append(e.Locals, wasm.I32)
+		e.i32(len(e.roots) * 4)
+		e.helper("enterFrame")
+		e.local(wasm.LocalSet, e.frame)
+	}
+	for i, p := range fn.Params {
+		if reference(p.Type()) || narrow(p.Type()) {
+			e.local(wasm.LocalGet, i)
+			e.normalize(p.Type())
+			e.set(i)
+		}
+	}
 	return e.blocks(fn)
+}
+
+func (e *emitter) addLocal(t types.Type) (int, error) {
+	kind, err := representation(t)
+	if err != nil {
+		return 0, err
+	}
+	id := len(e.Params) + len(e.Locals)
+	e.Locals = append(e.Locals, kind)
+	e.addRoot(id, t)
+	return id, nil
+}
+
+func (e *emitter) addRoot(id int, t types.Type) {
+	if reference(t) {
+		e.roots[id] = len(e.roots) * 4
+	}
 }
 
 func (e *emitter) local(op byte, id int) {
@@ -64,15 +101,31 @@ func (e *emitter) local(op byte, id int) {
 	e.Code.Index(id)
 }
 
+// Mirror reference locals into linear memory on every assignment, including
+// loop back edges. The collector never needs access to the engine's own stack.
+func (e *emitter) set(id int) {
+	e.local(wasm.LocalSet, id)
+	if off, ok := e.roots[id]; ok {
+		e.local(wasm.LocalGet, e.frame)
+		e.local(wasm.LocalGet, id)
+		e.Code.Mem(wasm.I32Store, 2, off)
+	}
+}
+
 func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error {
 	switch x := inst.(type) {
 	case *ssa.Phi:
-		return nil // emitted on incoming edges
+		return nil
 	case *ssa.Return:
 		for _, v := range x.Results {
 			if err := e.load(v); err != nil {
 				return err
 			}
+		}
+		if len(e.roots) > 0 {
+			e.i32(runtime.ShadowTop)
+			e.local(wasm.LocalGet, e.frame)
+			e.Code.Mem(wasm.I32Store, 2, 0)
 		}
 		e.Code.Op(wasm.Return)
 		return nil
@@ -80,39 +133,75 @@ func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error
 		return e.branch(block, x.Cond)
 	case *ssa.Jump:
 		return e.branch(block, nil)
+	case *ssa.Store:
+		return e.store(x)
+	}
+	v, ok := inst.(ssa.Value)
+	if !ok {
+		return fmt.Errorf("unsupported SSA instruction %T", inst)
+	}
+	if err := e.value(v); err != nil {
+		return err
+	}
+	if ids, ok := e.tuples[v]; ok {
+		for i := len(ids) - 1; i >= 0; i-- {
+			e.set(ids[i])
+		}
+	} else if id, ok := e.locals[v]; ok {
+		e.normalize(v.Type())
+		e.set(id)
+	}
+	return nil
+}
+
+func (e *emitter) value(v ssa.Value) error {
+	switch x := v.(type) {
 	case *ssa.BinOp:
-		if err := e.binary(x); err != nil {
-			return err
-		}
+		return e.binary(x)
 	case *ssa.UnOp:
-		if err := e.unary(x); err != nil {
-			return err
+		if x.Op == token.MUL {
+			if err := e.checkedPointer(x.X); err != nil {
+				return err
+			}
+			return e.read(x.Type())
 		}
+		return e.unary(x)
 	case *ssa.Convert:
-		if err := e.convert(x.X, x.Type()); err != nil {
+		return e.convert(x.X, x.Type())
+	case *ssa.ChangeType:
+		return e.load(x.X)
+	case *ssa.Call:
+		return e.call(x)
+	case *ssa.Extract:
+		e.local(wasm.LocalGet, e.tuples[x.Tuple][x.Index])
+	case *ssa.Alloc:
+		sz, err := storageSize(x.Type().Underlying().(*types.Pointer).Elem())
+		if err != nil {
 			return err
 		}
-	case *ssa.ChangeType:
+		e.i32(sz)
+		e.helper("alloc")
+	case *ssa.FieldAddr:
+		return e.field(x.X, x.Field, true)
+	case *ssa.Field:
+		return e.field(x.X, x.Field, false)
+	case *ssa.IndexAddr:
+		return e.index(x.X, x.Index, true)
+	case *ssa.Index:
+		return e.index(x.X, x.Index, false)
+	case *ssa.MakeSlice:
+		return e.makeSlice(x)
+	case *ssa.Slice:
+		return e.slice(x)
+	case *ssa.SliceToArrayPointer:
 		if err := e.load(x.X); err != nil {
 			return err
 		}
-	case *ssa.Call:
-		id, ok := e.indices[x.Common().StaticCallee()]
-		if !ok {
-			return fmt.Errorf("only direct calls to package functions are supported")
-		}
-		for _, v := range x.Common().Args {
-			if err := e.load(v); err != nil {
-				return err
-			}
-		}
-		e.Code.Op(wasm.Call)
-		e.Code.Index(id)
+		a := x.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Array)
+		e.i32(int(a.Len()))
+		e.helper("asArray")
 	default:
-		return fmt.Errorf("unsupported SSA instruction %T", inst)
-	}
-	if id, ok := e.locals[inst.(ssa.Value)]; ok {
-		e.local(wasm.LocalSet, id)
+		return fmt.Errorf("unsupported SSA instruction %T", v)
 	}
 	return nil
 }

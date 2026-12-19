@@ -1,0 +1,221 @@
+// This file is compiled into the standalone module using the scalar Go subset.
+// The compiler replaces the memory primitives with Wasm instructions.
+package runtime
+
+const (
+	heapStatic = 256 // first byte of global storage
+	heapShadow = 64  // first unused byte of the shadow stack
+	heapBase   = 68  // first block, after static storage and the shadow stack
+	heapCycles = 72
+	heapLive   = 76 // live block count at the end of the last sweep
+	heapFreed  = 80 // cumulative number of reclaimed allocations
+	heapEnd    = 84 // first byte past the last block
+	heapCount  = 88 // number of physical blocks, including free blocks
+	heapFree   = 92 // first free block, or zero
+	heapBudget = 96 // allocation bytes before the next automatic collection
+
+	heapPage     = 65536
+	heapMax      = 4096 * heapPage
+	heapStack    = 256 * 1024
+	heapHeader   = 8
+	heapMinBlock = 16
+	heapUsed     = 1
+	heapMarked   = 2
+)
+
+func initHeap(staticEnd uint32) {
+	if staticEnd < heapStatic || staticEnd > heapMax-heapStack || staticEnd&7 != 0 {
+		trap()
+	}
+	base := staticEnd + heapStack
+	if !heapEnsure(base) {
+		trap()
+	}
+	store(heapShadow, staticEnd)
+	store(heapBase, base)
+	store(heapEnd, base)
+	store(heapBudget, heapPage)
+}
+
+func heapEnsure(end uint32) bool {
+	if end > heapMax {
+		return false
+	}
+	need := (end + heapPage - 1) / heapPage
+	have := pages()
+	return need <= have || grow(need-have) >= 0
+}
+
+// Each block has an aligned byte size (including this header) plus two flag
+// bits at offset 0. Offset 4 is a link in the free list or the mark worklist.
+// A scratch index above heapEnd reserves one word per physical block. The
+// collector can always build its index, even when memory.grow has failed.
+func alloc(n uint32) uint32 {
+	if n > heapMax-heapHeader-7 {
+		trap()
+	}
+	size := (n + heapHeader + 7) &^ 7
+	if size < heapMinBlock {
+		size = heapMinBlock
+	}
+	collected := false
+	if load(heapBudget) == 0 {
+		collect()
+		collected = true
+	}
+	for {
+		block := heapReserve(size)
+		if block != 0 {
+			span := load(block)
+			budget := load(heapBudget)
+			if span >= budget {
+				store(heapBudget, 0)
+			} else {
+				store(heapBudget, budget-span)
+			}
+			store(block, span|heapUsed)
+			zero(block+heapHeader, span-heapHeader)
+			return block + heapHeader
+		}
+		if collected {
+			trap()
+		}
+		collect()
+		collected = true
+	}
+}
+
+// First fit. If a split would exhaust the scratch index, consume the full
+// free block. A failed bump allocation leaves all metadata untouched.
+func heapReserve(size uint32) uint32 {
+	end := load(heapEnd)
+	count := load(heapCount)
+	indexBytes := (count + 1) * 4
+	link := uint32(heapFree)
+	for load(link) != 0 {
+		block := load(link)
+		span := load(block)
+		if span >= size {
+			next := load(block + 4)
+			if span-size >= heapMinBlock && end+indexBytes <= pages()*heapPage {
+				store(block, size)
+				store(block+size, span-size)
+				store(block+size+4, next)
+				next = block + size
+				store(heapCount, count+1)
+			}
+			store(link, next)
+			return block
+		}
+		link = block + 4
+	}
+	if !heapEnsure(end + size + indexBytes) {
+		return 0
+	}
+	store(heapCount, count+1)
+	store(heapEnd, end+size)
+	store(end, size)
+	return end
+}
+
+// The index contains every block start in address order. Find the last
+// header at or below ptr so references to fields and subslices keep their
+// entire backing allocation alive.
+func heapOwner(index, ptr uint32) uint32 {
+	lo := uint32(0)
+	hi := load(heapCount)
+	for lo < hi {
+		mid := (lo + hi) >> 1
+		if load(index+mid*4) <= ptr {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return load(index + (lo-1)*4)
+}
+
+// Conservative, non-moving mark. All pointer slots are 4-byte aligned,
+// although the addresses they contain can point at individual bytes.
+func heapScan(begin, end, pending uint32) uint32 {
+	base := load(heapBase)
+	top := load(heapEnd)
+	for p := begin; p < end; p += 4 {
+		ptr := load(p)
+		if ptr >= base+heapHeader && ptr < top {
+			block := heapOwner(top, ptr)
+			header := load(block)
+			if ptr >= block+heapHeader && header&7 == heapUsed {
+				store(block, header|heapMarked)
+				store(block+4, pending)
+				pending = block
+			}
+		}
+	}
+	return pending
+}
+
+func collect() {
+	base := load(heapBase)
+	top := load(heapEnd)
+	roots := load(heapShadow)
+	if roots < heapStatic || roots > base {
+		trap()
+	}
+	index := top
+	for p := base; p < top; p += load(p) &^ 7 {
+		store(index, p)
+		index += 4
+	}
+	pending := heapScan(heapStatic, roots, 0)
+	for pending != 0 {
+		block := pending
+		pending = heapScan(block+heapHeader, block+(load(block)&^7), load(block+4))
+	}
+	heapSweep(top)
+}
+
+// Sweep backwards using the scratch index. Trim a free suffix, coalesce
+// neighboring holes, and rebuild a free list in increasing address order.
+func heapSweep(index uint32) {
+	end := index
+	freed := load(heapFreed)
+	var head, live, holes, bytes uint32
+	for i := load(heapCount); i != 0; i-- {
+		block := load(index + (i-1)*4)
+		header := load(block)
+		size := header &^ 7
+		if header&heapMarked != 0 {
+			store(block, size|heapUsed)
+			live++
+			bytes += size
+			continue
+		}
+		if header&heapUsed != 0 {
+			freed++
+		}
+		if block+size == end {
+			end = block
+			continue
+		}
+		if block+size == head {
+			size += load(head)
+			head = load(head + 4)
+			holes--
+		}
+		store(block, size)
+		store(block+4, head)
+		head = block
+		holes++
+	}
+	store(heapEnd, end)
+	store(heapFree, head)
+	store(heapCount, live+holes)
+	store(heapCycles, load(heapCycles)+1)
+	store(heapLive, live)
+	store(heapFreed, freed)
+	if bytes < heapPage {
+		bytes = heapPage
+	}
+	store(heapBudget, bytes)
+}

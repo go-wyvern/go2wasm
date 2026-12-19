@@ -23,13 +23,28 @@ func (b *Buf) Int(n int64) {
 	}
 }
 
+// Mem emits a load or store with a power-of-two alignment exponent
+// and a static byte offset.
+func (b *Buf) Mem(op byte, align, offset int) {
+	b.Op(op)
+	b.Index(align)
+	b.Index(offset)
+}
+
+// Copy emits memory.copy, including both memory indices.
+func (b *Buf) Copy() { b.Op(0xfc, 10, 0, 0) }
+
+// Fill emits memory.fill for memory zero.
+func (b *Buf) Fill() { b.Op(0xfc, 11, 0) }
+
 func (b *Buf) vector(v []byte) {
 	b.Index(len(v))
 	b.Op(v...)
 }
 
 // Encode writes an import-free module with function indices in slice order.
-func Encode(funcs []Function) []byte {
+func Encode(m Module) []byte {
+	funcs := m.Functions
 	var types, functions, names, bodies Buf
 	types.Index(len(funcs))
 	functions.Index(len(funcs))
@@ -51,18 +66,34 @@ func Encode(funcs []Function) []byte {
 		body.Op(fn.Code...)
 		bodies.vector(body)
 	}
+	mod := Buf{0, 'a', 's', 'm', 1, 0, 0, 0}
+	mod.section(1, types)
+	mod.section(3, functions)
+	if m.MemoryPages > 0 {
+		memory := Buf{1, 1} // one memory, explicit minimum and maximum
+		memory.Index(m.MemoryPages)
+		memory.Index(MaxMemoryPages)
+		mod.section(5, memory)
+		names.vector([]byte("memory"))
+		names.Op(2, 0) // memory index zero
+		exports++
+	}
 	var exported Buf
 	exported.Index(exports)
 	exported.Op(names...)
-	mod := Buf{0, 'a', 's', 'm', 1, 0, 0, 0}
-	for _, section := range []struct {
-		id   byte
-		data Buf
-	}{{1, types}, {3, functions}, {7, exported}, {10, bodies}} {
-		mod.Op(section.id)
-		mod.vector(section.data)
+	mod.section(7, exported)
+	if m.Start != nil {
+		var start Buf
+		start.Index(*m.Start)
+		mod.section(8, start)
 	}
+	mod.section(10, bodies)
 	return mod
+}
+
+func (b *Buf) section(id byte, data Buf) {
+	b.Op(id)
+	b.vector(data)
 }
 
 // Wasm groups adjacent locals of the same type into one declaration.

@@ -18,9 +18,9 @@ func (*Engine) CompileFiles(files map[string][]byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	functions, err := codegen.Lower(pkg)
+	module, err := codegen.Lower(pkg)
 	if err != nil {
 		return nil, err
 	}
-	return wasm.Encode(functions), nil
+	return wasm.Encode(module), nil
 }

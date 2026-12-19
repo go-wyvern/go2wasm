@@ -63,7 +63,7 @@ func (e *emitter) edge(from, to *ssa.BasicBlock) error {
 	}
 	for i := count - 1; i >= 0; i-- {
 		phi := to.Instrs[i].(*ssa.Phi)
-		e.local(wasm.LocalSet, e.locals[phi])
+		e.set(e.locals[phi])
 	}
 	e.Code.Op(wasm.I32Const)
 	e.Code.Int(int64(to.Index))

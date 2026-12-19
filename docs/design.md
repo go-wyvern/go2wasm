@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-**Phase 1 implements standalone modules for a scalar subset of Go.** Host and guest contracts, browser Workers and caching are design proposals.
+**Phase 2 supports import-free standalone modules with an embedded heap and GC.** Host and guest contracts, browser Workers and caching are design proposals.
 
 ## 1. The problem
 
@@ -39,9 +39,9 @@ flowchart TD
 
 The **frontend** uses `go/parser`, `go/types` and `golang.org/x/tools/go/ssa`. A set of files represents a single package after file selection. A future package resolver supplies dependency types and available symbols. The SDK should work without access to a local Go module cache.
 
-The **backend** maps SSA values to Wasm parameters, locals and the operand stack. An initial implementation can dispatch basic blocks using `loop`, `block` and `br_table`, with parallel Phi assignments on incoming edges. Straight-line functions can emit instructions directly. Measurements will guide further control flow restructuring.
+The **backend** maps SSA values to Wasm parameters, locals and the operand stack. The compiler dispatches basic blocks using `loop`, `block` and `br_table`, with parallel Phi assignments on incoming edges. Straight-line functions can emit instructions directly. Measurements will guide further control flow restructuring.
 
-The **binary encoder** writes type, function, export and code sections. Modules that depend on external services also need imports. Some Go operations, such as large shifts and overflowing signed division, require explicit handling. The compiler should report the source location and reason when it cannot preserve semantics.
+The **binary encoder** writes type, function, export and code sections, adding memory and start sections when needed. Modules that depend on external services also need imports. Some Go operations, such as large shifts and overflowing signed division, require explicit handling. The compiler should report the source location and reason when it cannot preserve semantics.
 
 The **execution adapter** consumes Wasm bytes. A desktop application can embed a pure Go engine. A browser can use its built-in WebAssembly API. Each engine decides how to interpret or compile Wasm instructions. SDK operations handle validation, instantiation and entry point selection.
 
@@ -49,7 +49,7 @@ The **execution adapter** consumes Wasm bytes. A desktop application can embed a
 
 | Build mode | Contents | Requirements |
 |---|---|---|
-| `standalone` | The program and any runtime support it needs. Scalar instructions suffice for the first milestone. | A Wasm engine. The initial subset has no imports. |
+| `standalone` | The program with allocation and GC support when needed. | A Wasm engine. The import table is empty. |
 | `host` | Long-lived services, runtime support and an explicit export contract. | Instantiate the host before loading a compatible guest. |
 | `guest` | Script logic and imports from the host. | A host that satisfies the required contract. |
 
@@ -66,12 +66,14 @@ A host build would create a versioned manifest. Guest compilation needs Go packa
 
 ## 4. CLI and SDK
 
-The first three commands work with the current CLI. The last three illustrate the proposed host and guest interface.
+The first five commands work with the current CLI. The last three illustrate the proposed host and guest interface.
 
 ```sh
 go2wasm build -o calc.wasm ./examples/standalone
 go2wasm run -func SumSquares calc.wasm 10
 go2wasm run ./examples/standalone
+go2wasm build -o memory.wasm ./examples/memory
+go2wasm run -func Simulate memory.wasm 10  # 102256
 
 go2wasm build -buildmode=host -o host.wasm ./host
 go2wasm build -buildmode=guest -host host.wasm -o plugin.wasm ./plugin
@@ -100,10 +102,10 @@ Callers can persist the bytes returned by either compile operation and pass them
 
 Applications that cache compiled output should include selected sources, compiler version, target options, dependency fingerprints and host contract in the cache key. A runtime asset affects the key only if it participates in code generation. Stopping an instance need not discard its saved module.
 
-## 6. Initial bounds and open questions
+## 6. Current limits and open questions
 
-The first target is wasm32 with 32-bit `int` and `uint`. Prefer explicit widths at exported boundaries. Start with booleans, 32-bit and 64-bit integers and floats, branches, loops, recursion and static calls. Export public Go functions and the `main` entry point of a main package.
+The target is wasm32 with 32-bit `int`, `uint`, `uintptr` and pointers. One package can use globals, `init`, static calls, multiple results, arrays, structs, pointers and slices. The module exports public functions and the `main` entry point. Each SDK call creates a fresh instance. Prefer fixed-width scalars at the boundary.
 
-Package imports, global initialization, heap-backed structures, a full standard library, concurrency, host linking and a general Go runtime are outside the first milestone. Expand the supported subset using differential tests against native Go and independent Wasm engines.
+The only supported import provides `runtime.GC()`, which the compiler resolves to the collector inside the module. Automatic collection requires no source import. General package resolution, the full standard library, concurrency and host linking remain future work.
 
 Open questions include manifest packaging, object representation across modules, callback suspension and resumption, execution budgets and acceptable browser compiler size. Compatibility with artifacts from other compilers needs separate interoperability tests.

@@ -3,6 +3,7 @@ package codegen
 import (
 	"fmt"
 	"go/token"
+	"go/types"
 
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
@@ -85,6 +86,27 @@ func opcode(op token.Token, t byte, u bool) byte {
 }
 
 func (e *emitter) binary(x *ssa.BinOp) error {
+	if reference(x.X.Type()) {
+		if x.Op != token.EQL && x.Op != token.NEQ {
+			return fmt.Errorf("unsupported pointer operation %s", x.Op)
+		}
+		for _, v := range []ssa.Value{x.X, x.Y} {
+			switch v.Type().Underlying().(type) {
+			case *types.Slice:
+				if err := e.sliceWord(v, 0); err != nil {
+					return err
+				}
+			case *types.Pointer:
+				if err := e.load(v); err != nil {
+					return err
+				}
+			default:
+				return e.compareValues(x)
+			}
+		}
+		e.Code.Op(opcode(x.Op, wasm.I32, false))
+		return nil
+	}
 	t, err := scalar(x.X.Type())
 	if err != nil {
 		return err

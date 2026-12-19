@@ -18,11 +18,32 @@ const (
 	Else        byte = 0x05
 	End         byte = 0x0b
 	Br          byte = 0x0c
+	BrIf        byte = 0x0d
 	BrTable     byte = 0x0e
 	Return      byte = 0x0f
 	Call        byte = 0x10
+	Drop        byte = 0x1a
+	Select      byte = 0x1b
 	LocalGet    byte = 0x20
 	LocalSet    byte = 0x21
+	LocalTee    byte = 0x22
+
+	I32Load    byte = 0x28
+	I64Load    byte = 0x29
+	F32Load    byte = 0x2a
+	F64Load    byte = 0x2b
+	I32Load8S  byte = 0x2c
+	I32Load8U  byte = 0x2d
+	I32Load16S byte = 0x2e
+	I32Load16U byte = 0x2f
+	I32Store   byte = 0x36
+	I64Store   byte = 0x37
+	F32Store   byte = 0x38
+	F64Store   byte = 0x39
+	I32Store8  byte = 0x3a
+	I32Store16 byte = 0x3b
+	MemorySize byte = 0x3f
+	MemoryGrow byte = 0x40
 
 	I32Const byte = 0x41
 	I64Const byte = 0x42

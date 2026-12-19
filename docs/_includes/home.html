@@ -1,7 +1,7 @@
 <section class="hero">
   <div class="wrap hero-grid">
     <div class="intro">
-      <span class="status">{% if zh %}第一阶段原型{% else %}Phase 1 prototype{% endif %}</span>
+      <span class="status">{% if zh %}第二阶段原型{% else %}Phase 2 prototype{% endif %}</span>
       {% if zh %}
       <h1>从 Go 到<br><span>WebAssembly</span></h1>
       <p>通过命令行或 SDK，从 Go SSA 直接生成独立 Wasm 模块。在 Go 应用和浏览器里运行同一份文件。</p>
@@ -48,7 +48,7 @@
     </div>
   </div>
   <div class="proposal">
-    <p>{% if zh %}目前支持无导入的 Go 标量子集。宿主与客体动态链接计划在第三阶段实现。{% else %}The prototype supports import-free scalar programs. Host and guest linking is planned for phase 3.{% endif %}</p>
+    <p>{% if zh %}目前支持指针、数组、结构体和切片，模块按需内置分配器和 GC。宿主与客体动态链接计划在第三阶段实现。{% else %}Use pointers, arrays, structs and slices with an allocator and GC built into the module. Host and guest linking is planned for phase 3.{% endif %}</p>
     <a class="next" href="{{ home }}roadmap.html">{% if zh %}查看开发路线{% else %}View roadmap{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
   </div>
 </section>

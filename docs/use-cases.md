@@ -16,7 +16,7 @@ A charting library needs exactly the same numerical transformation in its browse
 - **Run** the same bytes through a Wasm engine in each environment. Pass data through the function arguments and return the result.
 - **Check** edge cases against the Go function on both targets. Include signed overflow, rounding and invalid input.
 
-This is the smallest useful first milestone. Scalar inputs work without a shared heap. Processing full datasets will need a documented array and memory layout.
+The module can now process a slice of records internally. In `examples/memory`, `Simulate(10)` updates eight records and returns `102256`. Use scalar parameters and results to exchange data across instances.
 
 ## 2. A browser playground or teaching tool
 

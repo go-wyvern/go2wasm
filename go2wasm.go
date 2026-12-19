@@ -1,4 +1,4 @@
-// Package go2wasm compiles a scalar subset of Go directly to WebAssembly.
+// Package go2wasm compiles a subset of Go directly to WebAssembly.
 package go2wasm
 
 // Engine compiles Go source and runs standalone Wasm. It retains no module state.

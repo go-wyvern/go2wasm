@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-The first milestone has a working prototype. Milestones 2 through 6 describe planned work and its acceptance criteria.
+The first two milestones have working prototypes. Milestones 3 through 6 describe planned work and its acceptance criteria.
 
 ## 1. Go SSA to standalone WebAssembly
 
@@ -20,9 +20,9 @@ The first milestone has a working prototype. Milestones 2 through 6 describe pla
 
 ## 2. Data, memory and standalone runtime
 
-Define wasm32 layout, stack and static data. Add arrays, structs, pointers, slices, multiple results, bounds checks and package initialization. Introduce allocation and garbage collection in independently testable steps.
+**Verified.** The wasm32 layout covers static data, a shadow stack and a heap. The compiler handles pointers, arrays, structs, slices, multiple results, bounds checks and package initialization. Standalone modules include an allocator and a non-moving, conservative collector when needed.
 
-**Acceptance** — A loop over a collection of records agrees with native Go through repeated allocation and collection. Out-of-bounds access fails predictably.
+**Acceptance results** are reproducible with `examples/memory`. Chrome and the pure Go engine both returned `102256` for `Simulate(10)` from the same file. Across 400 calls on one browser instance, results matched native Go and linear memory stayed at 320 KiB. Both `At(-1)` and `At(2)` trapped. Separate tests cover automatic GC, unreachable cycles and memory reuse.
 
 ## 3. Host and guest linking
 

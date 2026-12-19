@@ -14,7 +14,7 @@ import (
 func scalar(t types.Type) (byte, error) {
 	if b, ok := t.Underlying().(*types.Basic); ok {
 		switch b.Kind() {
-		case types.Bool, types.UntypedBool, types.Int, types.Uint, types.Int32, types.Uint32:
+		case types.Bool, types.UntypedBool, types.Int, types.Uint, types.Uintptr, types.Int8, types.Uint8, types.Int16, types.Uint16, types.Int32, types.Uint32:
 			return wasm.I32, nil
 		case types.Int64, types.Uint64:
 			return wasm.I64, nil
@@ -36,9 +36,32 @@ func (e *emitter) load(v ssa.Value) error {
 		e.local(wasm.LocalGet, id)
 		return nil
 	}
+	if g, ok := v.(*ssa.Global); ok {
+		addr, defined := e.globals[g]
+		if !defined {
+			return fmt.Errorf("unknown global %v", g)
+		}
+		e.i32(addr)
+		return nil
+	}
 	c, ok := v.(*ssa.Const)
 	if !ok {
 		return fmt.Errorf("unsupported operand %s", v)
+	}
+	if c.IsNil() && reference(c.Type()) {
+		e.i32(0)
+		return nil
+	}
+	// SSA represents zero structs and arrays as constants without a
+	// go/constant value. Stores always copy their bytes out of this region.
+	if c.Value == nil && aggregate(c.Type()) {
+		size, err := storageSize(c.Type())
+		if err != nil {
+			return err
+		}
+		e.zeroSize = max(e.zeroSize, size, 1)
+		e.i32(e.zeroBase)
+		return nil
 	}
 	t, err := scalar(c.Type())
 	if err != nil {
@@ -109,4 +132,30 @@ func (e *emitter) convert(v ssa.Value, target types.Type) error {
 		return fmt.Errorf("unsupported conversion from %s to %s", v.Type(), target)
 	}
 	return nil
+}
+
+// Integer locals are at least 32 bits in Wasm. Canonicalize short results
+// immediately so subsequent comparisons and widening conversions see Go values.
+func narrow(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && (b.Kind() == types.Int8 || b.Kind() == types.Uint8 || b.Kind() == types.Int16 || b.Kind() == types.Uint16)
+}
+
+func (e *emitter) normalize(t types.Type) {
+	if !narrow(t) {
+		return
+	}
+	width := 8
+	if k := t.Underlying().(*types.Basic).Kind(); k == types.Int16 || k == types.Uint16 {
+		width = 16
+	}
+	if unsigned(t) {
+		e.i32(1<<width - 1)
+		e.Code.Op(wasm.I32And)
+	} else {
+		e.i32(32 - width)
+		e.Code.Op(wasm.I32Shl)
+		e.i32(32 - width)
+		e.Code.Op(wasm.I32ShrS)
+	}
 }

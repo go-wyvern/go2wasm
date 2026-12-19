@@ -80,13 +80,13 @@ func TestUnsupportedPrograms(t *testing.T) {
 		"func Test() int { return missing }",
 		"func Test() int { return 1<<32 }",
 		"func Test(x string) int { return len(x) }",
-		"func Test() (int, int) { return 1,2 }",
+		"func Test() (int, string) { panic(0) }",
 		"func Test(n int) int { return int(float64(n)) }",
-		"func Test(n []int) int { return n[0] }",
+		"func Test(n []string) int { return len(n) }",
 		"func Test() { println(1) }",
 		"func Test[T any]() {}",
-		"func init() {}",
-		"var x = 3",
+		"func init() { println(1) }",
+		"var x = make(map[int]int)",
 		"import \"fmt\"",
 	} {
 		if m, err := e.Compile("case.go", []byte("package test\n"+src+"\nfunc OK() {}")); err == nil || m != nil {

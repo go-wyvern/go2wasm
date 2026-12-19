@@ -1,0 +1,214 @@
+package codegen
+
+import (
+	"fmt"
+	"go/types"
+
+	"github.com/go-wyvern/go2wasm/internal/abi"
+	"github.com/go-wyvern/go2wasm/internal/wasm"
+	"golang.org/x/tools/go/ssa"
+)
+
+// Arrays, structs and slice headers have value semantics. Their SSA locals
+// hold addresses of immutable snapshots. Pointers refer to mutable storage.
+func aggregate(t types.Type) bool {
+	switch t.Underlying().(type) {
+	case *types.Struct, *types.Array, *types.Slice:
+		return true
+	}
+	return false
+}
+
+func reference(t types.Type) bool {
+	_, ptr := t.Underlying().(*types.Pointer)
+	return ptr || aggregate(t)
+}
+
+func representation(t types.Type) (byte, error) {
+	if reference(t) {
+		_, err := storageSize(t)
+		return wasm.I32, err
+	}
+	return scalar(t)
+}
+
+// Reject unsupported element types even in an otherwise unused zero value.
+// Recursive types are valid through pointers and slices.
+func storageSize(t types.Type) (int, error) {
+	if err := checkStorage(t, make(map[types.Type]bool)); err != nil {
+		return 0, err
+	}
+	return abi.Size(t), nil
+}
+
+func checkStorage(t types.Type, seen map[types.Type]bool) error {
+	if seen[t] {
+		return nil
+	}
+	seen[t] = true
+	if abi.Size(t) < 0 {
+		return fmt.Errorf("invalid or oversized wasm32 type %s", t)
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Array:
+		if u.Len() > 1<<31-1 {
+			return fmt.Errorf("array length overflows int")
+		}
+		return checkStorage(u.Elem(), seen)
+	case *types.Slice:
+		return checkStorage(u.Elem(), seen)
+	case *types.Pointer:
+		return checkStorage(u.Elem(), seen)
+	case *types.Struct:
+		for i := 0; i < u.NumFields(); i++ {
+			if err := checkStorage(u.Field(i).Type(), seen); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		_, err := scalar(t)
+		return err
+	}
+}
+
+func (e *emitter) i32(n int) { e.integer(wasm.I32, int64(n)) }
+
+// Linear memory at zero is readable. Explicit checks preserve Go's nil traps.
+func (e *emitter) checkedPointer(v ssa.Value) error {
+	if err := e.load(v); err != nil {
+		return err
+	}
+	e.helper("nonnull")
+	return nil
+}
+
+func access(t types.Type) (load, store byte, align int) {
+	if b, ok := t.Underlying().(*types.Basic); ok {
+		switch b.Kind() {
+		case types.Bool, types.Uint8:
+			return wasm.I32Load8U, wasm.I32Store8, 0
+		case types.Int8:
+			return wasm.I32Load8S, wasm.I32Store8, 0
+		case types.Int16:
+			return wasm.I32Load16S, wasm.I32Store16, 1
+		case types.Uint16:
+			return wasm.I32Load16U, wasm.I32Store16, 1
+		case types.Int64, types.Uint64:
+			return wasm.I64Load, wasm.I64Store, 3
+		case types.Float32:
+			return wasm.F32Load, wasm.F32Store, 2
+		case types.Float64:
+			return wasm.F64Load, wasm.F64Store, 3
+		}
+	}
+	return wasm.I32Load, wasm.I32Store, 2
+}
+
+// read consumes an address. The original SSA operand remains in its shadow
+// slot while snapshot may collect, even when reading an interior field.
+func (e *emitter) read(t types.Type) error {
+	if aggregate(t) {
+		e.i32(abi.Size(t))
+		e.helper("snapshot")
+	} else {
+		op, _, align := access(t)
+		e.Code.Mem(op, align, 0)
+	}
+	return nil
+}
+
+func (e *emitter) store(x *ssa.Store) error {
+	if err := e.checkedPointer(x.Addr); err != nil {
+		return err
+	}
+	if err := e.load(x.Val); err != nil {
+		return err
+	}
+	t := x.Addr.Type().Underlying().(*types.Pointer).Elem()
+	if aggregate(t) {
+		e.i32(abi.Size(t))
+		e.Code.Copy()
+	} else {
+		_, op, align := access(t)
+		e.Code.Mem(op, align, 0)
+	}
+	return nil
+}
+
+func (e *emitter) field(v ssa.Value, field int, addr bool) error {
+	t := v.Type()
+	if addr {
+		t = t.Underlying().(*types.Pointer).Elem()
+		if err := e.checkedPointer(v); err != nil {
+			return err
+		}
+	} else if err := e.load(v); err != nil {
+		return err
+	}
+	s := t.Underlying().(*types.Struct)
+	if off := abi.FieldOffset(s, field); off != 0 {
+		e.i32(off)
+		e.Code.Op(wasm.I32Add)
+	}
+	if !addr {
+		return e.read(s.Field(field).Type())
+	}
+	return nil
+}
+
+// Check the full-width index before narrowing. In particular, 1<<32 must
+// never alias index zero. The unsigned comparison also rejects negatives.
+func (e *emitter) count(v ssa.Value) error {
+	t, err := scalar(v.Type())
+	if err != nil {
+		return err
+	}
+	if err := e.load(v); err != nil {
+		return err
+	}
+	if t == wasm.I64 {
+		e.integer(wasm.I64, 1<<31-1)
+		e.Code.Op(wasm.I64GtU, wasm.If, wasm.Empty, wasm.Unreachable, wasm.End)
+		if err := e.load(v); err != nil {
+			return err
+		}
+		e.Code.Op(wasm.I32WrapI64)
+	}
+	return nil
+}
+
+func (e *emitter) index(v, i ssa.Value, addr bool) error {
+	t := v.Type().Underlying()
+	if p, ok := t.(*types.Pointer); ok {
+		if err := e.checkedPointer(v); err != nil {
+			return err
+		}
+		t = p.Elem().Underlying()
+	} else if err := e.load(v); err != nil {
+		return err
+	}
+	var elem types.Type
+	switch a := t.(type) {
+	case *types.Array:
+		elem = a.Elem()
+		e.i32(int(a.Len()))
+	case *types.Slice:
+		elem = a.Elem()
+		e.Code.Mem(wasm.I32Load, 2, 0)
+		if err := e.sliceWord(v, 4); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("unsupported index of %s", v.Type())
+	}
+	if err := e.count(i); err != nil {
+		return err
+	}
+	e.i32(abi.Size(elem))
+	e.helper("index")
+	if !addr {
+		return e.read(elem)
+	}
+	return nil
+}
