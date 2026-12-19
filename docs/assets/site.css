@@ -129,7 +129,7 @@ h1,h2,h3 {font-weight:700;line-height:1.14;text-wrap:balance}
 .pipeline span::after {left:0;width:8px;height:8px;border-radius:100%;background:var(--blue);box-shadow:0 0 0 3px var(--wash)}
 @media (max-width:1050px) {
   .wrap {width:91vw}
-  .bar nav {gap:23px}
+  .bar nav {gap:19px}
   .hero-grid {min-height:495px}
   .hero p {font-size:18px}
   .btn {padding-inline:17px;font-size:15px}
@@ -137,7 +137,7 @@ h1,h2,h3 {font-weight:700;line-height:1.14;text-wrap:balance}
   .model>div:first-child {padding:29px}
   .models {padding-block:47px 62px}
 }
-@media (max-width:850px) {
+@media (max-width:940px) {
   .bar {height:66px;gap:12px}
   .tools {gap:16px}
   .github {padding-left:16px}

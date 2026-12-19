@@ -2,7 +2,7 @@
 ---
 # go2wasm design
 
-[Overview](../README.md) · [Use cases](use-cases.md) · [Roadmap](roadmap.md) · [简体中文](zh-CN/design.md)
+[Overview](../README.md) · [Use cases](use-cases.md) · [Architecture](architecture.md) · [Roadmap](roadmap.md) · [简体中文](zh-CN/design.md)
 
 <!-- guide-body -->
 

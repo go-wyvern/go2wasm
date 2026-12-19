@@ -19,6 +19,8 @@
       {% if file == 'use-cases.html' %}
         <a class="next" href="{{ home }}design.html">{% if zh %}技术设计{% else %}Design{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
       {% elsif file == 'design.html' %}
+        <a class="next" href="{{ home }}architecture.html">{% if zh %}架构设计{% else %}Architecture{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+      {% elsif file == 'architecture.html' %}
         <a class="next" href="{{ home }}roadmap.html">{% if zh %}开发路线{% else %}Roadmap{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
       {% else %}
         <a class="next" href="{{ home }}use-cases.html">{% if zh %}应用场景{% else %}Use cases{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>

@@ -2,7 +2,7 @@
 ---
 # go2wasm 技术设计
 
-[项目首页](../../README.md) · [应用场景](use-cases.md) · [开发路线](roadmap.md) · [English](../design.md)
+[项目首页](../../README.md) · [应用场景](use-cases.md) · [架构设计](architecture.md) · [开发路线](roadmap.md) · [English](../design.md)
 
 <!-- guide-body -->
 
