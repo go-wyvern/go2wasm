@@ -13,7 +13,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// Linked runtime ABI v3 passes wasm32 words. Verify the signatures when
+// Linked runtime ABI v4 passes wasm32 words. Verify the signatures when
 // building the host so guest builds never need to compile the runtime.
 type runtimeHelper struct {
 	name            string
@@ -24,6 +24,7 @@ var sharedHelpers = []runtimeHelper{
 	{"alloc", 1, 1}, {"collect", 0, 0}, {"enterFrame", 1, 1}, {"nonnull", 1, 1},
 	{"index", 4, 1}, {"snapshot", 2, 1}, {"makeSlice", 3, 1}, {"subSlice", 6, 1},
 	{"asArray", 2, 1}, {"copySlice", 3, 1}, {"clearSlice", 2, 0}, {"appendSlice", 3, 1},
+	{"makeChan", 2, 1}, {"closeChan", 1, 0}, {"beginComm", 1, 1}, {"communicate", 2, 1}, {"gosched", 0, 0},
 	{"enqueue", 2, 1}, {"runTasks", 2, 0}, {"waitEvent", 1, 1}, {"pushFrame", 2, 1}, {"popFrame", 0, 1}, {"target", 1, 1},
 	{"attach", 1, 2}, {"slot", 1, 1}, {"detach", 1, 0},
 }
@@ -244,6 +245,10 @@ func (e *emitter) callback(fn *ssa.Function) error {
 }
 
 func (e *emitter) rawCallback(fn *ssa.Function) error {
+	// Runtime functions can also be passed to a goroutine as func().
+	if name := runtimeHelperName(fn); name != "" {
+		return e.tableHandle(e.helpers[name])
+	}
 	id, ok := e.indices[fn]
 	if !ok || e.module.TableSize == 0 {
 		return fmt.Errorf("function value %s requires a linked package function", fn)

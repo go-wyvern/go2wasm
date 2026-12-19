@@ -12,7 +12,7 @@ import (
 // Bump Version for incompatible runtime layouts, calling conventions,
 // or changes to the set of imported runtime helpers.
 const (
-	Version  = 3
+	Version  = 4
 	Host     = "host"
 	Guest    = "guest"
 	Prefix   = "__go2wasm_"

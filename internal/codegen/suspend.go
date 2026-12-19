@@ -1,11 +1,40 @@
 package codegen
 
 import (
+	"go/token"
+
 	"github.com/go-wyvern/go2wasm/internal/frontend"
 	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
 )
+
+// Some channel operations require the runtime but cannot block.
+func usesScheduler(i ssa.Instruction) bool {
+	switch x := i.(type) {
+	case *ssa.MakeChan:
+		return true
+	case ssa.CallInstruction:
+		c := x.Common()
+		if b, ok := c.Value.(*ssa.Builtin); ok {
+			return b.Name() == "close"
+		}
+		return runtimeHelperName(c.StaticCallee()) == "gosched"
+	}
+	return blocksTask(i)
+}
+
+func blocksTask(i ssa.Instruction) bool {
+	switch x := i.(type) {
+	case *ssa.Send, *ssa.Select:
+		// A polling select can yield at a scheduler safe point even
+		// when it has a default case.
+		return true
+	case *ssa.UnOp:
+		return x.Op == token.ARROW
+	}
+	return false
+}
 
 // An indirect call or an external host method can lead to a wait. Propagate
 // this fact to callers, including mutually recursive components.
@@ -23,6 +52,9 @@ func (p *program) findSuspensions(funcs []*ssa.Function) {
 	for _, fn := range funcs {
 		for _, b := range fn.Blocks {
 			for _, i := range b.Instrs {
+				if blocksTask(i) {
+					mark(fn)
+				}
 				caller := fn
 				switch call := i.(type) {
 				case *ssa.Defer:
@@ -46,7 +78,7 @@ func (p *program) findSuspensions(funcs []*ssa.Function) {
 				callers[f] = append(callers[f], caller)
 				if f.Blocks == nil && f.Pkg != nil {
 					path := f.Pkg.Pkg.Path()
-					if path == p.hostPath || path == frontend.EventPath && f.Name() == "Wait" {
+					if path == p.hostPath || path == frontend.EventPath && f.Name() == "Wait" || runtimeHelperName(f) == "gosched" {
 						mark(f)
 					}
 				}
@@ -62,11 +94,13 @@ func (p *program) findSuspensions(funcs []*ssa.Function) {
 }
 
 func (e *emitter) canSuspend(i ssa.Instruction) bool {
-	c, ok := i.(*ssa.Call)
-	if !ok || e.suspends == nil {
+	if e.suspends == nil {
 		return false
 	}
-	return e.callSuspends(&c.Call)
+	if c, ok := i.(*ssa.Call); ok {
+		return e.callSuspends(&c.Call)
+	}
+	return blocksTask(i)
 }
 
 func (e *emitter) callSuspends(c *ssa.CallCommon) bool {

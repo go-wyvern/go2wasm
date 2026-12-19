@@ -4,11 +4,11 @@
 
 go2wasm is a pure Go compiler, CLI and SDK that translates Go SSA directly to WebAssembly. Run the same Wasm bytes in a Go application or a browser. Compilation uses Go libraries and requires no LLVM, LLD, Binaryen, cgo or subprocess toolchain.
 
-**Phase 6.2.** Open the [playground](https://go-wyvern.github.io/go2wasm/play/) and click Run to compile Go and execute it in your browser. You can also [try a saved module](https://go-wyvern.github.io/go2wasm/play/?example=wasm) without downloading the compiler.
+**Phase 6.3.** Open the [playground](https://go-wyvern.github.io/go2wasm/play/) and click Run to compile Go and execute it in your browser. You can also [try a saved module](https://go-wyvern.github.io/go2wasm/play/?example=wasm) without downloading the compiler.
 
-Try [panic recovery](https://go-wyvern.github.io/go2wasm/play/?example=unwind). For `Timeout(0)`, a helper panics. One deferred call recovers and supplies five seconds. The other converts to milliseconds, returning `5000`. Change the input to `2` to get `2000` on a normal return. [Walk](https://go-wyvern.github.io/go2wasm/play/?example=walk) demonstrates generics and maps.
+Try [Pipeline](https://go-wyvern.github.io/go2wasm/play/?example=channels). A goroutine squares numbers received over an unbuffered channel. The caller uses `select` to send work and collect results from a buffered channel. `Pipeline(4)` returns `30`. Change the input to `10` to get `385` without recompiling. You can also explore [panic recovery](https://go-wyvern.github.io/go2wasm/play/?example=unwind) or [generics and maps](https://go-wyvern.github.io/go2wasm/play/?example=walk).
 
-**Rebuild linked hosts and guests together when upgrading.** Phase 6.2 uses ABI v3 to propagate panics and recovery permissions across calls. Existing standalone Wasm files still run directly.
+**Rebuild linked hosts and guests together when upgrading from ABI v1, v2 or v3.** Phase 6.3 uses ABI v4 for the shared scheduler and channel operations. Existing standalone Wasm files still run directly.
 
 ## Run in the browser
 
@@ -55,6 +55,9 @@ CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
 ./go2wasm run -func Timeout ./examples/unwind 0           # 5000
 ./go2wasm build -o unwind.wasm ./examples/unwind
 ./go2wasm run -func Timeout unwind.wasm 2                 # 2000
+./go2wasm run -func Pipeline ./examples/channels 4        # 30
+./go2wasm build -o channels.wasm ./examples/channels
+./go2wasm run -func Pipeline channels.wasm 10             # 385
 ```
 
 The [scalar example](examples/standalone/main.go) exports `SumSquares`, `Fib` and `main`. The [memory example](examples/memory/main.go) retains pointers into arrays through a slice of records and calls `runtime.GC()` at each step. Standalone modules include their own allocator and collector when needed.
@@ -107,13 +110,15 @@ Applications choose the event IDs, their meaning and when to dispatch them. Scri
 
 The SDK dispatches to the selected instance with `guest.Dispatch(ctx, id, value)` or `host.Dispatch(ctx, id, value)`. A JavaScript host can call the module's `__go2wasm_dispatch(id, value)` export directly.
 
-A `go f(args)` statement captures its arguments now and schedules the call for the next dispatch. Tasks execute cooperatively. While a task is waiting it ignores unrelated events and does not start a second copy. In the example host, `WaitNextFrame` is an ordinary method that calls `event.Wait(1)`. The host decides when to send event 1 and passes the elapsed seconds. Only call `event.Wait` from a dispatched task. The [event declarations](event/event.go) support Go tools. Calling them in code built with the standard Go compiler panics.
+`go f(args)` evaluates the arguments immediately and queues the call. A synchronous entry point blocked on a channel runs ready tasks until it can continue. With no runnable task, it traps because it cannot wait for a future external event. To wait across calls, use a scheduled task or handler. `Dispatch` runs matching handlers and ready tasks, with bounded extra turns for channel communication.
+
+The scheduler runs one task at a time. Use `runtime.Gosched()` to yield voluntarily. A handler waiting for `event.Wait(1)` resumes only on event 1. Only use `event.Wait` inside a scheduled task or handler. The [event declarations](event/event.go) support Go tools. Calling them in code built with the standard Go compiler panics.
 
 ## Resolve imports offline
 
 The CLI follows reachable imports using the nearest `go.mod`, local directory replacements, `vendor`, GOROOT and GOPATH. Directory inputs use js/wasm file selection with cgo disabled. The resolver does not download packages or perform full Go module version selection. All dependencies, including standard library packages, must fit the supported Go subset.
 
-The compiler supplies the event API and `runtime.GC()` directly. Guest builds read the host's declarations from the saved binary.
+The compiler supplies the event API, `runtime.GC()` and `runtime.Gosched()` directly. Guest builds read the host's declarations from the saved binary.
 
 ## Use the SDK
 
@@ -174,7 +179,8 @@ A host supports up to 63 simultaneous guests with 255 function slots per module.
 - Maps support literals, `make`, insertion, lookup with optional `ok`, `len`, `delete`, `clear` and `range`. Keys include strings, comparable structs, arrays and interface values.
 - Generic functions and types are specialized at concrete uses. Use a concrete wrapper to expose an entry point. Host API declarations must be non-generic.
 - `defer` evaluates arguments at registration and executes calls in reverse order. Panics unwind across functions and linked modules. A directly deferred function can recover, re-panic and update named results. Bounds checks, nil dereferences and integer division by zero also support recovery.
-- An uncaught panic ends in a Wasm trap. Engine traps, resource exhaustion and external cancellation bypass `recover`. Channels, `select`, preemption, full standard library coverage and incremental builds remain open.
+- Buffered and unbuffered channels support blocking sends and receives, `v, ok := <-ch`, `range`, `len`, `cap`, `close` and `select` with or without `default`. Sending to a closed channel or closing a nil or closed channel raises a recoverable panic.
+- An uncaught panic ends in a Wasm trap. Engine traps, resource exhaustion and external cancellation bypass `recover`. The scheduler is cooperative and single-threaded. Preemption, full standard library coverage and incremental builds remain open.
 
 ## Verify
 

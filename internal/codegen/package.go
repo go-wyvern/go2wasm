@@ -243,6 +243,9 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 		}
 		for _, b := range fn.Blocks {
 			for _, inst := range b.Instrs {
+				if usesScheduler(inst) {
+					p.table = true
+				}
 				switch x := inst.(type) {
 				case *ssa.Panic, *ssa.Defer:
 					unwind = true

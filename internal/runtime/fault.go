@@ -17,4 +17,8 @@ const (
 	faultDivide
 	faultShift
 	faultNilFunc
+	faultMakeChan
+	faultSendClosed
+	faultCloseNil
+	faultCloseClosed
 )

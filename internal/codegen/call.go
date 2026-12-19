@@ -11,7 +11,7 @@ import (
 
 func (e *emitter) helper(name string) {
 	switch name {
-	case "index", "asArray", "subSlice", "subString", "makeSlice", "appendSlice", "mapSlot", "interfaceEqual", "concatString", "cloneBytes", "runesFromString", "stringFromRunes":
+	case "makeChan", "closeChan", "communicate", "index", "asArray", "subSlice", "subString", "makeSlice", "appendSlice", "mapSlot", "interfaceEqual", "concatString", "cloneBytes", "runesFromString", "stringFromRunes":
 		e.checkFault = true
 	}
 	id, ok := e.helpers[name]
@@ -20,6 +20,18 @@ func (e *emitter) helper(name string) {
 	}
 	e.Code.Op(wasm.Call)
 	e.Code.Index(id)
+}
+
+func runtimeHelperName(fn *ssa.Function) string {
+	if fn != nil && fn.Pkg != nil && fn.Pkg.Pkg.Path() == "runtime" {
+		switch fn.Name() {
+		case "GC":
+			return "collect"
+		case "Gosched":
+			return "gosched"
+		}
+	}
+	return ""
 }
 
 func (e *emitter) call(x *ssa.Call) error {
@@ -81,8 +93,8 @@ func (e *emitter) call(x *ssa.Call) error {
 			}
 			return nil
 		}
-		if fn.Pkg != nil && fn.Pkg.Pkg.Path() == "runtime" && fn.Name() == "GC" {
-			e.helper("collect")
+		if name := runtimeHelperName(fn); name != "" {
+			e.helper(name)
 			return nil
 		}
 		return fmt.Errorf("unsupported call to %s", fn)

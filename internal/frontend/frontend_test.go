@@ -83,7 +83,7 @@ func Run() host.Word {
 }
 
 func TestHostDeclarationErrors(t *testing.T) {
-	for _, typ := range []string{"map[int]chan int", "func(int) chan bool", "*[99999999]float64"} {
+	for _, typ := range []string{"map[int]chan [99999999]float64", "func(int) chan [99999999]float64", "*[99999999]float64"} {
 		p, err := Build(map[string][]byte{"api.go": []byte("package p\nfunc Export(x " + typ + ") {}")})
 		if err != nil {
 			t.Fatal(err)
@@ -110,6 +110,21 @@ func Run() complex64 {
     z:=host.Transform(nil)
     return z[1+2i][host.Index(3)][4]
 }`
+	if _, err := BuildGuest(source(guest), api); err != nil {
+		t.Fatalf("guest type check: %v\n%s", err, api)
+	}
+}
+
+func TestHostChannels(t *testing.T) {
+	api := hostAPI(t, "api.go", `package types
+type Queue chan Queue
+type Token = uint16
+func Route(in <-chan Token, out chan<- Token) chan (<-chan Token) { return nil }
+func New() map[int]chan Queue { return nil }`)
+	const guest = `package guest
+import "host"
+var route func(<-chan uint16, chan<- uint16) chan (<-chan uint16) = host.Route
+func Run(q host.Queue) { host.New()[0] <- q }`
 	if _, err := BuildGuest(source(guest), api); err != nil {
 		t.Fatalf("guest type check: %v\n%s", err, api)
 	}

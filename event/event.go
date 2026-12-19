@@ -1,9 +1,9 @@
 // Package event exposes the cooperative scheduler provided by go2wasm.
 //
 // Applications define their own event IDs and deliver payloads through
-// Host.Dispatch or Guest.Dispatch. A task runs until it returns or waits.
-// Registrations and go statements made during a dispatch become eligible
-// on the next dispatch. No goroutine runs in parallel with another.
+// Host.Dispatch or Guest.Dispatch. An event reaches only handlers already
+// registered when dispatch began. Goroutines may run during the same
+// dispatch to complete channel operations. Tasks cooperate on one thread.
 //
 // These signatures are available to Go tools. The go2wasm compiler
 // replaces calls with Wasm runtime operations. A program built with the

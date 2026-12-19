@@ -4,11 +4,11 @@
 
 go2wasm 是一个纯 Go 编译器，提供命令行工具和 SDK，能从 Go SSA 直接生成 WebAssembly。同一份 Wasm 文件可以在 Go 应用和浏览器中运行。编译过程只使用 Go 库，无需 LLVM、LLD、Binaryen、cgo 或外部编译进程。
 
-**第六阶段 · 6.2。** 打开[在线编辑器](https://go-wyvern.github.io/go2wasm/play/?lang=zh)，点击「运行」即可编译 Go 源码并执行。也可以[直接运行已经编译好的模块](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=wasm)。两条路径都在浏览器本地完成。
+**第六阶段 · 6.3。** 打开[在线编辑器](https://go-wyvern.github.io/go2wasm/play/?lang=zh)，点击「运行」即可编译 Go 源码并执行。也可以[直接运行已经编译好的模块](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=wasm)。两条路径都在浏览器本地完成。
 
-打开[异常恢复示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=unwind)，输入 `0`。内部函数触发 panic，第一个执行的延迟调用恢复并设置 5 秒，另一个将结果转换为毫秒。`Timeout(0)` 返回 `5000`。改用 `2`，正常返回 `2000`。另有[泛型与路径计数示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=walk)。
+试试[通道与 select 示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=channels)。一个 goroutine 从无缓冲通道接收数字，计算平方。调用方用 `select` 发送任务，同时从有缓冲通道收集结果。`Pipeline(4)` 返回 `30`，把参数改成 `10` 就能得到 `385`，无需重新编译。也可以试试[异常恢复](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=unwind)和[泛型与路径计数](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=walk)。
 
-**从旧版本升级时，请用同一版编译器重建宿主与脚本。** 6.2 使用 ABI v3 在跨模块调用时传递 panic 及恢复权限。旧版独立 Wasm 仍可直接运行。
+**从 ABI v1、v2 或 v3 升级时，请用同一版编译器重建宿主与脚本。** 6.3 采用 ABI v4，让宿主和脚本共享调度器和通道操作。旧版独立 Wasm 仍可直接运行。
 
 ## 在浏览器中运行
 
@@ -55,6 +55,9 @@ CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
 ./go2wasm run -func Timeout ./examples/unwind 0           # 5000
 ./go2wasm build -o unwind.wasm ./examples/unwind
 ./go2wasm run -func Timeout unwind.wasm 2                 # 2000
+./go2wasm run -func Pipeline ./examples/channels 4        # 30
+./go2wasm build -o channels.wasm ./examples/channels
+./go2wasm run -func Pipeline channels.wasm 10             # 385
 ```
 
 [标量示例](examples/standalone/main.go)导出 `SumSquares`、`Fib` 和 `main`。[内存示例](examples/memory/main.go)通过结构体切片保存指向数组元素的指针，每轮更新都调用 `runtime.GC()`。独立模块按需内置分配器和垃圾回收器。
@@ -107,13 +110,15 @@ CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
 
 在 SDK 中，用 `guest.Dispatch(ctx, id, value)` 或 `host.Dispatch(ctx, id, value)` 向指定实例派发事件。JavaScript 可以直接调用模块导出的 `__go2wasm_dispatch(id, value)`。
 
-`go f(args)` 会立即求值参数，等到下一次派发事件时再执行。各任务协作运行。任务挂起时不会响应无关事件，也不会重复启动。示例宿主里的 `WaitNextFrame` 是一个普通方法，内部调用 `event.Wait(1)`。宿主决定何时发送事件 1，并传入经过的秒数。请只在调度中的任务里调用 `event.Wait`。[事件声明](event/event.go) 供 Go 工具识别。用标准 Go 编译器构建的程序如果调用这些函数，会触发 panic。
+`go f(args)` 立即求值参数并将调用加入队列。同步入口在通道上阻塞时，调度器会运行就绪任务，直到入口可以继续执行。同步入口无法等待未来的外部事件，如果已无可运行的任务，会触发 Wasm 陷阱。需要跨调用等待时，请使用调度中的任务或事件回调。`Dispatch` 执行匹配的回调和就绪任务，并为通道通信提供有限的额外调度轮次。
+
+调度器每次只执行一个任务。任务可以调用 `runtime.Gosched()` 主动让出执行权。`event.Wait(1)` 只在收到事件 1 时恢复，请仅在任务或回调中使用 `event.Wait`。[事件声明](event/event.go)供 Go 工具识别，用标准 Go 编译器构建的程序如果调用这些函数，会触发 panic。
 
 ## 离线解析导入包
 
 命令行从入口递归查找依赖，依次使用最近的 `go.mod`、指向本地目录的 `replace`、`vendor`、GOROOT 和 GOPATH。目录输入按 js/wasm 的构建条件筛选文件，并关闭 cgo。解析器不会下载依赖，也不执行完整的 Go 模块版本选择。可用的标准库和其他依赖都受当前 Go 语法子集限制。
 
-编译器直接提供事件接口和 `runtime.GC()`。编译客体时，从保存的宿主二进制读取宿主的声明。
+编译器直接提供事件接口、`runtime.GC()` 和 `runtime.Gosched()`。编译客体时，从保存的宿主二进制读取宿主的声明。
 
 ## 使用 SDK
 
@@ -174,7 +179,8 @@ func step(ctx context.Context, hostFiles, guestFiles map[string][]byte) (uint64,
 - map 支持字面量、`make`、读写、双返回值查询、`len`、`delete`、`clear` 和 `range`。键可以是字符串、可比较的结构体、数组或接口值。
 - 泛型函数和类型按实际使用的类型实例化。导出 Wasm 入口时需包装成具体函数，宿主公开 API 暂不支持泛型声明。
 - `defer` 登记时求值，退出时逆序执行。支持跨调用和跨模块的 `panic` 展开、直接 `recover`、重新抛出和命名返回值。越界、空指针解引用、整数除零等 Go 运行时错误也可以恢复。
-- 未恢复的 panic 最终触发 Wasm 陷阱。引擎陷阱、资源耗尽和外部取消无法由 `recover` 捕获。完整 Go 支持仍在推进，待补齐 channel、`select`、抢占式调度、完整标准库和增量编译。
+- 有缓冲和无缓冲通道都支持阻塞收发、`v, ok := <-ch`、`range`、`len`、`cap`、`close` 和带或不带 `default` 的 `select`。向已关闭的通道发送数据、关闭 nil 通道或重复关闭通道都会引发可恢复的 panic。
+- 未恢复的 panic 最终触发 Wasm 陷阱。引擎陷阱、资源耗尽和外部取消无法由 `recover` 捕获。当前采用单线程协作式调度。抢占式调度、完整标准库和增量编译仍待实现。
 
 ## 验证
 

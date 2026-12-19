@@ -93,8 +93,8 @@ func TestUnsupportedPrograms(t *testing.T) {
 		"func Test(",
 		"func Test() int { return missing }",
 		"func Test() int { return 1<<32 }",
-		"func Test() { c:=make(chan int,1); c<-1 }",
-		"func Test(c chan int) { select { case <-c: default: } }",
+		"func Test(c <-chan int) { c<-1 }",
+		"func Test(c chan<- int) { select { case <-c: default: } }",
 		"func Test() { println(1) }",
 		"func init() { println(1) }",
 		"import \"fmt\"",
@@ -938,4 +938,147 @@ func Failed() (ret int) {
 			t.Fatalf("%s = %v, %v, want %d", name, got, err, want)
 		}
 	}
+}
+
+func TestCompileChannels(t *testing.T) {
+	const src = `package test
+import "runtime"
+type queue chan int
+type inbox = <-chan int
+func put[T any](dst chan<- T, v T) { dst <- v }
+func drain(src inbox) int {
+    n:=0
+    for v:=range src { n=n*10+v }
+    return n
+}
+func FIFO(size uint64) int {
+    var empty queue
+    if empty!=nil || cap(empty)!=0 || len(empty)!=0 {return -1}
+    q:=make(queue,size)
+    alias:=q
+    var in inbox=q
+    var out chan<- int=q
+    if q==nil || in!=q || out!=alias || make(queue,size)==alias {return -2}
+    put(out,1)
+    alias<-2
+    if cap(out)!=2 || len(in)!=2 || <-in!=1 {return -3}
+    q<-3
+    close(out)
+    if len(in)!=2 {return -4}
+    n:=drain(alias)
+    v,ok:=<-in
+    if ok || v!=0 || len(q)!=0 || cap(q)!=2 {return -5}
+    return n
+}
+func Identity() bool {
+    ch:=make(chan int)
+    var input <-chan int=ch
+    m:=map[chan int]int{ch:42}
+    v:=any(ch)
+    return m[v.(chan int)]==42 && v==any(ch) && v!=any(input)
+}
+type item struct { seq int64; data [2]int; ref *int; weight float64 }
+func Values() bool {
+    ch:=make(chan item,1)
+    x:=item{1<<42,[2]int{2,3},new(int),2.5}
+    ch<-x
+    x.data[0]=8
+    *x.ref=7
+    x=item{}
+    runtime.GC()
+    close(ch)
+    got,ok:=<-ch
+    zero,more:=<-ch
+    return ok && !more && zero==item{} && got.seq==1<<42 &&
+        got.data[0]==2 && *got.ref==7 && got.weight==2.5
+}
+func Empty() bool {
+    ch:=make(chan struct{},2)
+    ch<-struct{}{}
+    ch<-struct{}{}
+    close(ch)
+    n:=len(ch)
+    for range ch {n--}
+    return n==0 && cap(ch)==2
+}`
+	e := go2wasm.New()
+	m, err := e.Compile("channels.go", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.Call(t.Context(), m, "FIFO", 2); err != nil || !slices.Equal(got, []uint64{23}) {
+		t.Fatalf("FIFO(2) = %v, %v, want 23", got, err)
+	}
+	for _, name := range []string{"Identity", "Values", "Empty"} {
+		if got, err := e.Call(t.Context(), m, name); err != nil || !slices.Equal(got, []uint64{1}) {
+			t.Errorf("%s() = %v, %v, want true", name, got, err)
+		}
+	}
+}
+
+func TestCompileSelect(t *testing.T) {
+	const src = `package test
+func Operands() int {
+    var disabled chan int
+    var a [1]int
+    n:=0
+    mark:=func(d int) int { n=n*10+d; return 0 }
+    channel:=func(d int) chan int { mark(d); return disabled }
+    select {
+    case a[mark(9)]=<-channel(1):
+        return -1
+    case channel(2)<-mark(3):
+        return -2
+    default:
+        return n+a[0]
+    }
+}
+func Ready() bool {
+    a,b,c:=make(chan float64),make(chan int64,1),make(chan string,1)
+    select {
+    case a<-1: return false
+    case b<-1<<40:
+    default: return false
+    }
+    select {
+    case <-a: return false
+    case c<-"full":
+    default: return false
+    }
+    select {
+    case b<-4: return false
+    case <-a: return false
+    case v,ok:=<-c: if !ok || v!="full" {return false}
+    default: return false
+    }
+    select {
+    case v,ok:=<-b: if !ok || v!=1<<40 {return false}
+    case <-c: return false
+    }
+    close(c)
+    select {
+    case <-a: return false
+    case s,ok:=<-c: return !ok && s==""
+    default: return false
+    }
+}
+func Choice() int {
+    a,b:=make(chan int),make(chan int)
+    close(a)
+    close(b)
+    mask:=0
+    for i:=0;i<128;i++ {
+        select {
+        case <-a: mask|=1
+        case <-b: mask|=2
+        }
+    }
+    return mask
+}`
+	m := gcModule(t, src)
+	gcCheck(t, m, "Operands", 123)
+	gcCheck(t, m, "Ready", 1)
+	// Both cases are always ready. Catch a fixed source-order preference
+	// without imposing a particular sequence or ratio on the scheduler.
+	gcCheck(t, m, "Choice", 3)
 }

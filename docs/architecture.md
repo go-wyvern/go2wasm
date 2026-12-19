@@ -29,12 +29,13 @@ go2wasm/
 ├── internal/
 │   ├── abi/            wasm32 sizes, alignment and field offsets
 │   ├── linker/         versioned contracts and compatibility checks
-│   ├── runtime/        allocator, GC, slices, strings, maps and events
+│   ├── runtime/        allocator, GC, slices, strings, maps, channels and events
 │   ├── frontend/       Go sources → typed Go SSA
 │   ├── codegen/        SSA functions → Wasm functions
 │   ├── wasm/           module model, opcodes and binary encoding
 │   └── engine/         execution of existing Wasm bytes
 ├── examples/
+│   ├── channels/       send work and collect squares with select
 │   ├── events/         host methods, interfaces and event suspension
 │   ├── language/       generics, UTF-8, maps and complex arithmetic
 │   ├── link/           shared counter and script callbacks
@@ -57,7 +58,7 @@ Tests live beside the code they exercise. As the project grows, shared input pro
 
 Directory inputs use `js/wasm` build constraints with cgo disabled. A file input selects that file alone. The CLI finds the nearest `go.mod`, resolves the current module and local `replace` directives, then searches `vendor`, `GOROOT` and `GOPATH` source directories. Resolution is offline. A package found on disk still needs to fit the supported Go subset.
 
-SDK callers select files explicitly. Place dependency sources in `engine.Packages[importPath][filename]` and pass entry package files directly to `CompileFiles`, `CompileHost` or `CompileGuest`. Within a compilation, the importer caches checked packages by path and reports missing sources or cycles. The compiler supplies declarations for `runtime.GC`, the virtual event package and the linked host.
+SDK callers select files explicitly. Place dependency sources in `engine.Packages[importPath][filename]` and pass entry package files directly to `CompileFiles`, `CompileHost` or `CompileGuest`. Within a compilation, the importer caches checked packages by path and reports missing sources or cycles. The compiler supplies declarations for `runtime.GC`, `runtime.Gosched`, the virtual event package and the linked host.
 
 The frontend uses `go/parser`, `go/types` and `golang.org/x/tools/go/ssa` in memory. The target uses 32-bit `int` and `uint`, including during constant checking. File selection and the target data model are separate decisions. Prefer explicit widths at module boundaries.
 
@@ -73,7 +74,8 @@ The backend visits dependencies before their importers, gathers functions and gl
 | `codegen/interface.go` | Box values, look up methods and check type assertions. |
 | `codegen/closure.go` | Store and restore captured values. |
 | `codegen/unwind.go`, `runtime/panic.go` and `runtime/fault.go` | Capture deferred calls, unwind frames, propagate panic values and resume after recovery. |
-| `codegen/suspend.go` and `runtime/events.go` | Identify calls that may suspend, save their call chain and resume tasks on events. |
+| `codegen/suspend.go` and `runtime/events.go` | Identify suspension points, save the call chain and schedule ready tasks. |
+| `codegen/channel.go` and `runtime/channels.go` | Lower channel operations, buffer values and coordinate blocked sends, receives and `select` cases. |
 | `codegen/memory.go` and `slice.go` | Compute addresses, check bounds, load, store and slice values. |
 | `codegen/string.go` and `runtime/strings.go` | Pool literals, iterate UTF-8 and convert strings. |
 | `codegen/map.go` and `runtime/maps.go` | Describe key layouts, hash, compare, grow and iterate. |
@@ -112,6 +114,7 @@ Standalone modules export public Go functions and the main package entry point. 
 | Slice | A 12-byte header holds the data address, length and capacity. Copies share the backing array. |
 | String | An 8-byte header holds an immutable data address and byte length. Indexing reads bytes. Iteration returns byte offsets and runes. |
 | Map | A 4-byte reference points to the length, bucket count, bucket array and iteration list. Copies share a table. |
+| Channel | A 4-byte reference points to the channel state, including its buffer and two wait queues. A nil channel has address zero. |
 | `complex64` and `complex128` | Real and imaginary components in that order, totaling 8 and 16 bytes respectively. |
 | Interface | Two 32-bit addresses point to the payload and a descriptor containing the concrete type ID, representation and method entries. |
 | Function | A 32-bit tagged table handle for a named function, or an environment address for a closure. The environment stores a handle and captures. |
@@ -122,6 +125,24 @@ Programs can allocate with `new` and `make` and manipulate slices with `append`,
 Static strings, complex numbers and composite key layouts occupy a passive Wasm data segment. Startup copies it into static storage with `memory.init` and relocates string pointers. Each guest uses its own host-assigned base. When a host retains a guest string, its interior pointer keeps the backing bytes alive after unload.
 
 Hashing and equality share a key layout. They ignore padding and blank fields, treat the two zero signs as equal and keep NaNs unequal to themselves. Writing a nil map or using an unhashable dynamic key raises a recoverable Go panic. The CLI and JavaScript entry points still accept Wasm scalars. Use strings and maps inside a module or between a host and guest sharing memory.
+
+### Channels and cooperative scheduling
+
+In [Pipeline](https://go-wyvern.github.io/go2wasm/play/?example=channels), `go` starts a worker that squares numbers. The caller uses `select` to send work and collect answers. If the two-slot result buffer fills, the worker must wait for the caller to receive a result. After the last send, the caller closes the jobs channel and drains the remaining squares with `range`. For `4` the result is `1 + 4 + 9 + 16 = 30`.
+
+The backend lowers `ssa.MakeChan`, `ssa.Send`, `ssa.UnOp` with `token.ARROW` and `ssa.Select` to Wasm with helpers compiled from the embedded runtime. The scheduler runs one task at a time without creating OS threads or preempting running tasks. Calling `runtime.Gosched()` from a task moves it to the back of the ready queue. Calling it from a synchronous entry point gives the next ready task one turn.
+
+| Operation | Runtime behavior |
+|---|---|
+| `go f(args)` | Evaluate the function, receiver and arguments now. Save them on the heap and queue a task with a function table entry for that call site. |
+| Send and receive | Pair a waiting sender and receiver directly. A FIFO ring buffer uses eight-byte slots for scalars or references to immutable snapshots of aggregate values. Zero-sized elements need only a count. |
+| Wait | If the operation would block, register a waiter in the channel’s doubly linked send or receive queue. A scheduled task saves its frames. A matching operation makes it runnable again. |
+| `select` | Evaluate channel expressions and send values once in source order. Probe cases in a shuffled order using a fixed seed for reproducibility. Nil channels are disabled. If none are ready, run `default` when present. Otherwise register the enabled cases as one group. Committing a case unlinks its siblings before resuming the task. A resumed task reads the saved result without repeating the operation. |
+| `close` | Wake waiting receivers and senders. Receivers drain buffered values before getting the zero value and `ok == false`. Sending to a closed channel, closing a nil channel or closing twice raises a recoverable panic. |
+
+Ordinary channel operations stage their records on the shadow stack. Suspension saves a record on the heap. Large selects can use the heap directly. A task yields after 64 consecutive completed channel operations. A synchronous caller also periodically gives ready tasks a turn. This lets a producer run while its consumer polls a `select` with `default`. Pure computation loops lack these scheduling points and can call `runtime.Gosched()` explicitly.
+
+When a **synchronous entry point** blocks on a channel, the scheduler runs ready tasks from the same owner’s queue until the operation completes. This lets `Pipeline` finish without calling `Dispatch`. A blocked synchronous call cannot wait for a future external event. If no task can run, the module traps. A send or receive on a nil channel can never complete. For work that spans external calls, use a scheduled task or event handler.
 
 ### Deferred calls, unwinding and recovery
 
@@ -139,7 +160,7 @@ Bounds errors, nil dereferences, integer division by zero, negative shifts, inva
 
 1. The allocator reuses free blocks first and grows memory in 64 KiB pages when necessary. It aligns each allocation to eight bytes and clears it before use.
 2. Functions mirror reference locals on the shadow stack. The collector scans static data and active frames. A sorted block index maps an interior address back to its allocation. For example, retaining only `&buf[255]` after a function returns keeps the entire array alive.
-3. The initial allocation budget is 64 KiB. The next allocation after exhaustion triggers collection. Subsequent budgets track live block bytes with a 64 KiB minimum. Programs can also use `import "runtime"` to call `runtime.GC()`, the standalone runtime import.
+3. The initial allocation budget is 64 KiB. The next allocation after exhaustion triggers collection. Subsequent budgets track live block bytes with a 64 KiB minimum. Programs can also use `import "runtime"` to call `runtime.GC()`.
 4. The collector synchronously marks reachable objects, sweeps unreachable objects including cycles and coalesces adjacent free blocks. Live addresses remain stable. Freed storage is reusable. The linear memory itself never shrinks.
 
 Conservative scanning can retain an object when an integer resembles an address. A local slot can also retain an object until overwritten or until its function returns. The module exports `memory` for inspection. A numeric offset held externally does not root an object. It is valid only in its original instance while the object remains live.
@@ -215,13 +236,13 @@ The host and every guest have separate Wasm instances. All instances refer to on
 
 | Stage | Implementation |
 |---|---|
-| Build the host | The `go2wasm.link` custom section holds ABI v3, the Go import path, public function, method and type declarations, and a contract fingerprint. |
+| Build the host | The `go2wasm.link` custom section holds ABI v4, the Go import path, public function, method and type declarations, and a contract fingerprint. |
 | Build the guest | Type check against the saved contract. The Go import path defaults to `host` and can be set with `-hostpath` or `engine.HostPath`. The Wasm import namespace remains `host`. |
 | Load | Check the contract and resolve imports. Each guest receives its own globals, event queue and table slots. Global addresses are relative to that guest's base. |
 | Call | A direct method call passes the receiver first. Interface calls look up a method handle by ID, validate the slot and instance generation and use `call_indirect`. |
-| Unload | Clear the guest's queue, table entries and static root, then collect. Objects still reachable from the host or another guest survive. Stale callbacks trap after slot reuse. |
+| Unload | Unlink the guest’s channel waiters and clear its queue, table entries and static root, then collect. Objects still reachable from the host or another guest survive. Stale callbacks trap after slot reuse. |
 
-**Rebuild both host and guest when upgrading from ABI v1 or v2.** Body-only changes preserve the ABI v3 contract. Named types exposed in public host declarations must be defined in the host package. Direct references to named types in other source packages are unsupported.
+**Rebuild both host and guest when upgrading from ABI v1, v2 or v3.** Body-only changes preserve the ABI v4 contract. Existing standalone Wasm files do not require a rebuild. Named types exposed in public host declarations must be defined in the host package. Direct references to named types in other source packages are unsupported.
 
 ### How a callback waits for an event
 
@@ -230,11 +251,11 @@ The host and every guest have separate Wasm instances. All instances refer to on
 3. The compiler splits basic blocks before calls that can suspend. At `Wait`, the runtime saves a resume position and local values at each depth and returns control to the caller. The queue keeps saved frames, closures and captures reachable through the heap.
 4. A matching event restores the call chain. `Wait` returns the dispatched value without repeating earlier side effects. Completed one-shot handlers leave the queue. Unloading the guest cancels its pending tasks.
 
-### Cooperative scheduling of `go` statements
+### Event delivery and channel wakeups
 
-`go worker.Run(n)` evaluates the receiver and arguments at launch. The compiler generates a table entry for that call site and saves the function and arguments on the heap. The task begins on the next `Dispatch` for its instance, regardless of event ID. If it calls `event.Wait(42)`, only ID `42` can resume it. A dispatch processes a snapshot of the queue. Tasks launched inside a handler first run on a later dispatch.
+A host method called by a guest registers work on the guest’s queue. `host.Dispatch` advances the host’s own queue. The SDK accepts any finite `float64` event value, including negative numbers. Calling `event.Wait` outside a scheduled task or handler traps.
 
-A host method called by a guest registers work on that guest's queue. `host.Dispatch` advances the host's own queue. Calling `event.Wait` outside a scheduled task or handler traps. The scheduler has no preemption or channels. The SDK accepts any finite `float64` event value, including negative numbers.
+A dispatch begins with a snapshot of the queue. It runs matching handlers, tasks awaiting this event and ready goroutines. If channel waits remain, the scheduler can take up to 1,024 additional turns on this queue to advance communication. These turns do not deliver the event again. For example, a task blocked in `event.Wait(42)` still needs event 42. A task blocked in `<-ch` needs a send or close. Both save their call chains across suspension. The turn limit cannot interrupt a running task that never yields.
 
 The Go tooling declarations in `event/event.go` describe the scheduler API. go2wasm lowers these calls to the shared runtime. Direct calls in a program built by the standard Go compiler will panic.
 
@@ -393,6 +414,18 @@ CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
 CGO_ENABLED=0 go test ./...
 CGO_ENABLED=0 go test -v -count=1 -run 'Test(GC|Memory)' . ./examples/memory
 CGO_ENABLED=0 go test -run '^$' -bench . -count=3 ./examples/standalone
+```
+
+### 6.3 Channel checks
+
+[Run Pipeline](https://go-wyvern.github.io/go2wasm/play/?example=channels) and compare it with the CLI using the same `examples/channels/main.go`. The example test compares the Wasm result with native Go. `web/go2wasm.test.mjs` checks repeated calls and a fresh browser context running saved bytes without fetching the compiler. `TestLinkChannelWake` exercises a guest waiting inside a host function, GC while suspended and cancellation on unload.
+
+```sh
+go test ./examples/channels
+go test -run 'Test(CompileChannels|CompileSelect|Channel|LinkSharedChannel|LinkChannel)' .
+./go2wasm run -func Pipeline ./examples/channels 4   # 30
+./go2wasm build -o channels.wasm ./examples/channels
+./go2wasm run -func Pipeline channels.wasm 10        # 385
 ```
 
 ### 6.2 Unwinding checks

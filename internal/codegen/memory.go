@@ -25,8 +25,13 @@ func isMap(t types.Type) bool {
 	return ok
 }
 
+func isChan(t types.Type) bool {
+	_, ok := t.Underlying().(*types.Chan)
+	return ok
+}
+
 // Aggregate SSA locals hold addresses of immutable snapshots.
-// Pointers and map references denote shared mutable storage.
+// Pointers, maps and channels denote shared mutable storage.
 func aggregate(t types.Type) bool {
 	switch t.Underlying().(type) {
 	case *types.Struct, *types.Array, *types.Slice, *types.Interface:
@@ -44,7 +49,7 @@ func deferStackType(t types.Type) bool {
 
 func reference(t types.Type) bool {
 	_, ptr := t.Underlying().(*types.Pointer)
-	return ptr || isMap(t) || aggregate(t) || deferStackType(t)
+	return ptr || isMap(t) || isChan(t) || aggregate(t) || deferStackType(t)
 }
 
 func isFunc(t types.Type) bool {
@@ -61,7 +66,7 @@ func representation(t types.Type) (byte, error) {
 }
 
 // Reject unsupported element types even in an otherwise unused zero value.
-// Recursive types are valid through pointers, slices and maps.
+// Recursive types are valid through pointers, slices, maps and channels.
 func storageSize(t types.Type) (int, error) {
 	if err := checkStorage(t, make(map[types.Type]bool)); err != nil {
 		return 0, err
@@ -87,6 +92,8 @@ func checkStorage(t types.Type, seen map[types.Type]bool) error {
 		if u.Len() > 1<<31-1 {
 			return fmt.Errorf("array length overflows int")
 		}
+		return checkStorage(u.Elem(), seen)
+	case *types.Chan:
 		return checkStorage(u.Elem(), seen)
 	case *types.Slice:
 		return checkStorage(u.Elem(), seen)
@@ -212,6 +219,10 @@ func (e *emitter) field(v ssa.Value, field int, addr bool) error {
 // Check the full-width index before narrowing. In particular, 1<<32 must
 // never alias index zero. The unsigned comparison also rejects negatives.
 func (e *emitter) count(v ssa.Value) error {
+	return e.checkedCount(v, runtime.FaultBounds)
+}
+
+func (e *emitter) checkedCount(v ssa.Value, fault int) error {
 	t, err := scalar(v.Type())
 	if err != nil {
 		return err
@@ -222,7 +233,7 @@ func (e *emitter) count(v ssa.Value) error {
 	if t == wasm.I64 {
 		e.integer(wasm.I64, 1<<31-1)
 		e.Code.Op(wasm.I64GtU)
-		e.guard(runtime.FaultBounds)
+		e.guard(fault)
 		if err := e.load(v); err != nil {
 			return err
 		}

@@ -53,6 +53,7 @@ func Count(start int32) int32 {
 const sourceExamples = new Map([
   ['walk', ['Walk', 2]],
   ['unwind', ['Timeout', 0]],
+  ['channels', ['Pipeline', 4]],
 ])
 
 const source = $('source')
@@ -97,7 +98,7 @@ function position() {
 // nodes and fixed token classes, including when the file came from disk.
 function highlight() {
   const code = source.value
-  const tokens = /(?<comment>\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(?<str>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60[^\x60]*\x60)|(?<kw>\b(?:func|package|if|else|for|range|map|import|type|interface|struct|var|const|return|defer|go|switch|case|break|continue|default)\b)|(?<typ>\b(?:u?int(?:8|16|32|64)?|float32|float64|complex64|complex128|string|rune|comparable|any|byte|bool|nil|true|false)\b)|(?<num>\b\d+(?:\.\d+)?\b)|(?<fn>\b\w+(?=\())/g
+  const tokens = /(?<comment>\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(?<str>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60[^\x60]*\x60)|(?<kw>\b(?:func|package|if|else|for|range|map|import|type|interface|struct|var|const|return|defer|go|chan|select|switch|case|break|continue|default)\b)|(?<typ>\b(?:u?int(?:8|16|32|64)?|float32|float64|complex64|complex128|string|rune|comparable|any|byte|bool|nil|true|false)\b)|(?<num>\b\d+(?:\.\d+)?\b)|(?<fn>\b\w+(?=\())/g
   const fragment = document.createDocumentFragment()
   let offset = 0
   for (const token of code.matchAll(tokens)) {

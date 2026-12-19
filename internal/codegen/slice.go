@@ -80,6 +80,9 @@ func (e *emitter) builtin(name string, args []ssa.Value) error {
 	if name == "complex" || name == "real" || name == "imag" {
 		return e.complexBuiltin(name, args)
 	}
+	if isChan(args[0].Type()) {
+		return e.channelBuiltin(name, args[0])
+	}
 	if isMap(args[0].Type()) {
 		return e.mapBuiltin(name, args)
 	}

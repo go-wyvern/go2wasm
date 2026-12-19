@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-**Phase 6.2 supports panic unwinding and recovery.** The [Timeout example](https://go-wyvern.github.io/go2wasm/play/?example=unwind) panics on an invalid argument and uses `recover` to supply a default. The direct backend emits Wasm control flow for deferred calls, result changes and recovery. The browser compiles and executes in separate Workers. Saved modules skip compilation. Rebuild both host and guest for ABI v3.
+**Phase 6.3 adds channels and `select` to the cooperative scheduler.** In [Pipeline](https://go-wyvern.github.io/go2wasm/play/?example=channels) a goroutine receives work and returns results through a buffered channel. The compiled Wasm includes the scheduler, so the program runs without external events. The browser builds and executes in separate Workers. Saved modules skip compilation. Rebuild linked hosts and guests together for ABI v4.
 
 ## 1. The problem
 
@@ -69,11 +69,17 @@ The compiler provides declarations and runtime support for the virtual package `
 - `event.On(id, f)` registers a recurring handler. A suspended invocation cannot be entered a second time.
 - `event.Wait(id)` suspends execution until the matching event arrives, then returns the dispatched value. The application advances the selected instance with `Dispatch(ctx, id, value)`.
 
-A `go f(args)` statement evaluates the function, receiver and arguments immediately and queues the call for the next `Dispatch` on that instance. The task can yield with `event.Wait`. Only one task runs at a time. A long computation can block the entire group.
+A host method called by a guest schedules work on that guest’s queue. `Dispatch` runs a snapshot of matching handlers and ready tasks. If channel waits remain, the scheduler can take additional turns to let tasks communicate.
 
 In `examples/events` the host chooses ID `0` for startup and ID `1` for a frame. `Stage.OnStart` wraps `event.Once(0, f)` and `Stage.WaitNextFrame` wraps `event.Wait(1)`. These methods and the choice of seconds as the unit belong to the example host.
 
-`guest.Close(ctx)` removes that script's subscriptions, table entries and global root before collection. Objects still reachable from the host or another guest survive. Shared write access requires mutually trusted modules.
+`guest.Close(ctx)` removes that script’s channel waiters, subscriptions, table entries and global root before collection. Objects still reachable from the host or another guest survive. Shared write access requires mutually trusted modules.
+
+### Channels coordinate goroutines
+
+A `go f(args)` statement evaluates the function, receiver and arguments immediately and queues the call. Senders and receivers can rendezvous on an unbuffered channel or exchange values through a FIFO buffer. A blocking `select` waits on its enabled cases. Once one succeeds, the runtime removes the others. A `default` case lets a caller keep going when no communication is ready.
+
+A synchronous call blocked on a channel runs ready tasks in the same queue. If none remain and the call is still blocked, it traps. To wait for an external event across calls, use a scheduled task or event handler. `runtime.Gosched()` yields voluntarily. Only one task runs at a time, so a long computation that never yields can block the group.
 
 ## 4. CLI and SDK
 
@@ -139,6 +145,6 @@ For a script, supply the host module via `host`. The execution Worker creates th
 
 The target is wasm32 with 32-bit `int`, `uint`, `uintptr` and pointers. Each standalone Go SDK call creates a fresh instance. Prefer fixed-width scalars at that boundary. Linked modules can share pointers, slices and objects captured by closures. Numeric offsets retained by an external caller do not keep objects alive.
 
-Collection runs automatically or via `runtime.GC()`. The compiler handles a subset of Go. Define named types exposed in the host API in the host package itself. Dependencies must be available offline and the full standard library is outside this subset. Event handlers run cooperatively. Host declarations must use concrete signatures. Preemption, channels, `select` and incremental builds remain open. Unsupported code produces a build error. No fallback compiler is invoked.
+Collection runs automatically or via `runtime.GC()`. The compiler handles a subset of Go. Define named types exposed in the host API in the host package itself. Dependencies must be available offline and the full standard library is outside this subset. Event handlers run cooperatively. Host declarations must use concrete signatures. Preemption and incremental builds remain open. Unsupported code produces a build error. No fallback compiler is invoked.
 
 Third-party Wasm requires separate ABI and interoperability checks.

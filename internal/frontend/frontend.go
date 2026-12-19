@@ -329,7 +329,7 @@ func (d declarations) signature(sig *types.Signature) (string, error) {
 }
 
 // Reserve each name before descending into its definition. Recursive
-// pointers, slices and callbacks can then refer back to a pending type.
+// pointers, slices, channels and callbacks can then refer back to a pending type.
 func (d declarations) define(name *types.TypeName, rhs types.Type, prefix string) (string, error) {
 	n := name.Name()
 	if name.Pkg() == nil { // predeclared any or error
@@ -373,6 +373,19 @@ func (d declarations) expr(t types.Type) (string, error) {
 	case *types.Slice:
 		el, err := d.expr(u.Elem())
 		return "[]" + el, err
+	case *types.Chan:
+		el, err := d.expr(u.Elem())
+		switch u.Dir() {
+		case types.SendOnly:
+			return "chan<- " + el, err
+		case types.RecvOnly:
+			return "<-chan " + el, err
+		}
+		// Without parentheses the arrow would bind to the outer chan.
+		if strings.HasPrefix(el, "<-chan ") {
+			el = "(" + el + ")"
+		}
+		return "chan " + el, err
 	case *types.Map:
 		key, err := d.expr(u.Key())
 		if err != nil {

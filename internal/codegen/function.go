@@ -156,6 +156,8 @@ func (e *emitter) set(id int) {
 
 func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error {
 	switch x := inst.(type) {
+	case *ssa.Send:
+		return e.send(x)
 	case *ssa.Go:
 		return e.spawn(x)
 	case *ssa.Defer:
@@ -216,6 +218,10 @@ func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error
 
 func (e *emitter) value(v ssa.Value) error {
 	switch x := v.(type) {
+	case *ssa.MakeChan:
+		return e.makeChan(x)
+	case *ssa.Select:
+		return e.selectOp(x)
 	case *ssa.MakeMap:
 		return e.makeMap(x)
 	case *ssa.Lookup:
@@ -256,6 +262,9 @@ func (e *emitter) value(v ssa.Value) error {
 		}
 		return e.binary(x)
 	case *ssa.UnOp:
+		if x.Op == token.ARROW {
+			return e.receive(x)
+		}
 		if x.Op == token.MUL {
 			if err := e.checkedPointer(x.X); err != nil {
 				return err

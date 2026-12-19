@@ -241,14 +241,14 @@ func TestLinkCompatibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	h = openHost(t, updated)
-	// A v2 participant cannot propagate a panic over the shared stack.
+	// A v3 participant lacks channel wait queues and scheduler helpers.
 	legacy := func(m []byte) []byte {
-		return bytes.Replace(m, []byte(`"version":3`), []byte(`"version":2`), 1)
+		return bytes.Replace(m, []byte(`"version":4`), []byte(`"version":3`), 1)
 	}
-	if _, err := e.CompileGuest(files(guestSource), legacy(host)); err == nil || !strings.Contains(err.Error(), "ABI v3") {
+	if _, err := e.CompileGuest(files(guestSource), legacy(host)); err == nil || !strings.Contains(err.Error(), "ABI v4") {
 		t.Fatalf("old host contract: %v", err)
 	}
-	if _, err := h.Load(ctx, legacy(guest)); err == nil || !strings.Contains(err.Error(), "ABI v3") {
+	if _, err := h.Load(ctx, legacy(guest)); err == nil || !strings.Contains(err.Error(), "ABI v4") {
 		t.Fatalf("old guest contract: %v", err)
 	}
 	// Simulate a missing function import with an otherwise intact contract.
@@ -774,6 +774,162 @@ func Update() int {
 		t.Fatal(err)
 	}
 	checkCall(t, h, "Read", 42)
+}
+
+// A channel retains its buffered payload after the creating guest unloads.
+// Type identity includes the direction and element type, but not aliases.
+func TestLinkSharedChannel(t *testing.T) {
+	e := New()
+	host, err := e.CompileHost(files(`package service
+import "runtime"
+type Packet struct { Label string; Code int32 }
+type Message = Packet
+var saved <-chan *Packet
+func Save(c chan *Message) any { saved = c; return c }
+func Read() int32 {
+    runtime.GC()
+    if len(saved) != 1 || cap(saved) != 2 { return -1 }
+    p := <-saved
+    if p.Label != "guest" { return -2 }
+    if v, ok := <-saved; ok || v != nil { return -3 }
+    return p.Code
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := e.CompileGuest(files(`package main
+import "host"
+func Store() bool {
+    c := make(chan *host.Packet, 2)
+    box := host.Save(c)
+    ch, ok := box.(chan *host.Packet)
+    _, send := box.(chan<- *host.Packet)
+    _, recv := box.(<-chan *host.Packet)
+    _, other := box.(chan host.Packet)
+    if !ok || send || recv || other || ch != c { return false }
+    keys := map[any]bool{c:true}
+    if !keys[box] || keys[(<-chan *host.Packet)(c)] { return false }
+    var out chan<- *host.Packet = ch
+    out <- &host.Packet{Label:"guest", Code:42}
+    close(out)
+    return true
+}`), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, host)
+	g := loadGuest(t, h, guest)
+	checkCall(t, g, "Store", 1)
+	if err := g.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkCall(t, h, "Read", 42)
+}
+
+// A guest can suspend inside host code. A later event in the same dispatch
+// wakes the receiver. Closing the guest must unlink every pending select arm.
+func TestLinkChannelWake(t *testing.T) {
+	e := New()
+	host, err := e.CompileHost(files(`package service
+import "runtime"
+var a, b = make(chan int32), make(chan int32)
+func Read() int32 {
+    select { case x := <-a: return x; case y := <-b: return y+1 }
+}
+func Send(out chan<- int32, x int32) { out <- x }
+func B() chan int32 { return b }
+func Waiting() bool {
+    runtime.GC()
+    select { case a <- 1: case b <- 2: default: return false }
+    return true
+}
+func Collect() { runtime.GC() }`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := e.CompileGuest(files(`package main
+import ("host"; "github.com/go-wyvern/go2wasm/event")
+var total int32
+func Setup() {
+    go func() { total += host.Read() }()
+    event.Once(7, func() { host.Send(host.B(), 41) })
+}
+func Total() int32 { return total }
+func RoundTrip(n int32) int32 {
+    go host.Send(host.B(), n)
+    return host.Read()
+}`), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	h := openHost(t, host)
+	g := loadGuest(t, h, guest)
+	checkCall(t, g, "RoundTrip", 10, 9)
+	park := func() {
+		t.Helper()
+		if _, err := g.Call(ctx, "Setup"); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Dispatch(ctx, 0, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.Call(ctx, "Collect"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	park()
+	checkCall(t, g, "Total", 0)
+	if err := g.Dispatch(ctx, 7, 0); err != nil {
+		t.Fatal(err)
+	}
+	checkCall(t, g, "Total", 42)
+	checkCall(t, h, "Waiting", 0)
+	park()
+	if err := g.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	checkCall(t, h, "Waiting", 0)
+}
+
+// A continuously polling task must return control to the host so a
+// later event can stop it. No event handler runs twice in a single turn.
+func TestLinkChannelBudget(t *testing.T) {
+	e := New()
+	host, err := e.CompileHost(files("package host; func Value() int32 {return 1}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := e.CompileGuest(files(`package main
+import "github.com/go-wyvern/go2wasm/event"
+var ticks,stopped int32
+func Setup(){
+    stop:=make(chan struct{})
+    event.On(1,func(){ticks++})
+    event.Once(2,func(){close(stop)})
+    go func(){
+        for i:=0;i<200000;i++ {
+            select {case <-stop: stopped=1;return; default:}
+        }
+        stopped=-1
+    }()
+}
+func State() int32 { return ticks*10+stopped }`), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	h := openHost(t, host)
+	g := loadGuest(t, h, guest)
+	if _, err := g.Call(ctx, "Setup"); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range [][2]uint32{{1, 10}, {2, 11}, {1, 21}} {
+		if err := g.Dispatch(ctx, step[0], 0); err != nil {
+			t.Fatal(err)
+		}
+		checkCall(t, g, "State", uint64(step[1]))
+	}
 }
 
 // Iterators and their backing data must survive both suspension and GC.

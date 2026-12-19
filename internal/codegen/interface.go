@@ -86,6 +86,9 @@ func (k *interfaceKey) typ(t types.Type) {
 	case *types.Array:
 		fmt.Fprintf(&k.Builder, "[%d]", u.Len())
 		k.typ(u.Elem())
+	case *types.Chan:
+		fmt.Fprintf(&k.Builder, "chan%d:", u.Dir())
+		k.typ(u.Elem())
 	case *types.Map:
 		k.WriteString("map[")
 		k.typ(u.Key())

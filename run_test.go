@@ -477,3 +477,306 @@ func DeferredNil() (stage int) {
 	}
 	gcCheck(t, m, "DeferredNil", 2)
 }
+
+func TestChannelSchedule(t *testing.T) {
+	m := gcModule(t, `package test
+import "runtime"
+func reply(in <-chan int64, out chan<- int64) {
+    defer close(out)
+    for v:=range in { out<-v+1 }
+}
+func Relay() int64 {
+    in,out:=make(chan int64),make(chan int64)
+    go reply(in,out)
+    var sum int64
+    for i:=int64(0);i<8;i++ {
+        in<-(1<<40)+i
+        sum+=<-out
+    }
+    close(in)
+    if _,ok:=<-out;ok {return 0}
+    return sum
+}
+func Buffered() int {
+    q,started:=make(chan int,1),make(chan struct{},1)
+    q<-1
+    go func() {
+        started<-struct{}{}
+        q<-2
+        q<-3
+        close(q)
+    }()
+    <-started
+    n:=0
+    for v:=range q { n=n*10+v }
+    return n
+}
+func Broadcast() int {
+    stop:=make(chan struct{})
+    done:=make(chan int)
+    for i:=0;i<4;i++ {
+        go func() {
+            _,ok:=<-stop
+            if ok {done<-0} else {done<-1}
+        }()
+    }
+    go close(stop)
+    total:=0
+    for i:=0;i<4;i++ { total+=<-done }
+    return total
+}
+func Unwind() int {
+    handshake,result:=make(chan int),make(chan int)
+    go func() {
+        defer func(){
+            handshake<-1
+            <-handshake
+            result<-recover().(int)
+        }()
+        panic(42)
+    }()
+    <-handshake
+    runtime.GC()
+    handshake<-2
+    return <-result
+}
+func Yield() int {
+    out:=make(chan int,3)
+    go func(yield func()){
+        out<-1
+        yield()
+        out<-3
+    }(runtime.Gosched)
+    go func(){out<-2}()
+    runtime.Gosched()
+    runtime.GC()
+    return 100*<-out+10*<-out+<-out
+}
+func SelectOnce() int {
+    winner,other:=make(chan int),make(chan int)
+    go func(){ winner<-40 }()
+    // Self-matching is forbidden. Exactly one duplicate receive can win.
+    count,x:=0,0
+    value:=func() int {count++;return count}
+    select {
+    case other<-value(): return -1
+    case <-other: return -2
+    case x=<-winner:
+    case x=<-winner:
+    }
+    // The losing registrations must disappear before we can communicate again.
+    select {
+    case winner<-1: return -3
+    case other<-1: return -4
+    case <-other: return -5
+    default: return x+count
+    }
+}`)
+	gcCheck(t, m, "Relay", 8<<40+36)
+	gcCheck(t, m, "Buffered", 123)
+	gcCheck(t, m, "Broadcast", 4)
+	gcCheck(t, m, "Unwind", 42)
+	gcCheck(t, m, "SelectOnce", 41)
+	gcCheck(t, m, "Yield", 123)
+}
+
+// Bound both polling loops so missing scheduler safe points fail rather
+// than hanging the test. Both the worker and caller need to yield.
+func TestChannelPoll(t *testing.T) {
+	m := gcModule(t, `package test
+import "runtime"
+func Poll() int {
+    inbox,reply:=make(chan int), make(chan int)
+    go func(){
+        for i:=0;i<512;i++ {
+            select {
+            case v:=<-inbox: reply<-v+2; return
+            default:
+            }
+        }
+        reply<-0
+    }()
+    go func(){ inbox<-40 }()
+    for i:=0;i<1024;i++ {
+        select { case n:=<-reply: return n; default: }
+    }
+    return -1
+}
+func Burst() int {
+    q:=make(chan int,256)
+    done:=make(chan int)
+    go func(){
+        for i:=1;i<=256;i++ { q<-i }
+        sum:=0
+        for i:=1;i<=256;i++ {
+            select { case v:=<-q: sum+=v; default: sum=-100000 }
+        }
+        done<-sum
+    }()
+    go func(){ runtime.GC() }()
+    return <-done
+}
+func Buffered() int {
+    q:=make(chan int,1)
+    total:=0
+    for i:=0;i<2048;i++ { q<-1; total+=<-q }
+    return total
+}`)
+	mem := m.Memory()
+	before, _ := mem.ReadUint32Le(memrt.ShadowTop)
+	cycles, _ := mem.ReadUint32Le(memrt.Collections)
+	gcCheck(t, m, "Buffered", 2048)
+	if current, _ := mem.ReadUint32Le(memrt.Collections); current != cycles {
+		t.Fatal("immediate channel operations exhausted the allocation budget")
+	}
+	gcCheck(t, m, "Poll", 42)
+	gcCheck(t, m, "Burst", 256*257/2)
+	if after, _ := mem.ReadUint32Le(memrt.ShadowTop); after != before {
+		t.Fatalf("channel operations leaked shadow roots: %d -> %d", before, after)
+	}
+}
+
+// Retain a channel across calls. A losing select case must not keep its
+// task, continuation, or payload reachable from that channel after wakeup.
+func TestChannelGC(t *testing.T) {
+	m := gcModule(t, `package test
+import "runtime"
+var idle=make(chan *int)
+var queue=make(chan *int,1)
+func Collect() int { runtime.GC(); return len(idle)+len(queue) }
+func Fill() int {
+    p:=new(int)
+    *p=42
+    queue<-p
+    return len(queue)
+}
+func Drain() int { return *<-queue }
+func Transfer() int {
+    send,done:=make(chan *int),make(chan struct{})
+    var answer int
+    go func() {
+        defer close(done)
+        runtime.GC()
+        p:=<-send
+        runtime.GC()
+        answer=*p+2
+    }()
+    p:=new(int)
+    *p=40
+    select {
+    case idle<-p: return -1
+    case send<-p:
+    }
+    <-done
+    return answer
+}`)
+	gcCheck(t, m, "Collect", 0)
+	live, _ := m.Memory().ReadUint32Le(memrt.LiveBlocks)
+	for range 4 {
+		gcCheck(t, m, "Fill", 1)
+		gcCheck(t, m, "Collect", 1)
+		gcCheck(t, m, "Drain", 42)
+		gcCheck(t, m, "Transfer", 42)
+		gcCheck(t, m, "Collect", 0)
+		if n, _ := m.Memory().ReadUint32Le(memrt.LiveBlocks); n != live {
+			t.Fatalf("after select and collection: %d live blocks, want %d", n, live)
+		}
+	}
+}
+
+func TestChannelRecovery(t *testing.T) {
+	m := gcModule(t, `package test
+import "runtime"
+func Check(which,n int) (ok bool) {
+    defer func(){
+        var e runtime.Error
+        e,ok=recover().(runtime.Error)
+        if !ok { return }
+        switch which {
+        case 0: ok=e.Error()=="close of nil channel"
+        case 1,6: ok=e.Error()=="close of closed channel"
+        case 2,3: ok=e.Error()=="send on closed channel"
+        case 4,5: ok=e.Error()=="makechan: size out of range"
+        }
+    }()
+    var c chan int
+    if which==0 {close(c)}
+    c=make(chan int,1)
+    close(c)
+    switch which {
+    case 1: close(c)
+    case 2: c<-1
+    case 3: select {case c<-1: default:}
+    case 4: _=make(chan int,n-1)
+    case 5: _=make(chan int,uint64(n)+1<<32)
+    case 6: defer close(c)
+    }
+    return false
+}
+func NilReceiver() (n int) {
+    defer func(){ if recover()!=nil { n=42 } }()
+    var x interface{ Save() }
+    go x.Save()
+    return 0
+}
+func Isolate() (n int) {
+    c:=make(chan bool,1)
+    go func(){ c<-recover()!=nil }()
+    defer func(){
+        if recover()==42 { n=42 }
+        if <-c { n+=100 }
+    }()
+    defer runtime.Gosched()
+    panic(42)
+}
+func WakeSender() int {
+    ch,result:=make(chan int),make(chan int)
+    go func(){
+        defer func() {
+            if _,ok:=recover().(runtime.Error);ok { result<-42 } else { result<-0 }
+        }()
+        ch<-1
+    }()
+    go close(ch)
+    return <-result
+}`)
+	for i, kind := range []string{"close nil", "double close", "send closed", "select send closed", "negative capacity", "wide capacity", "deferred close"} {
+		got, err := m.ExportedFunction("Check").Call(t.Context(), uint64(i), 0)
+		if err != nil || len(got) != 1 || got[0] != 1 {
+			t.Fatalf("%s recovery = %v, %v, want true", kind, got, err)
+		}
+	}
+	gcCheck(t, m, "WakeSender", 42)
+	gcCheck(t, m, "Isolate", 42)
+	gcCheck(t, m, "NilReceiver", 42)
+}
+
+func TestChannelDeadlock(t *testing.T) {
+	e := go2wasm.New()
+	m, err := e.Compile("wait.go", []byte(`package test
+func Wait(which int) {
+    defer func(){recover()}()
+    var nilCh chan int
+    switch which {
+    case 0: <-nilCh
+    case 1: nilCh<-1
+    case 2: select{}
+    case 3: c:=make(chan int,1); c<-1; c<-2
+    case 4: c:=make(chan int); select {case c<-1: case <-c:}
+    }
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Call(t.Context(), m, "Wait", 5); err != nil {
+		t.Fatalf("unblocked call: %v", err)
+	}
+	for i, kind := range []string{"receive nil", "send nil", "empty select", "full buffer", "self select"} {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		_, err := e.Call(ctx, m, "Wait", uint64(i))
+		cancel()
+		if err == nil || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("%s: got %v, want immediate trap", kind, err)
+		}
+	}
+}

@@ -8,8 +8,8 @@ async function start(wasm, host) {
     // The ABI-specific attach import is checked by WebAssembly.instantiate.
     const [section] = WebAssembly.Module.customSections(module, 'go2wasm.link')
     const contract = section && JSON.parse(new TextDecoder().decode(section))
-    if (contract?.version !== 3 || contract.kind !== 'guest') {
-      throw new Error('Expected a go2wasm ABI v3 guest for this host')
+    if (contract?.version !== 4 || contract.kind !== 'guest') {
+      throw new Error('Expected a go2wasm ABI v4 guest for this host')
     }
     const { instance } = await WebAssembly.instantiate(host)
     imports.host = instance.exports

@@ -8,7 +8,7 @@ const (
 	GroupSize     = 256
 	TableSize     = 64 * GroupSize
 	MaxGuests     = TableSize/GroupSize - 1
-	RegistryBytes = (MaxGuests + 1) * 8
+	RegistryBytes = QueueBytes + MaxGuests*8
 )
 
 // Each registry entry occupies two words in the host's static GC roots:
@@ -16,7 +16,7 @@ const (
 // heap allocation so an escaped interior pointer survives detachment.
 func attach(size uint32) (uint32, uint32) {
 	for group := uint32(1); group <= MaxGuests; group++ {
-		entry := heapStatic + group*8
+		entry := heapStatic + QueueBytes + (group-1)*8
 		if load(entry) == 0 {
 			generation := (load(entry+4) + 1) * TableSize
 			if generation >= Named { // Retire this group on wrap.
@@ -41,7 +41,7 @@ func slot(handle uint32) uint32 {
 	}
 	group := id / GroupSize
 	if group != 0 {
-		entry := heapStatic + group*8
+		entry := heapStatic + QueueBytes + (group-1)*8
 		if load(entry) == 0 || load(entry+4)*TableSize != handle-id {
 			trap()
 		}
@@ -54,7 +54,15 @@ func detach(handle uint32) {
 	if group == 0 {
 		trap()
 	}
-	entry := heapStatic + group*8
-	zero(load(entry), QueueBytes)
+	entry := heapStatic + QueueBytes + (group-1)*8
+	queue := load(entry)
+	// A channel can outlive this guest. Remove its suspended operations
+	// before dropping the queue so no other module can wake a stale task.
+	for task := load(queue); task != 0; task = load(task) {
+		if load(task+taskMode)&parked != 0 {
+			cancelWait(load(task + taskComm))
+		}
+	}
+	zero(queue, QueueBytes)
 	store(entry, 0)
 }

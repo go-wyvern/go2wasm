@@ -22,6 +22,8 @@ The module can now process a slice of records internally. In `examples/memory`, 
 
 Open the [playground](https://go-wyvern.github.io/go2wasm/play/) and select Run. The example evaluates `SumSquares(10)` to `385`. Change the argument to reuse the current module. Edit the Go code to trigger a fresh build on the next run.
 
+Try [Pipeline](https://go-wyvern.github.io/go2wasm/play/?example=channels) with `4`. A goroutine squares each number while the caller uses `select` to send work and collect results. Change `make(chan int32, 2)` to `make(chan int32)` and run again. Both versions return `30`. With no buffer, each send must meet a receiver before the worker can continue.
+
 Try `2` and `0` in [Timeout](https://go-wyvern.github.io/go2wasm/play/?example=unwind) to compare a normal return with recovery. Swap the two `defer` statements and run with `0` again. The result changes from `5000` to `5` because the unit conversion now runs before the default is assigned.
 
 Use [Walk](https://go-wyvern.github.io/go2wasm/play/?example=walk) to explore how the same generic counter works with different keys. Replace the arrows in both the path and the lookup keys with `R`, `L`, `U` and `D`, then change `[]rune` to `[]byte`. Both versions should give the same result. A rune represents one code point, while each arrow in this path takes three UTF-8 bytes.

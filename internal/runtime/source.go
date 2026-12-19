@@ -18,21 +18,20 @@ const (
 // Shared only at calls and returns. Live panic cells and defer records
 // reside in traced locals or in a suspended task, never in these words.
 const (
-	Pending    = 124 // panic crossing a call boundary
-	Recovering = 128 // one-shot permission for a directly deferred call
-	Handlers   = 132 // active functions with a defer stack
+	Pending = 124 // panic crossing a call boundary
 )
 
 // Expose fault codes to the emitter while keeping them private in the
 // virtual runtime package imported by user programs.
 const (
-	Fault        = fault
-	FaultNil     = faultNil
-	FaultBounds  = faultBounds
-	FaultAssert  = faultAssert
-	FaultDivide  = faultDivide
-	FaultShift   = faultShift
-	FaultNilFunc = faultNilFunc
+	Fault         = fault
+	FaultNil      = faultNil
+	FaultBounds   = faultBounds
+	FaultAssert   = faultAssert
+	FaultDivide   = faultDivide
+	FaultShift    = faultShift
+	FaultNilFunc  = faultNilFunc
+	FaultMakeChan = faultMakeChan
 )
 
 //go:embed fault.go
@@ -44,7 +43,7 @@ var panics []byte
 // PanicSources form the typed runtime package visible to user programs.
 func PanicSources() map[string][]byte {
 	return map[string][]byte{
-		"runtime.go": []byte("package runtime\nfunc GC()"),
+		"runtime.go": []byte("package runtime\nfunc GC()\nfunc Gosched()"),
 		"panic.go":   panics,
 		"fault.go":   faults,
 	}
@@ -101,9 +100,13 @@ func HostSources() map[string][]byte {
 	files := ValueSources()
 	files["registry.go"] = registry
 	files["events.go"] = events
+	files["channels.go"] = channels
 	files["eventintrinsics.go"] = []byte("package runtime\nfunc loadFloat(p uint32) float64\nfunc invokeEvent(index uint32)")
 	return files
 }
 
 //go:embed events.go
 var events []byte
+
+//go:embed channels.go
+var channels []byte

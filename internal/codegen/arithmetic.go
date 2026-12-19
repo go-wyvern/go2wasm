@@ -97,7 +97,7 @@ func (e *emitter) binary(x *ssa.BinOp) error {
 				if err := e.sliceWord(v, 0); err != nil {
 					return err
 				}
-			case *types.Pointer, *types.Signature, *types.Map:
+			case *types.Pointer, *types.Signature, *types.Map, *types.Chan:
 				if err := e.load(v); err != nil {
 					return err
 				}

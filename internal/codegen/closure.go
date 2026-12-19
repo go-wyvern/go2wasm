@@ -91,7 +91,23 @@ func callArgs(c *ssa.CallCommon) []ssa.Value {
 	return append([]ssa.Value{c.Value}, args...)
 }
 
+// A nil interface fails during selector evaluation in the registering
+// goroutine. A nil function, in contrast, fails only when invoked.
+func (e *emitter) checkReceiver(c *ssa.CallCommon) error {
+	if c.IsInvoke() {
+		if err := e.sliceWord(c.Value, 4); err != nil {
+			return err
+		}
+		e.Code.Op(wasm.I32Eqz)
+		e.guard(runtime.FaultNil)
+	}
+	return nil
+}
+
 func (e *emitter) spawn(x *ssa.Go) error {
+	if err := e.checkReceiver(&x.Call); err != nil {
+		return err
+	}
 	e.i32(0)
 	e.i32(runtime.Ready)
 	e.helper("enqueue")

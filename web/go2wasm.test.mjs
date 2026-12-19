@@ -118,10 +118,27 @@ func Spin() { for {} }` },
   assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(Uint8Array.from(unwind.bytes))), [])
   await workers(page)
 
+  // Run multiple jobs without dispatching any external events. Channel
+  // wakeups must be driven by the scheduler inside the compiled module.
+  const channels = await page.evaluate(async source => {
+    const session = await sdk.run({ files: { 'channels.go': source }, entry: 'Pipeline', args: [4] })
+    const values = [session.result, await session.call('Pipeline', 5), await session.call('Pipeline', 1)]
+    session.stop()
+    return { values, bytes: Array.from(session.wasm) }
+  }, await readFile(join(dist, 'channels.go.txt'), 'utf8'))
+  assert.deepEqual(channels.values, [30, 55, 1])
+  assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(Uint8Array.from(channels.bytes))), [])
+  await workers(page)
+
   const pair = await page.evaluate(async () => {
     const host = await sdk.compile({ mode: 'host', hostPath: 'example.org/host',
       files: { 'host.go': `package host
 import "runtime"
+func Receive(c <-chan int32) int32 {
+    n:=<-c
+    runtime.GC()
+    return n
+}
 func Add(m map[string]int32, key string) int32 {
     m[key]++
     runtime.GC()
@@ -130,6 +147,11 @@ func Add(m map[string]int32, key string) int32 {
     const session = await sdk.run({ host, files: { 'guest.go': `package main
 import ("example.org/host"; "github.com/go-wyvern/go2wasm/event")
 var count int32
+func RoundTrip(n int32) int32 {
+    q:=make(chan int32)
+    go func(){ q<-n+1 }()
+    return host.Receive(q)
+}
 func main() {
     event.Once(8,func() {
         scores:=make(map[string]int32)
@@ -156,14 +178,14 @@ func Count() int32 { return count }` } })
   assert.deepEqual(await cold.evaluate(async ({ host, guest }) => {
     window.sdk = await import('./go2wasm.js')
     const session = await sdk.run({ host: new Uint8Array(host), wasm: new Uint8Array(guest) })
-    const counts = []
+    const counts = [await session.call('RoundTrip', 41)]
     for (const id of [8, 10, 9, 9]) {
       await session.dispatch(id, -1.5)
       counts.push(await session.call('Count'))
     }
     session.stop()
     return counts
-  }, pair), [1, 1, 2, 2])
+  }, pair), [42, 1, 1, 2, 2])
   await workers(cold)
 
   assert.equal(await cold.evaluate(async bytes => {
@@ -182,6 +204,15 @@ func Count() int32 { return count }` } })
   }, unwind.bytes), [60000, 5000, 1000])
   await workers(cold)
   console.log('Timeout recovered across calls from source and saved Wasm')
+
+  assert.deepEqual(await cold.evaluate(async bytes => {
+    const session = await sdk.run({ wasm: Uint8Array.from(bytes), entry: 'Pipeline', args: [10] })
+    const values = [session.result, await session.call('Pipeline', 4)]
+    session.stop()
+    return values
+  }, channels.bytes), [385, 30])
+  await workers(cold)
+  console.log('Pipeline ran from source and saved Wasm without external events')
 
   await assert.rejects(cold.evaluate(() => sdk.run({
     wasm: new Uint8Array([1]), files: { 'main.go': 'package main; func main() {}' },

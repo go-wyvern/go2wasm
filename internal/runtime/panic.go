@@ -21,29 +21,38 @@ func (*TypeAssertionError) RuntimeError() {}
 
 type errorString string
 
-func (s errorString) Error() string { return "runtime error: " + string(s) }
+func (s errorString) Error() string { return string(s) }
 func (errorString) RuntimeError()   {}
 
 func faultMessage(code int) errorString {
+	const prefix = "runtime error: "
 	switch code {
 	case faultBounds:
-		return "index out of range"
+		return prefix + "index out of range"
 	case faultSlice:
-		return "slice bounds out of range"
+		return prefix + "slice bounds out of range"
 	case faultMakeSlice:
-		return "makeslice: len or cap out of range"
+		return prefix + "makeslice: len or cap out of range"
 	case faultNilMap:
-		return "assignment to entry in nil map"
+		return prefix + "assignment to entry in nil map"
 	case faultUnhashable:
-		return "hash of unhashable type"
+		return prefix + "hash of unhashable type"
 	case faultCompare:
-		return "comparing uncomparable type"
+		return prefix + "comparing uncomparable type"
 	case faultDivide:
-		return "integer divide by zero"
+		return prefix + "integer divide by zero"
+	case faultMakeChan:
+		return "makechan: size out of range"
+	case faultSendClosed:
+		return "send on closed channel"
+	case faultCloseNil:
+		return "close of nil channel"
+	case faultCloseClosed:
+		return "close of closed channel"
 	case faultShift:
-		return "negative shift amount"
+		return prefix + "negative shift amount"
 	default:
-		return "invalid memory address or nil pointer dereference"
+		return prefix + "invalid memory address or nil pointer dereference"
 	}
 }
 

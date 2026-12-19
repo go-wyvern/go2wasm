@@ -11,7 +11,9 @@ const (
 	Yielding    = 1
 	Resuming    = 2
 	Named       = 1 << 31
-	QueueBytes  = 8
+	Recovering  = 128 // one-shot permission for a directly deferred call
+	Handlers    = 132 // active functions with a defer stack in this task
+	QueueBytes  = 24  // owned tasks, runnable tasks, outstanding channel waits
 )
 
 // A function value is either a tagged table handle or the address of an
@@ -27,81 +29,175 @@ func target(f uint32) uint32 {
 	return slot(functionHandle(f))
 }
 
-// Each queue is rooted by its guest's globals or by the host at group
-// zero. A registration made inside host code belongs to the calling guest.
-// Task layout: next, callback, event, continuation, wait ID and mode.
+// Queues consist of a head and a tail. Nodes contain next and previous
+// pointers, so selecting a different case or unloading a guest can unlink a
+// waiter in constant time without scanning the channel or the ready queue.
+func appendNode(queue, node uint32) {
+	tail := load(queue + 4)
+	if tail == 0 {
+		store(queue, node)
+	} else {
+		store(tail, node)
+	}
+	store(node+4, tail)
+	store(queue+4, node)
+}
+
+func unlinkNode(queue, node uint32) {
+	prev, next := load(node+4), load(node)
+	if prev == 0 {
+		store(queue, next)
+	} else {
+		store(prev, next)
+	}
+	if next == 0 {
+		store(queue+4, prev)
+	} else {
+		store(next+4, prev)
+	}
+	zero(node, 8)
+}
+
+// A task stays rooted in its owner's list from enqueue until completion.
+// Only newly spawned goroutines and runnable continuations also appear
+// in the FIFO. Each guest has its own lists, including for work launched
+// inside a host method on behalf of the guest.
 const (
 	Once    = 0
 	Repeat  = 1
-	Ready   = 2 // a go statement runs on the next scheduler turn
-	waiting = 4
+	Ready   = 2
+	waiting = 4  // event.Wait
+	parked  = 8  // blocked channel operation
+	waking  = 16 // matched channel operation or Gosched
+
+	readyList    = 8
+	channelWaits = 16
+	rootTicks    = 20
+
+	channelQuantum = 64
+	dispatchBudget = 1024
+
+	taskRun   = 8
+	taskOwner = 16
+	taskFunc  = 20
+	taskEvent = 24
+	taskMode  = 28
+	taskFrame = 32
+	taskWait  = 36
+	taskComm  = 40
+	taskTicks = 44
+	taskBytes = 48
 )
 
-// Return the slot in which the caller will store its function value.
-// Link first so allocating a captured environment cannot lose the task.
-func enqueue(id, mode uint32) uint32 {
-	queue := load(Owner)
-	if queue == 0 {
-		queue = heapStatic
+func ownerQueue() uint32 {
+	if q := load(Owner); q != 0 {
+		return q
 	}
-	task := alloc(24)
-	store(task+8, id)
-	store(task+20, mode)
-	tail := load(queue + 4)
-	if tail == 0 {
-		store(queue, task)
-	} else {
-		store(tail, task)
-	}
-	store(queue+4, task)
-	return task + 4
+	return heapStatic
 }
 
-// Run a snapshot of the queue. A task either starts, resumes, or stays
-// parked. New registrations are first eligible on the next scheduler turn.
+func enqueue(id, mode uint32) uint32 {
+	queue := ownerQueue()
+	task := alloc(taskBytes)
+	store(task+taskOwner, queue)
+	store(task+taskEvent, id)
+	store(task+taskMode, mode)
+	appendNode(queue, task)
+	if mode == Ready {
+		appendNode(queue+readyList, task+taskRun)
+	}
+	return task + taskFunc
+}
+
+func wake(task uint32) {
+	store(task+taskMode, load(task+taskMode)&^parked|waking)
+	appendNode(load(task+taskOwner)+readyList, task+taskRun)
+}
+
+// Called only by a synchronous entry or Dispatch. A running task always
+// saves its continuation and returns here before another task starts.
+// A caller pumping the queue must not catch a different goroutine's panic.
+func runTask(task uint32) {
+	queue := load(task + taskOwner)
+	mode := load(task + taskMode)
+	if mode&(Ready|waking) != 0 {
+		unlinkNode(queue+readyList, task+taskRun)
+	}
+	if mode&(waiting|waking) != 0 {
+		store(Phase, Resuming)
+	}
+	store(task+taskMode, mode&Repeat)
+	store(task+taskTicks, 0)
+	owner, handlers, permission := load(Owner), load(Handlers), load(Recovering)
+	store(Owner, queue)
+	store(Handlers, 0)
+	store(Recovering, 0)
+	store(ActiveTask, task)
+	invokeEvent(target(load(task + taskFunc)))
+	store(ActiveTask, 0)
+	store(Phase, 0)
+	store(Handlers, handlers)
+	store(Recovering, permission)
+	store(Owner, owner)
+	if load(task+taskMode) == Once {
+		unlinkNode(queue, task)
+	}
+}
+
+func runReady(queue uint32) bool {
+	node := load(queue + readyList)
+	if node == 0 {
+		return false
+	}
+	runTask(node - taskRun)
+	return true
+}
+
+// Deliver an event once per matching registration in the initial snapshot.
+// If channel communication is outstanding, allow newly runnable peers to
+// finish handoffs in the same dispatch. Bound these extra turns so a pair
+// of communicating goroutines cannot monopolize the external event loop.
 func runTasks(queue, id uint32) {
 	nonnull(queue)
 	if load(ActiveTask) != 0 || load(Owner) != 0 {
 		trap()
 	}
-	store(Owner, queue)
 	last := load(queue + 4)
-	prev := queue
 	for task := load(queue); task != 0; {
-		mode := load(task + 20)
-		run := mode == Ready || load(task+8) == id
+		next := load(task)
+		mode := load(task + taskMode)
+		run := mode&(Ready|waking) != 0 || load(task+taskEvent) == id
 		if mode&waiting != 0 {
-			run = load(task+16) == id
+			run = load(task+taskWait) == id
 		}
-		if run {
-			store(ActiveTask, task)
-			if mode&waiting != 0 {
-				store(Phase, Resuming)
-				store(task+20, mode&^waiting)
-			}
-			invokeEvent(target(load(task + 4)))
-			store(ActiveTask, 0)
-			store(Phase, 0)
-			if load(task+20)&(waiting|Repeat) == 0 {
-				store(prev, load(task))
-				if task == load(queue+4) {
-					if prev == queue {
-						prev = 0
-					}
-					store(queue+4, prev)
-				}
-			} else {
-				prev = task
-			}
-		} else {
-			prev = task
+		if run && mode&parked == 0 {
+			runTask(task)
 		}
 		if task == last {
 			break
 		}
-		task = load(task)
+		task = next
 	}
-	store(Owner, 0)
+	for turns := uint32(0); turns < dispatchBudget && load(queue+channelWaits) != 0; turns++ {
+		if !runReady(queue) {
+			break
+		}
+	}
+}
+
+// From a synchronous call, let the next runnable goroutine have a turn.
+// Inside a task, rejoin the tail and resume just after the yield.
+func gosched() {
+	if load(Phase) == Resuming {
+		store(Phase, 0)
+		return
+	}
+	if task := load(ActiveTask); task != 0 {
+		wake(task)
+		store(Phase, Yielding)
+		return
+	}
+	runReady(ownerQueue())
 }
 
 func waitEvent(id uint32) float64 {
@@ -110,8 +206,8 @@ func waitEvent(id uint32) float64 {
 		store(Phase, 0)
 		return loadFloat(Payload)
 	}
-	store(task+16, id)
-	store(task+20, load(task+20)|waiting)
+	store(task+taskWait, id)
+	store(task+taskMode, load(task+taskMode)|waiting)
 	store(Phase, Yielding)
 	return 0
 }
@@ -119,7 +215,7 @@ func waitEvent(id uint32) float64 {
 // Unwind inner-to-outer. On resume each caller re-enters only the call
 // instruction that yielded. Saved references are ordinary traced heap data.
 func pushFrame(size, pc uint32) uint32 {
-	head := load(ActiveTask) + 12
+	head := load(ActiveTask) + taskFrame
 	frame := alloc(size)
 	store(frame, load(head))
 	store(frame+4, pc)
@@ -127,7 +223,7 @@ func pushFrame(size, pc uint32) uint32 {
 	return frame
 }
 func popFrame() uint32 {
-	head := load(ActiveTask) + 12
+	head := load(ActiveTask) + taskFrame
 	frame := nonnull(load(head))
 	store(head, load(frame))
 	return frame

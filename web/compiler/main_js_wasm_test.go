@@ -103,6 +103,37 @@ func Step(x int32) (n int32) {
 	}
 }
 
+// The losing receive case must be unregistered when the send wins.
+// Otherwise it can consume the worker's reply before the actual receiver.
+func TestCompileChannels(t *testing.T) {
+	module := submit(t, map[string]any{
+		"files": map[string]any{"main.go": `package main
+func Transfer(value int32) int32 {
+	request := make(chan int32)
+	reply := make(chan int32, 1)
+	go func() {
+		reply <- <-request + 1
+		close(reply)
+	}()
+	select {
+	case request <- value:
+	case <-reply:
+		return -1
+	}
+	result, ok := <-reply
+	if !ok { return -2 }
+	if _, ok := <-reply; ok { return -3 }
+	return result
+}`},
+	})
+	instance := instantiate(module, map[string]any{})
+	for i := 1; i <= 3; i++ {
+		if got := instance.Call("Transfer", i).Int(); got != i+1 {
+			t.Fatalf("Transfer(%d) = %d, want %d", i, got, i+1)
+		}
+	}
+}
+
 func TestCompileErrors(t *testing.T) {
 	valid := map[string]any{"run.go": "package test; func Run(){}"}
 	for _, tc := range []struct {

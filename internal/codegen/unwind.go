@@ -150,13 +150,8 @@ func (e *emitter) pushDefer(x *ssa.Defer) error {
 	if index < 0 || (x.DeferStack == nil && !e.handles()) {
 		return fmt.Errorf("missing defer owner for %s", x)
 	}
-	if x.Call.IsInvoke() {
-		// A nil interface panics while evaluating its method selector.
-		if err := e.sliceWord(x.Call.Value, 4); err != nil {
-			return err
-		}
-		e.Code.Op(wasm.I32Eqz)
-		e.guard(runtime.FaultNil)
+	if err := e.checkReceiver(&x.Call); err != nil {
+		return err
 	}
 	args := callArgs(&x.Call)
 	node := e.scratch()

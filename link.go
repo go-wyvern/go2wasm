@@ -270,8 +270,9 @@ func (h *Host) close(ctx context.Context) error {
 	return err
 }
 
-// Dispatch delivers an application-defined event to the guest. Each runnable
-// task executes once, until it returns or waits for another event.
+// Dispatch delivers an application-defined event to the guest. Matching
+// registrations run at most once. The scheduler can take additional turns
+// to resume tasks communicating over channels.
 func (g *Guest) Dispatch(ctx context.Context, id uint32, value float64) error {
 	h := g.host
 	h.mu.Lock()

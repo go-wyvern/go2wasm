@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-前五个阶段和第六阶段的前两批功能已通过原型验证。完整 Go 语言兼容仍在推进。
+前五个阶段和第六阶段的前三批功能已通过原型验证。完整 Go 语言兼容仍在推进。
 
 ## 1. 从 Go SSA 直接生成独立 Wasm
 
@@ -36,7 +36,7 @@
 
 **验收结果**见 `examples/events`。在 Chrome 中，脚本创建后得分为 0，启动后为 5。执行 GC 并派发无关事件后仍为 5。宿主派发帧事件后得分变为 15，再派发一帧保持 15。挂起时卸载再重新加载，旧任务没有恢复。`TestLinkGoTasks` 还验证了两个任务可分别等待不同事件。
 
-**后续工作**包括跨编译缓存和通道。当前任务通过 `event.Wait` 主动让出执行权，运行时不会抢占死循环。
+第四阶段通过 `event.Wait` 挂起任务。6.3 在此基础上增加了通道和主动让出执行权的能力。跨编译缓存仍待实现。
 
 ## 5. 浏览器编辑和分发
 
@@ -63,11 +63,19 @@
 - `panic` 可跨递归调用、宿主和脚本回调展开。直接调用 `recover` 可以处理当前 panic。测试覆盖嵌套、重新抛出、`panic(nil)` 和常见运行时错误。
 - `TestLinkSuspendDuringUnwind` 在延迟调用中等待事件。挂起期间运行无关任务并强制 GC，最终结果为 `99`。
 
-[在线验证 Timeout](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=unwind)。先传入 `0` 得到 `5000`，再传入 `2` 得到 `2000`。已保存的 Wasm 也能直接运行。升级到 ABI v3 时需要重建宿主和客体。
+[在线验证 Timeout](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=unwind)。先传入 `0` 得到 `5000`，再传入 `2` 得到 `2000`。已保存的 Wasm 也能直接运行。6.2 为宿主与客体引入了 ABI v3。
+
+### 6.3 已验证的通道与协作式调度
+
+- `TestCompileChannels` 检查先进先出、单向通道、缓冲区循环复用、`range` 和通道关闭且排空后返回的零值。`TestCompileSelect` 覆盖 nil 通道、`default`、操作数求值和多个分支同时就绪。
+- `TestChannelSchedule` 验证阻塞收发、关闭唤醒和延迟调用中的挂起。`TestChannelRecovery` 检查可恢复的发送与关闭错误。`TestChannelDeadlock` 验证同步调用阻塞且没有可运行任务时会触发陷阱。
+- `TestChannelPoll` 验证轮询时其他任务仍能运行，连续 2,048 对缓冲收发未触发额外 GC。`TestLinkChannelBudget` 验证连续轮询的脚本会把控制权交还宿主，后续事件仍可停止轮询。
+- `TestLinkChannelWake` 让脚本在宿主的 `select` 中挂起，执行 GC，再派发事件唤醒接收方，最终结果为 `42`。卸载仍在等待的脚本时，调度器移除它登记的所有等待分支。
+
+[在线运行 Pipeline](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=channels)。`Pipeline(4)` 返回 `30`。保存模块后调用 `Pipeline(10)` 得到 `385`。两次运行都无需外部事件。升级到 ABI v4 时请同时重建宿主与客体。
 
 ### 后续批次
 
-- **6.3 并发语义**。扩展现有协作式调度器，测试 channel 收发、缓冲、关闭、阻塞唤醒和 `select`。
 - **6.4 兼容性检查**。按 Go 语言特性整理可执行测试，逐步扩大标准库覆盖，分别记录编译失败、运行错误和语义差异。完整支持以这些验证结果为准。
 
 ### 后续性能工作

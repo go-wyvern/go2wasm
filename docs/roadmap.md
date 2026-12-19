@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-The first five milestones and the first two parts of phase 6 have working prototypes. The compiler still targets a subset of Go.
+The first five milestones and the first three parts of phase 6 have working prototypes. The compiler still targets a subset of Go.
 
 ## 1. Go SSA to standalone WebAssembly
 
@@ -36,7 +36,7 @@ The first five milestones and the first two parts of phase 6 have working protot
 
 **Acceptance results** come from `examples/events`. Chrome reported 0 after setup and 5 after startup. A collection and an unrelated event left the score at 5. The first frame raised it to 15, and a second frame left it at 15. Reloading a script while it was waiting did not resume its old task. `TestLinkGoTasks` also exercises two independent tasks waiting for different events.
 
-**Remaining work** includes cross-build caching and channels. Tasks yield explicitly through `event.Wait`. The scheduler cannot preempt a busy loop.
+The phase 4 scheduler yielded at `event.Wait`. Phase 6.3 extends it to channels and explicit yields. Cross-build caching remains open.
 
 ## 5. Browser editing and distribution
 
@@ -63,11 +63,19 @@ Each batch extends the same direct Go SSA to Wasm pipeline. Compare results with
 - Panics unwind through recursive calls, hosts and guest callbacks. Tests cover direct recovery, nested panics, re-panic, `panic(nil)` and common runtime errors.
 - `TestLinkSuspendDuringUnwind` waits inside deferred calls, interleaves another task and forces GC while suspended. The final value is `99`.
 
-[Run Timeout](https://go-wyvern.github.io/go2wasm/play/?example=unwind). Input `0` returns `5000`. Input `2` returns `2000`. The saved module also runs directly. Rebuild linked hosts and guests together for ABI v3.
+[Run Timeout](https://go-wyvern.github.io/go2wasm/play/?example=unwind). Input `0` returns `5000`. Input `2` returns `2000`. The saved module also runs directly. Phase 6.2 introduced ABI v3 for linked hosts and guests.
+
+### 6.3 Channels and cooperative scheduling · verified
+
+- `TestCompileChannels` checks FIFO delivery, directional channel types, buffer wraparound, `range` and the zero value after a closed channel drains. `TestCompileSelect` covers disabled nil cases, `default`, operand evaluation and multiple ready cases.
+- `TestChannelSchedule` exercises blocking sends and receives, wakeups on close, and suspension inside a deferred function. `TestChannelRecovery` checks recoverable send and close errors. `TestChannelDeadlock` checks that a synchronous call traps when no task can make progress.
+- `TestChannelPoll` checks that other tasks can run during polling and that 2,048 buffered send/receive pairs trigger no additional GC cycles. `TestLinkChannelBudget` verifies that the host regains control and can deliver a stop event to a polling task.
+- `TestLinkChannelWake` parks a guest inside a host `select`, runs GC, then delivers an event that wakes the receiver. The result is `42`. Unloading a waiting guest removes its pending cases.
+
+[Run Pipeline](https://go-wyvern.github.io/go2wasm/play/?example=channels). `Pipeline(4)` returns `30`. Save the module and call `Pipeline(10)` to get `385`. Both work without external events. Rebuild linked hosts and guests together for ABI v4.
 
 ### Planned batches
 
-- **6.3 Concurrency**. Extend the cooperative scheduler and test channel sends, receives, buffering, close, blocked tasks and `select`.
 - **6.4 Compatibility checks**. Organize runnable tests by language feature. Expand standard library coverage and track compilation failures, runtime failures and semantic differences separately.
 
 ### Future performance work
