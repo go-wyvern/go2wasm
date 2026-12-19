@@ -1,7 +1,7 @@
 <section class="hero">
   <div class="wrap hero-grid">
     <div class="intro">
-      <span class="status">{% if zh %}第四阶段原型{% else %}Phase 4 prototype{% endif %}</span>
+      <span class="status">{% if zh %}第五阶段原型{% else %}Phase 5 prototype{% endif %}</span>
       {% if zh %}
       <h1>从 Go 到<br><span>WebAssembly</span></h1>
       <p>用 CLI 或 SDK 从 Go SSA 直接生成 Wasm。可以独立运行，也可以让多个脚本共享一个宿主。</p>
@@ -10,8 +10,8 @@
       <p>Compile Go SSA directly to WebAssembly with a CLI or an embeddable SDK. Run a standalone module or load several scripts into one host.</p>
       {% endif %}
       <div class="actions">
-        <a class="btn primary" href="{{ home }}architecture.html">{% if zh %}查看架构与示例{% else %}See how it works{% endif %} <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-        <a class="btn" href="{{ home }}use-cases.html">{% if zh %}了解应用场景{% else %}Explore use cases{% endif %}</a>
+        <a class="btn primary" href="{{ root }}play/{% if zh %}?lang=zh{% endif %}">{% if zh %}打开在线编辑器{% else %}Open playground{% endif %} <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+        <a class="btn" href="{{ home }}architecture.html">{% if zh %}查看架构与示例{% else %}See how it works{% endif %}</a>
       </div>
     </div>
     <img class="hero-art" width="600" height="485" src="{{ root }}assets/stack.svg" alt="{% if zh %}编译路径，从 Go 源码经 Go SSA 直接生成 Wasm 模块{% else %}Go source becomes Go SSA, then a WebAssembly module{% endif %}">

@@ -1,0 +1,97 @@
+package main
+
+import (
+	"strings"
+	"syscall/js"
+	"testing"
+)
+
+func submit(t *testing.T, request map[string]any) js.Value {
+	t.Helper()
+	js.Global().Set("go2wasmRequest", request)
+	defer js.Global().Delete("go2wasmRequest")
+	defer js.Global().Delete("go2wasmResult")
+	main()
+	reply := js.Global().Get("go2wasmResult")
+	if err := reply.Get("error"); !err.IsUndefined() {
+		t.Fatal(err.String())
+	}
+	data := reply.Get("wasm")
+	if !data.InstanceOf(js.Global().Get("Uint8Array")) || !js.Global().Get("WebAssembly").Call("validate", data).Bool() {
+		t.Fatal("compiler did not return Wasm bytes")
+	}
+	return data
+}
+
+func instantiate(data js.Value, imports map[string]any) js.Value {
+	api := js.Global().Get("WebAssembly")
+	module := api.Get("Module").New(data)
+	return api.Get("Instance").New(module, imports).Get("exports")
+}
+
+func TestCompile(t *testing.T) {
+	module := submit(t, map[string]any{
+		"files": map[string]any{
+			"main.go":   "package main; func Sum(n int32) int32 { return double(n) + 1 }",
+			"helper.go": "package main; import \"example.org/calc\"; func double(n int32) int32 { return calc.Double(n) }",
+		},
+		"packages": map[string]any{
+			"example.org/calc": map[string]any{"calc.go": "package calc; func Double(数 int32) int32 {return 2*数}"},
+		},
+	})
+	if got := instantiate(module, map[string]any{}).Call("Sum", 20).Int(); got != 41 {
+		t.Fatalf("Sum(20) = %d, want 41", got)
+	}
+}
+
+func TestCompileLinked(t *testing.T) {
+	host := submit(t, map[string]any{
+		"files":    map[string]any{"stage.go": "package stage; var n int32; func Add(delta int32) int32 { n+=delta;return n }"},
+		"mode":     "host",
+		"hostPath": "example.org/stage",
+	})
+	// Host module data may be a view into a larger buffer.
+	view := js.Global().Get("Uint8Array").New(host.Length()+2).Call("subarray", 1, host.Length()+1)
+	view.Call("set", host)
+	request := map[string]any{
+		"files": map[string]any{"main.go": "package main; import \"example.org/stage\"; func Step() int32 {return stage.Add(3)}"},
+		"host":  view,
+	}
+	h := instantiate(host, map[string]any{})
+	for i := 1; i <= 2; i++ {
+		guest := submit(t, request)
+		g := instantiate(guest, map[string]any{"host": h})
+		if got := g.Call("Step").Int(); got != 3*i {
+			t.Fatalf("Step() = %d, want %d", got, 3*i)
+		}
+		g.Call("__go2wasm_close")
+		request["mode"] = "guest"
+	}
+}
+
+func TestCompileErrors(t *testing.T) {
+	valid := map[string]any{"run.go": "package test; func Run(){}"}
+	for _, tc := range []struct {
+		request any
+		want    string
+	}{
+		{nil, "compiler request"},
+		{map[string]any{}, "files"},
+		{map[string]any{"files": []any{}}, "files"},
+		{map[string]any{"files": map[string]any{"a.go": 42}}, "a.go"},
+		{map[string]any{"files": map[string]any{"bad.go": "package bad; func ("}}, "bad.go:"},
+		{map[string]any{"files": map[string]any{"code.go": "package test; func Run() {missing()}"}}, "undefined: missing"},
+		{map[string]any{"files": valid, "packages": false}, "packages"},
+		{map[string]any{"files": valid, "packages": map[string]any{"example.org/dep": "bad"}}, "example.org/dep"},
+		{map[string]any{"files": valid, "mode": "bad"}, "mode"},
+		{map[string]any{"files": valid, "mode": "standalone", "hostPath": "test"}, "hostPath"},
+		{map[string]any{"files": valid, "mode": "guest"}, "host bytes"},
+		{map[string]any{"files": valid, "host": js.Global().Get("Uint8Array").New(0)}, "host module"},
+	} {
+		reply := result(js.ValueOf(tc.request))
+		msg, ok := reply["error"].(string)
+		if !ok || !strings.Contains(msg, tc.want) || strings.Contains(msg, "compiler panic") || reply["wasm"] != nil {
+			t.Errorf("request %v produced %v, want error containing %q", tc.request, reply, tc.want)
+		}
+	}
+}

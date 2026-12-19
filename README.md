@@ -4,9 +4,37 @@
 
 go2wasm is a pure Go compiler, CLI and SDK that translates Go SSA directly to WebAssembly. Run the same Wasm bytes in a Go application or a browser. Compilation uses Go libraries and requires no LLVM, LLD, Binaryen, cgo or subprocess toolchain.
 
-**Phase 4 prototype.** Compile a standalone calculation or load trusted scripts into a long-lived host. A guest can import Go source packages, call methods on host objects and suspend a callback until a specific event arrives. The host and its guests share linear memory, a function table and one garbage collector.
+**Phase 5 prototype.** Open the [playground](https://go-wyvern.github.io/go2wasm/play/) and click Run to compile Go and execute it in your browser. You can also [try a saved module](https://go-wyvern.github.io/go2wasm/play/?example=wasm) without downloading the compiler.
 
 **Upgrading from phase 3?** Rebuild the host and all its guests with the same compiler. The linked module ABI is now v2. It includes the host import path in the contract. The loader rejects v1 modules.
+
+## Run in the browser
+
+The default example returns `385` for `SumSquares(10)`. Changing arguments reuses the last successful build. Editing the source invalidates it. Use Save Wasm to keep the module. Open files accepts multiple `.go` files from one package or a standalone `.wasm` file. When both are selected, the editor loads the Wasm file and reports any module error directly.
+
+To run locally, use Go 1.26 or newer, a POSIX shell, gzip and a static file server. From the repository root run the following commands and open `http://localhost:8080/`.
+
+```sh
+sh web/build.sh
+python3 -m http.server 8080 --bind 127.0.0.1 --directory web/dist
+```
+
+Try this in the playground’s browser console. The first run compiles source in a Worker. Once the bytes arrive, the SDK terminates the compiler and starts a separate execution Worker. The second run loads the saved bytes into a fresh instance.
+
+```js
+const { run } = await import('./go2wasm.js')
+const files = { 'add.go': 'package calc; func Add(a, b int32) int32 { return a + b }' }
+const first = await run({ files, entry: 'Add', args: [2, 3] })
+console.log(first.result) // 5
+const wasm = first.wasm
+first.stop()
+
+const next = await run({ wasm, entry: 'Add', args: [3, 4] })
+console.log(next.result) // 7
+next.stop()
+```
+
+Use an `AbortController` signal to interrupt compilation or an entry point that has yet to return. Keep the session for stateful `session.call` and `session.dispatch` operations, then call `session.stop()`. The [browser SDK guide](docs/architecture.md) covers imports and host/guest linking. GitHub Actions builds and publishes the playground. Generated files in `web/dist/` stay out of version control.
 
 ## Try a standalone module
 

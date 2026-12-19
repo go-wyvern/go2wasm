@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-Workflows 1, 3 and 4 have runnable examples. The [roadmap](roadmap.md) tracks the capabilities each one requires.
+All four workflows have runnable examples. The [roadmap](roadmap.md) tracks the capabilities each one requires.
 
 ## 1. A calculation shared between a service and a web page
 
@@ -20,15 +20,11 @@ The module can now process a slice of records internally. In `examples/memory`, 
 
 ## 2. A browser playground or teaching tool
 
-A student edits Go code and clicks Run. The editor sends the selected Go files to a Worker, which compiles a standalone module and returns its bytes. The editor can discard the compiler and execute the module in a separate, interruptible environment.
+Open the [playground](https://go-wyvern.github.io/go2wasm/play/) and select Run. The example evaluates `SumSquares(10)` to `385`. Change the argument to reuse the current module. Edit the Go code to trigger a fresh build on the next run.
 
-A saved example can ship with its precompiled module. Opening that example should avoid downloading the compiler until the student edits the source.
+Select Save Wasm, open the editor in a new window and load the file you saved. Running it needs only the execution Worker. You can also start with the [prebuilt example](https://go-wyvern.github.io/go2wasm/play/?example=wasm). Compilation and execution happen locally. The source stays in the browser.
 
-- A first exercise might call `SumSquares(10)` and display `385`.
-- A richer exercise needs explicit facilities for input, output, time limits and cancellation.
-- Unknown code needs an isolation policy. A Worker that holds the application’s credentials or sensitive APIs is not a safe place to run arbitrary submissions.
-
-This scenario tests both in-browser compilation and the cost of starting a saved module.
+The editor accepts multiple Go files from one package or a standalone module. A custom application can supply packages, hosts and events through the [browser SDK](architecture.md). Plan a separate isolation policy for third-party code.
 
 ## 3. Trusted plugins and rules in a Go application
 

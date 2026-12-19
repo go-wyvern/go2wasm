@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-The root Go package owns the public API. The CLI is one client of that API. **Wasm bytes are the boundary between compilation and execution.** A program can compile a module, save it, and run it in another process without the original Go sources.
+The CLI and browser compiler both call the SDK in the root Go package. **Wasm bytes are the boundary between compilation and execution.** A program can compile a module, save it, and run it in another process without the original Go sources.
 
 ## 1. Package map
 
@@ -20,6 +20,12 @@ go2wasm/
 ├── run.go              Run and Call
 ├── cmd/go2wasm/        CLI entry point, file selection and output
 ├── event/              Scheduler API declarations for Go tooling
+├── web/
+│   ├── go2wasm.js      browser SDK and session lifecycle
+│   ├── compiler/       Go entry point for a single browser build
+│   ├── compiler.worker.js  on-demand compiler
+│   ├── runtime.worker.js   Wasm execution and event delivery
+│   └── build.sh        package the browser distribution in web/dist/
 ├── internal/
 │   ├── abi/            wasm32 sizes, alignment and field offsets
 │   ├── linker/         versioned contracts and compatibility checks
@@ -111,9 +117,68 @@ Conservative scanning can retain an object when an integer resembles an address.
 
 ### Calling the module
 
-The SDK uses a pure Go engine through `internal/engine`. Each standalone call creates a fresh instance. `Run` invokes `main`. `Call` invokes a named function with a context and raw Wasm values. The low 32 bits carry i32 and f32 values. Use Go's `math.Float32bits` or `math.Float64bits` for floating-point arguments.
+The Go SDK uses a pure Go engine through `internal/engine`. Each standalone call creates a fresh instance. `Run` invokes `main`. `Call` invokes a named function with a context and raw Wasm values. The low 32 bits carry i32 and f32 values. Use Go's `math.Float32bits` or `math.Float64bits` for floating-point arguments.
 
 An external engine can instantiate the same file directly. The browser interop test passes the emitted bytes to the JavaScript WebAssembly API. It exercises the format independently of the SDK runner.
+
+### Run source and reuse the bytes in a browser
+
+Open the [playground](https://go-wyvern.github.io/go2wasm/play/) or build it from the repository root and visit `http://localhost:8080/`. Building the distribution uses Go 1.26 or later, a POSIX shell and gzip. The resulting directory can be served by any static HTTP server. Node.js and a remote compiler are unnecessary.
+
+```sh
+sh web/build.sh
+python3 -m http.server 8080 --bind 127.0.0.1 --directory web/dist
+```
+
+Run this example in the playground's browser console. The entry package imports a second package supplied as source. `run` compiles the files and invokes the specified export. Each new session starts with a zero counter.
+
+```js
+const {run} = await import("./go2wasm.js")
+const files = {
+  "counter.go": `package counter
+import "example.org/scale"
+var total int32
+func Add(n int32) int32 {
+    total += scale.Double(n)
+    return total
+}`
+}
+const packages = {
+  "example.org/scale": {
+    "double.go": `package scale
+func Double(n int32) int32 { return n * 2 }`
+  }
+}
+
+const first = await run({files, packages, entry: "Add", args: [5]})
+const saved = first.wasm
+try {
+  console.log(first.result)               // 10
+  console.log(await first.call("Add", 1)) // 12
+} finally {
+  first.stop()
+}
+
+const fresh = await run({wasm: saved, entry: "Add", args: [5]})
+try {
+  console.log(fresh.result)               // 10
+} finally {
+  fresh.stop()
+}
+```
+
+`first.call` runs in the original instance and sees its global state. `first.wasm` holds the reusable program bytes. The second `run` loads them into a fresh instance and skips compilation. Persist the bytes separately, for example in IndexedDB, to reuse them across page loads.
+
+### Browser SDK and Worker lifetime
+
+- **Compile only.** `await compile({files, packages})` returns a `Uint8Array`. Map filenames to Go source strings. For each dependency, map its import path to another set of files. Select target files before calling the SDK. The browser does not resolve packages from the user's filesystem.
+- **Compile and run.** `run({files, packages, entry, args})` starts a compiler Worker on demand. It loads `wasm_exec.js` and `compiler.wasm.gz`, runs the compiler built from `web/compiler/main_js_wasm.go` and transfers the output buffer. The SDK terminates this Worker before launching `runtime.worker.js`. The browser's WebAssembly engine executes the program.
+- **Run saved bytes.** `run({wasm, entry, args})` skips the compiler even if `files` is also present. Pass a `Uint8Array`, `ArrayBuffer`, `Blob`, URL object or URL string. Relative paths such as `"./calc.wasm"` resolve against the page. A failed download, invalid module or incompatible import rejects the call. Omit `wasm` to rebuild explicitly.
+- **Use a session.** The entry defaults to `main`. Read `session.result` for the first return value. Use `await session.call(name, ...args)` for subsequent invocations and `await session.dispatch(id, value)` for application events. Use JavaScript `BigInt` for Wasm i64 parameters. Match the number of arguments to the exported function's signature.
+- **Track progress.** Pass `onProgress` to `run` to observe `compile` or `load` followed by `run`. The returned promise resolves once the entry call finishes.
+- **Cancel or stop.** Pass `signal: controller.signal` from an `AbortController` to `compile` or `run` so a Stop button can call `controller.abort()` even before a session is ready. Call `session.stop()` when finished. Terminating the execution Worker interrupts busy Wasm code and drops all instances in that session.
+
+Serve the distribution together over HTTPS or localhost. Source builds use `DecompressionStream` for gzip. Allow same-origin Workers and Wasm execution under the page's content security policy. Worker separation keeps the UI responsive. Running untrusted inputs still requires an isolation policy.
 
 ## 5. How host and guest linking works
 
@@ -195,9 +260,42 @@ func play(ctx context.Context, stage, script []byte) error {
 }
 ```
 
-### Run the same script directly in the browser
+### Compile a host and guest in the browser
 
-Serve the two files over HTTP and run this in a browser console or module script. Each `__go2wasm_dispatch` corresponds to one `guest.Dispatch` above. An application can dispatch from a timer, an input event or a browser frame callback.
+Run this in the playground console. `mode: "host"` builds a host with a custom import path. Passing the host bytes to `run` selects guest compilation. Both instances live in the same execution Worker, so the guest can call a host function when its event arrives.
+
+```js
+const sdk = await import("./go2wasm.js")
+const host = await sdk.compile({
+  mode: "host",
+  hostPath: "example.org/numbers",
+  files: {"host.go": `package numbers
+func Twice(x int32) int32 { return 2 * x }`}
+})
+const guest = await sdk.run({
+  host,
+  files: {"main.go": `package main
+import "example.org/numbers"
+import "github.com/go-wyvern/go2wasm/event"
+var total int32
+func main() {
+    event.Once(42, func() { total = numbers.Twice(21) })
+}
+func Total() int32 { return total }`}
+})
+try {
+  await guest.dispatch(42, 0)
+  console.log(await guest.call("Total"))  // 42
+} finally {
+  guest.stop()
+}
+```
+
+To produce guest bytes without running the program, use `await sdk.compile({mode: "guest", host, files})` with the script's files. Save both modules and pass `host` and `wasm` to `sdk.run` to skip both builds. Each run creates a new host and guest group. To keep a host alive across guest replacements, use the direct WebAssembly example below.
+
+### Run the score example directly in the browser
+
+Serve `stage.wasm` and `script.wasm` from the score example over HTTP and run this in a browser console or module script. Each `__go2wasm_dispatch` corresponds to one `guest.Dispatch` above. An application can dispatch from a timer, an input event or a browser frame callback.
 
 ```js
 async function openModule(file, imports = {}) {
@@ -242,8 +340,8 @@ b.__go2wasm_close()
 ### Limits and lifecycle
 
 - The group shares a 256 MiB linear memory limit. Up to 63 guests can run at once. Each module has 255 usable function slots, including public host functions and methods.
-- The SDK serializes calls, loading and unloading. Incompatible imports leave the existing host usable. A trap or interruption during execution closes the group. In a browser, discard the group after a trap.
-- The SDK reuses the last detached VM for identical bytes, allocates fresh globals and repeats initialization. wazero 1.10.1 retains references to table participants. Reloading different binaries can increase Go process memory until the host closes. Linear memory figures exclude engine overhead.
+- The Go SDK serializes calls, loading and unloading. Incompatible imports leave the existing host usable. A trap or interruption during execution closes the group. In a browser, discard the group after a trap.
+- The Go SDK reuses the last detached VM for identical bytes, allocates fresh globals and repeats initialization. wazero 1.10.1 retains references to table participants. Reloading different binaries can increase Go process memory until the host closes. Linear memory figures exclude engine overhead.
 
 ## 6. Verification strategy
 
@@ -267,6 +365,21 @@ CGO_ENABLED=0 go test ./...
 CGO_ENABLED=0 go test -v -count=1 -run 'Test(GC|Memory)' . ./examples/memory
 CGO_ENABLED=0 go test -run '^$' -bench . -count=3 ./examples/standalone
 ```
+
+### Phase 5 browser checks
+
+Run the counter example above. Change the multiplier and run from source again. Confirm that the new result changes while running the previously saved bytes still gives the original result. The web build also produces `web/dist/calc.wasm`. To verify the prebuilt path, open the locally served page in a fresh browser profile, disable the network cache and run this in the browser console.
+
+```js
+const {run} = await import("./go2wasm.js")
+const session = await run({wasm: "./calc.wasm", entry: "SumSquares", args: [10]})
+console.log(session.result) // 385
+session.stop()
+```
+
+The network log should show no requests for `compiler.worker.js`, `wasm_exec.js` or `compiler.wasm.gz`. After `stop()`, check that the execution Worker exits before restarting.
+
+For automated checks, run `npm install --no-save --no-package-lock playwright-core`, set `CHROME_PATH` to the Chrome executable and run `node web/go2wasm.test.mjs web/dist` from the repository root.
 
 ### Phase 4 suspension and resumption tests
 

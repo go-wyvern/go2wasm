@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-**Phase 4 supports multiple Go packages, host methods, interfaces and suspendable event handlers.** A script can import the host package, call an object method and resume when a chosen event arrives. Rebuild both sides of older linked programs with the current compiler for ABI v2.
+**Phase 5 runs Go programs in the browser.** The [playground](https://go-wyvern.github.io/go2wasm/play/) uses the JavaScript SDK to compile in a Web Worker and run the program in a separate Worker. With saved Wasm, even a first visit can skip the compiler download. Linked programs use ABI v2. Rebuild both host and guest when upgrading from v1.
 
 ## 1. The problem
 
@@ -98,7 +98,7 @@ CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
 
 The default build mode is `standalone`. At build time `-host` supplies the contract. At run time it selects the host to instantiate. The last command calls `Setup(5)` and then dispatches three events in argument order. The bare `-event 0` supplies zero. The two ID `1` events carry 0.016 and 0.012. The CLI prints the predicted score returned by `Setup`. The SDK and browser examples in the architecture guide read the actual score after each dispatch.
 
-| Current SDK API | Responsibility |
+| Go SDK API | Responsibility |
 |---|---|
 | `go2wasm.New()` | Create a compiler and runner. |
 | `engine.Compile(filename, src)` | Compile a single Go file and return Wasm bytes or an error. |
@@ -121,19 +121,23 @@ Persist the bytes returned by compilation. Use `Run` or `Call` for standalone mo
 
 ## 5. Browser execution and caching
 
-The application supplies the Worker orchestration in this deployment plan. The SDK provides compilation and execution.
+The JavaScript SDK in `web/go2wasm.js` exposes `compile` and `run`. A caller selects the input for each invocation. Both paths use the browser’s WebAssembly engine. See the [architecture guide](architecture.md) for runnable examples.
 
-| Input | Compilation | Execution |
+| Input to `run` | Compilation | Execution |
 |---|---|---|
-| Source files | Compile in a Worker, transfer the module bytes and optionally terminate the Worker. | Validate and load on the main thread or in an execution Worker. |
-| Precompiled module | Skip the compiler download. | Validate and load the same binary format. |
-| Incompatible precompiled guest | Return an error by default. The application may explicitly rebuild from source. | Do not start the incompatible guest. |
+| `files` and optional `packages` | A one-shot Worker loads the compiler, builds the program, transfers its bytes and exits. | A fresh execution Worker loads the bytes and calls the chosen entry point. |
+| `wasm`, with or without source | Skip the compiler Worker and all its downloads. | Load the supplied bytes or fetch the specified URL. |
+| Invalid `wasm` or incompatible guest | No automatic rebuild. | Reject the request. Omit `wasm` to retry from source. |
 
-Applications that cache compiled output should include selected sources, compiler version, target options, dependency fingerprints and host contract in the cache key. A runtime asset affects the key only if it participates in code generation. Stopping an instance need not discard its saved module.
+For a script, supply the host module via `host`. The execution Worker creates the host and guest together. They share runtime state within this session. The compiler heap belongs to a different Worker and has no role in execution.
+
+`run` returns a session after the entry point finishes. Use `call` and `dispatch` to continue working with the same instance. Use `stop()` to terminate it, or pass an `AbortSignal` to cancel pending work. A new `run` starts with fresh state.
+
+`compile` returns only a `Uint8Array`. The same bytes are available as `session.wasm` after compiling and running. The application controls persistence. A cache key should cover the selected sources, compiler version, target options, dependency fingerprints and host contract. Change the key for an asset only if that asset participates in code generation.
 
 ## 6. Current limits and open questions
 
-The target is wasm32 with 32-bit `int`, `uint`, `uintptr` and pointers. Each standalone SDK call creates a fresh instance. Prefer fixed-width scalars at that boundary. Linked modules can share pointers, slices and objects captured by closures. Numeric offsets retained by an external caller do not keep objects alive.
+The target is wasm32 with 32-bit `int`, `uint`, `uintptr` and pointers. Each standalone Go SDK call creates a fresh instance. Prefer fixed-width scalars at that boundary. Linked modules can share pointers, slices and objects captured by closures. Numeric offsets retained by an external caller do not keep objects alive.
 
 Collection runs automatically or via `runtime.GC()`. The compiler handles a subset of Go. Define named types exposed in the host API in the host package itself. Dependencies must be available offline and the full standard library is outside this subset. Event handlers run cooperatively. Preemption, channels, string operations, maps, generic functions, `defer`, panic recovery and incremental builds remain outside this subset.
 

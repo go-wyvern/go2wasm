@@ -1,0 +1,29 @@
+#!/bin/sh
+# Produce a self-contained static directory, with glue matching this Go SDK.
+set -eu
+cd "$(dirname "$0")/.."
+out=web/dist
+mkdir -p "$out"
+tmp=$(mktemp -d)
+trap 'rm -f "$tmp/compiler.wasm"; rmdir "$tmp"' EXIT
+export CGO_ENABLED=0
+go run ./cmd/go2wasm build -o "$out/calc.wasm" ./examples/standalone
+GOOS=js GOARCH=wasm go build -buildvcs=false -trimpath -ldflags='-s -w' -o "$tmp/compiler.wasm" ./web/compiler
+gzip -9n -c "$tmp/compiler.wasm" > "$out/compiler.wasm.gz"
+goroot=$(go env GOROOT)
+cp "$goroot/lib/wasm/wasm_exec.js" "$out/"
+cp web/index.html web/play.css web/play.js docs/assets/mark.svg "$out/"
+cp web/go2wasm.js web/compiler.worker.js web/runtime.worker.js "$out/"
+# Include the notices with the downloadable compiler and Go runtime.
+{
+    echo "Go"
+    cat "$goroot/LICENSE"
+    for name in golang.org/x/mod golang.org/x/tools github.com/tetratelabs/wazero; do
+        dir=$(go list -m -f '{{.Dir}}' "$name")
+        printf '\n%s\n' "$name"
+        cat "$dir/LICENSE"
+        if [ -f "$dir/NOTICE" ]; then cat "$dir/NOTICE"; fi
+    done
+} > "$out/NOTICE.txt"
+chmod 644 "$out/calc.wasm"
+wc -c "$tmp/compiler.wasm" "$out/compiler.wasm.gz"

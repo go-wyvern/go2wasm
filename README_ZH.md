@@ -4,9 +4,37 @@
 
 go2wasm 是一个纯 Go 编译器，提供命令行工具和 SDK，能从 Go SSA 直接生成 WebAssembly。同一份 Wasm 文件可以在 Go 应用和浏览器中运行。编译过程只使用 Go 库，无需 LLVM、LLD、Binaryen、cgo 或外部编译进程。
 
-**第四阶段原型。** 可以将独立计算编译成自包含模块，也可以在长期运行的宿主（Host）中加载可信脚本（Guest，客体）。客体可以导入本地 Go 源码包，调用宿主对象的方法，并将回调挂起，等待指定事件。宿主和所有客体共享线性内存、函数表与垃圾回收器。
+**第五阶段原型。** 打开[在线编辑器](https://go-wyvern.github.io/go2wasm/play/?lang=zh)，点击「运行」即可编译 Go 源码并执行。也可以[直接运行已经编译好的模块](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=wasm)。两条路径都在浏览器本地完成。
 
 **从第三阶段升级时，请使用同一版编译器重新构建宿主和所有客体。** 动态链接的 ABI 已升级至 v2，宿主导入路径也属于接口契约的一部分。加载器会拒绝 v1 模块。
+
+## 在浏览器中运行
+
+`SumSquares(10)` 的结果为 `385`。修改参数再运行时，编辑器复用上一次成功生成的 Wasm。编辑源码会让这份缓存失效。点击「下载 Wasm」可保存模块。用「打开文件」选择多个同一个包的 `.go` 文件或一个独立 `.wasm`。如果两者都有，编辑器会优先加载 Wasm。模块无效时会直接报错。
+
+在本地启动编辑器需要 Go 1.26 或更高版本、POSIX shell、gzip 和一个静态文件服务器。在仓库根目录执行以下命令，然后访问 `http://localhost:8080/`。
+
+```sh
+sh web/build.sh
+python3 -m http.server 8080 --bind 127.0.0.1 --directory web/dist
+```
+
+在编辑器页面打开浏览器控制台，运行以下示例。第一次调用将源码交给编译 Worker。字节传回后编译 Worker 退出，浏览器创建独立的执行 Worker。第二次调用传入已保存的字节，直接启动新的执行实例。
+
+```js
+const { run } = await import('./go2wasm.js')
+const files = { 'add.go': 'package calc; func Add(a, b int32) int32 { return a + b }' }
+const first = await run({ files, entry: 'Add', args: [2, 3] })
+console.log(first.result) // 5
+const wasm = first.wasm
+first.stop()
+
+const next = await run({ wasm, entry: 'Add', args: [3, 4] })
+console.log(next.result) // 7
+next.stop()
+```
+
+通过 `AbortController` 的 `signal` 可中断正在编译或尚未返回的任务。需要保留实例状态时，调用 `session.call` 和 `session.dispatch`，结束时调用 `session.stop()`。多包、宿主与客体用法见[浏览器 SDK 文档](docs/zh-CN/architecture.md)。GitHub Actions 构建并发布编辑器，生成的 `web/dist/` 不纳入版本控制。
 
 ## 运行独立模块
 

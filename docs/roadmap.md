@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-The first four milestones have working prototypes. Milestones 5 and 6 describe planned work and its acceptance criteria.
+The first five milestones have working prototypes. Milestone 6 describes planned work and its acceptance criteria.
 
 ## 1. Go SSA to standalone WebAssembly
 
@@ -40,9 +40,9 @@ The first four milestones have working prototypes. Milestones 5 and 6 describe p
 
 ## 5. Browser editing and distribution
 
-Package the compiler for a Web Worker. Transfer the resulting module to a separate execution environment. Keep the compiler out of the path for saved modules.
+**Verified.** The [playground](https://go-wyvern.github.io/go2wasm/play/) builds Wasm in a compiler Worker. Once it transfers the bytes, the SDK terminates that Worker and starts a separate execution Worker. Open the [prebuilt example](https://go-wyvern.github.io/go2wasm/play/?example=wasm) and click Run to inspect the requests.
 
-**Acceptance** — Test editing, compilation, execution, stop and restart. Record browser requests showing that the precompiled path skips compiler downloads. Check that repeated runs release Worker resources.
+**Acceptance results** come from Chrome 159. Editing a dependency changed the result from 14 to 21 for the same input. A fresh browser context ran saved Wasm without requesting the compiler Worker, Go support script or compiler binary. The live Worker count returned to zero after compile cancellation, invalid source and three interruptions of a busy loop. `web/go2wasm.test.mjs` also checks compiling and linking a host and guest, then resuming a suspended event handler.
 
 ## 6. Workloads and incremental compilation
 

@@ -1,0 +1,164 @@
+// Run with node web/go2wasm.test.mjs <dist-directory> and playwright-core.
+// Set CHROME_PATH to use a locally installed Chrome.
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { readFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { chromium } from 'playwright-core'
+
+const dist = process.argv[2]
+if (!dist) throw Error('Expected the directory containing go2wasm.js')
+
+// Serve the real distribution on loopback. Record requests at the server so
+// the cold-path check covers nested worker fetches and importScripts, too.
+const requests = []
+let saved, holdCompiler
+const server = createServer(async (req, res) => {
+  const path = new URL(req.url, 'http://localhost').pathname
+  requests.push(path)
+  res.setHeader('Cache-Control', 'no-store')
+  if (path === '/') {
+    res.setHeader('Content-Type', 'text/html')
+    return res.end('<!doctype html><title>Browser SDK test</title>')
+  }
+  if (path === '/saved.wasm' && saved) {
+    res.setHeader('Content-Type', 'application/wasm')
+    return res.end(saved)
+  }
+  if (path === '/compiler.wasm.gz' && holdCompiler) {
+    holdCompiler() // Keep this request pending until the test aborts the worker.
+    return
+  }
+  if (/^\/[\w.-]+\.(js|gz)$/.test(path)) {
+    try {
+      const data = await readFile(join(dist, path))
+      res.setHeader('Content-Type', path.endsWith('.js') ? 'text/javascript' : 'application/gzip')
+      return res.end(data)
+    } catch {}
+  }
+  res.writeHead(404).end()
+})
+
+// Worker shutdown notifications from Chrome arrive asynchronously.
+async function workers(page, count = 0) {
+  for (let i = 0; i < 250 && page.workers().length !== count; i++) await delay(20)
+  assert.deepEqual(page.workers().map(w => new URL(w.url()).pathname),
+    Array(count).fill('/runtime.worker.js'))
+}
+
+const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH })
+const deadline = setTimeout(() => browser.close(), 90_000)
+try {
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const url = `http://127.0.0.1:${server.address().port}/`
+  const page = await browser.newPage()
+  await page.goto(url)
+  await page.evaluate(async () => {
+    window.sdk = await import('./go2wasm.js')
+    window.project = {
+      files: { 'main.go': `package main
+import "example.org/rules"
+func Score(n int32) int32 { return rules.Bonus(n) }
+func Spin() { for {} }` },
+      packages: { 'example.org/rules': { 'rule.go': 'package rules; func Bonus(n int32) int32 { return n*2 }' } },
+      entry: 'Score', args: [7],
+    }
+  })
+
+  const pending = new Promise(resolve => { holdCompiler = resolve })
+  await page.evaluate(() => {
+    window.controller = new AbortController()
+    window.attempt = sdk.run({ ...project, signal: controller.signal }).then(() => 'ran', e => e.name)
+  })
+  await Promise.race([pending, page.evaluate(() => attempt).then(status => { throw Error(status) })])
+  holdCompiler = null
+  assert.equal(await page.evaluate(() => { controller.abort(); return attempt }), 'AbortError')
+  await workers(page)
+  await assert.rejects(page.evaluate(() => sdk.run({ files: { 'bad.go': 'package main; func' } })), /bad\.go/)
+  await workers(page)
+
+  // Compile, edit a dependency and rebuild. The compiler must be gone by
+  // the time each runtime is ready. Retain the first binary across stop.
+  for (const factor of [2, 3]) {
+    const result = await page.evaluate(async n => {
+      const rules = project.packages['example.org/rules']
+      rules['rule.go'] = rules['rule.go'].replace('n*2', 'n*' + n)
+      window.session = await sdk.run(project)
+      return { result: session.result, bytes: Array.from(session.wasm) }
+    }, factor)
+    assert.equal(result.result, 7 * factor)
+    await workers(page, 1)
+    if (factor === 2) saved = Uint8Array.from(result.bytes)
+    await page.evaluate(() => session.stop())
+    await workers(page)
+  }
+
+  const pair = await page.evaluate(async () => {
+    const host = await sdk.compile({ mode: 'host', hostPath: 'example.org/host',
+      files: { 'host.go': 'package host; func Add(x int32) int32 { return x+1 }' } })
+    const session = await sdk.run({ host, files: { 'guest.go': `package main
+import ("example.org/host"; "github.com/go-wyvern/go2wasm/event")
+var count int32
+func main() {
+    event.Once(8,func() {
+        count=host.Add(count)
+        if event.Wait(9)==-1.5 { count=host.Add(count) }
+    })
+}
+func Count() int32 { return count }` } })
+    const guest = Array.from(session.wasm)
+    session.stop()
+    return { guest, host: Array.from(host) }
+  })
+  await workers(page)
+  assert.ok(requests.includes('/compiler.wasm.gz'))
+  console.log('Compiled, edited and linked Go sources in', browser.version())
+  await page.close()
+
+  // No cache and no compiler resources from the preceding browser context.
+  requests.length = 0
+  const cold = await browser.newPage()
+  await cold.goto(url)
+  assert.deepEqual(await cold.evaluate(async ({ host, guest }) => {
+    window.sdk = await import('./go2wasm.js')
+    const session = await sdk.run({ host: new Uint8Array(host), wasm: new Uint8Array(guest) })
+    const counts = []
+    for (const id of [8, 10, 9, 9]) {
+      await session.dispatch(id, -1.5)
+      counts.push(await session.call('Count'))
+    }
+    session.stop()
+    return counts
+  }, pair), [1, 1, 2, 2])
+  await workers(cold)
+
+  await assert.rejects(cold.evaluate(() => sdk.run({
+    wasm: new Uint8Array([1]), files: { 'main.go': 'package main; func main() {}' },
+  })))
+  await workers(cold)
+  for (const wasm of ['saved.wasm', Array.from(saved), Array.from(saved)]) {
+    assert.equal(await cold.evaluate(async input => {
+      window.session = await sdk.run({ wasm: Array.isArray(input) ? new Uint8Array(input) : input,
+        files: { 'bad.go': 'invalid' }, entry: 'Score', args: [8] })
+      return session.result
+    }, wasm), 16)
+    await workers(cold, 1)
+    assert.equal(await cold.evaluate(async () => {
+      const spin = session.call('Spin').then(() => 'returned', e => e.name)
+      setTimeout(() => session.stop(), 30)
+      return spin
+    }), 'AbortError')
+    await workers(cold)
+  }
+  assert.ok(requests.includes('/saved.wasm'))
+  assert.deepEqual(requests.filter(p => /compiler|wasm_exec/.test(p)), [])
+  console.log('Browser SDK passed. Cold requests:', requests.join(' '))
+} finally {
+  clearTimeout(deadline)
+  await browser.close()
+  server.close()
+  server.closeAllConnections()
+}

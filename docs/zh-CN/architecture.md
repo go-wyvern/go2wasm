@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-go2wasm 以根包 SDK 为对外接口，CLI 也调用这套接口。**编译端和执行端只通过 Wasm 字节交接。** 应用可以在编辑时编译源码并保存模块，在另一台机器或另一个页面里直接加载，无需原始 Go 文件。
+命令行工具和浏览器编译器都调用根包提供的 Go SDK。**编译端和执行端只通过 Wasm 字节交接。** 应用可以在编辑时编译源码并保存模块，在另一台机器或另一个页面里直接加载，无需原始 Go 文件。
 
 ## 1. 目录与包边界
 
@@ -20,6 +20,12 @@ go2wasm/
 ├── run.go              Run 和 Call
 ├── cmd/go2wasm/        命令入口、文件筛选与结果输出
 ├── event/              事件声明，供脚本的 Go 编辑器和类型检查工具使用
+├── web/
+│   ├── go2wasm.js      浏览器 SDK 与会话生命周期
+│   ├── compiler/       单次浏览器编译的 Go 入口
+│   ├── compiler.worker.js  按需加载编译器
+│   ├── runtime.worker.js   执行 Wasm 和派发事件
+│   └── build.sh        将浏览器发布文件打包到 web/dist/
 ├── internal/
 │   ├── abi/            wasm32 类型尺寸、对齐和字段偏移
 │   ├── linker/         版本化的宿主契约及兼容性检查
@@ -111,9 +117,68 @@ Compile / CompileFiles → Wasm 字节 → 保存到文件
 
 ### 调用边界
 
-SDK 通过 `internal/engine` 调用纯 Go 引擎。独立模式下每次调用都会创建新实例。`Run` 执行 `main`，`Call` 接收可取消的上下文、导出名和原始 Wasm 参数。i32 与 f32 占低 32 位，浮点参数可通过 Go 的 `math.Float32bits` 或 `math.Float64bits` 转换。
+Go SDK 通过 `internal/engine` 调用纯 Go 引擎。独立模式下每次调用都会创建新实例。`Run` 执行 `main`，`Call` 接收可取消的上下文、导出名和原始 Wasm 参数。i32 与 f32 占低 32 位，浮点参数可通过 Go 的 `math.Float32bits` 或 `math.Float64bits` 转换。
 
 其他引擎也能直接实例化同一个文件。浏览器互操作测试把编译器输出的字节交给 JavaScript 的 WebAssembly API，独立验证产物格式。
+
+### 在浏览器里运行源码并复用产物
+
+打开[在线编辑器](https://go-wyvern.github.io/go2wasm/play/?lang=zh)，或在仓库根目录执行以下命令后访问 `http://localhost:8080/`。本地构建需要 Go 1.26 或更高版本、POSIX shell 和 gzip。生成的目录可部署到静态服务器，无需 Node.js 或远程编译服务。
+
+```sh
+sh web/build.sh
+python3 -m http.server 8080 --bind 127.0.0.1 --directory web/dist
+```
+
+在编辑器页面打开浏览器控制台，粘贴以下代码。入口包导入另一个以源码形式提供的包。`run` 编译这些文件并调用指定的导出函数。每次新建会话时，计数器从零开始。
+
+```js
+const {run} = await import("./go2wasm.js")
+const files = {
+  "counter.go": `package counter
+import "example.org/scale"
+var total int32
+func Add(n int32) int32 {
+    total += scale.Double(n)
+    return total
+}`
+}
+const packages = {
+  "example.org/scale": {
+    "double.go": `package scale
+func Double(n int32) int32 { return n * 2 }`
+  }
+}
+
+const first = await run({files, packages, entry: "Add", args: [5]})
+const saved = first.wasm
+try {
+  console.log(first.result)               // 10
+  console.log(await first.call("Add", 1)) // 12
+} finally {
+  first.stop()
+}
+
+const fresh = await run({wasm: saved, entry: "Add", args: [5]})
+try {
+  console.log(fresh.result)               // 10
+} finally {
+  fresh.stop()
+}
+```
+
+`first.call` 在原实例内继续调用，能读到先前的全局状态。`first.wasm` 保存可复用的程序字节。第二次 `run` 直接用这些字节创建新实例，跳过编译。若要在刷新页面后复用，可以把字节另存到 IndexedDB 等存储中。
+
+### 浏览器 SDK 与 Worker 的生命周期
+
+- **只编译。** `await compile({files, packages})` 返回 `Uint8Array`。`files` 以文件名为键、Go 源码字符串为值。`packages` 以导入路径为键，每个值都是一组这样的文件。调用方事先筛选目标文件，浏览器不会到用户的文件系统中查找包。
+- **编译后运行。** `run({files, packages, entry, args})` 按需启动编译 Worker，加载 `wasm_exec.js` 和 `compiler.wasm.gz`，运行由 `web/compiler/main_js_wasm.go` 构建的编译器，再将产物缓冲区转回页面。SDK 结束编译 Worker 后启动 `runtime.worker.js`，由浏览器内置的 WebAssembly 引擎执行程序。
+- **直接运行产物。** `run({wasm, entry, args})` 即使同时收到 `files` 也会跳过编译。`wasm` 可传 `Uint8Array`、`ArrayBuffer`、`Blob`、URL 对象或 URL 字符串。`"./calc.wasm"` 等相对路径以当前页面为基准。下载失败、模块无效或导入不兼容都会报错。若要重新编译，请省略 `wasm`。
+- **使用会话。** 默认入口为 `main`。`session.result` 保存入口返回值。之后可用 `await session.call(name, ...args)` 继续调用导出函数，或用 `await session.dispatch(id, value)` 派发应用事件。Wasm i64 参数使用 JavaScript 的 `BigInt`，实参数量应与导出函数的形参个数一致。
+- **观察进度。** 向 `run` 传入 `onProgress`，可以依次收到 `compile` 或 `load`，再收到 `run`。入口函数返回后，调用方才能拿到会话。
+- **取消或停止。** 向 `compile` 或 `run` 传入 `AbortController` 的 `signal: controller.signal`。即使会话还没建立，停止按钮也可以调用 `controller.abort()`。运行结束后调用 `session.stop()`。终止执行 Worker 可以中断忙循环，并释放该会话中的所有实例。
+
+通过 HTTPS 或 localhost 一起提供发布文件。源码编译使用 `DecompressionStream` 解压 gzip 文件。页面的内容安全策略需允许同源 Worker 与 Wasm 执行。将编译和执行放在 Worker 中可以保持界面响应。运行不可信输入仍需另行制定隔离策略。
 
 ## 5. Host 与 Guest 如何动态链接
 
@@ -195,9 +260,42 @@ func play(ctx context.Context, stage, script []byte) error {
 }
 ```
 
-### 浏览器直接运行同一脚本
+### 在浏览器中编译宿主与脚本
 
-通过 HTTP 提供这两个文件，在浏览器控制台或模块脚本中执行下面的代码。每次 `__go2wasm_dispatch` 对应上面的一次 `guest.Dispatch`。实际应用可以由计时器、输入事件或浏览器帧回调决定派发时机。
+打开在线编辑器，在浏览器控制台执行以下代码。`mode: "host"` 构建使用自定义导入路径的宿主，向 `run` 传入宿主字节就会按客体模式编译脚本。两个实例都在同一个执行 Worker 内，脚本收到指定事件后就能调用宿主函数。
+
+```js
+const sdk = await import("./go2wasm.js")
+const host = await sdk.compile({
+  mode: "host",
+  hostPath: "example.org/numbers",
+  files: {"host.go": `package numbers
+func Twice(x int32) int32 { return 2 * x }`}
+})
+const guest = await sdk.run({
+  host,
+  files: {"main.go": `package main
+import "example.org/numbers"
+import "github.com/go-wyvern/go2wasm/event"
+var total int32
+func main() {
+    event.Once(42, func() { total = numbers.Twice(21) })
+}
+func Total() int32 { return total }`}
+})
+try {
+  await guest.dispatch(42, 0)
+  console.log(await guest.call("Total"))  // 42
+} finally {
+  guest.stop()
+}
+```
+
+若只编译脚本，可将脚本源码放在 `files` 中，调用 `await sdk.compile({mode: "guest", host, files})`。保存两个模块后，向 `sdk.run` 同时传入 `host` 和 `wasm` 就能跳过两次编译。每次运行都会创建一组新的宿主和脚本实例。需要替换脚本并保留已有宿主时，可以参考下方直接使用 WebAssembly API 的示例。
+
+### 浏览器直接运行计分示例
+
+通过 HTTP 提供计分示例的 `stage.wasm` 和 `script.wasm`，在浏览器控制台或模块脚本中执行下面的代码。每次 `__go2wasm_dispatch` 对应上面的一次 `guest.Dispatch`。实际应用可以由计时器、输入事件或浏览器帧回调决定派发时机。
 
 ```js
 async function openModule(file, imports = {}) {
@@ -242,8 +340,8 @@ b.__go2wasm_close()
 ### 运行边界
 
 - 一组实例共用 256 MiB 线性内存上限。最多同时加载 63 个 Guest。每个模块有 255 个可用函数槽，宿主公开函数和方法也占表槽。
-- SDK 串行执行调用、加载和卸载。导入不兼容时原宿主仍可用。执行陷阱或运行中的调用被取消时，SDK 会关闭整组实例。直接使用浏览器 API 时，发生陷阱后应主动丢弃整组实例。
-- SDK 会复用最近卸载的相同 Wasm 实例，重新分配全局区并执行初始化。wazero 1.10.1 会为函数表保留参与过的实例引用。频繁替换为不同的二进制时，Go 进程内存可能增长到关闭宿主为止。线性内存统计不包括引擎本身。
+- Go SDK 串行执行调用、加载和卸载。导入不兼容时原宿主仍可用。执行陷阱或运行中的调用被取消时，SDK 会关闭整组实例。直接使用浏览器 API 时，发生陷阱后应主动丢弃整组实例。
+- Go SDK 会复用最近卸载的相同 Wasm 实例，重新分配全局区并执行初始化。wazero 1.10.1 会为函数表保留参与过的实例引用。频繁替换为不同的二进制时，Go 进程内存可能增长到关闭宿主为止。线性内存统计不包括引擎本身。
 
 ## 6. 验证方法
 
@@ -267,6 +365,21 @@ CGO_ENABLED=0 go test ./...
 CGO_ENABLED=0 go test -v -count=1 -run 'Test(GC|Memory)' . ./examples/memory
 CGO_ENABLED=0 go test -run '^$' -bench . -count=3 ./examples/standalone
 ```
+
+### 第五阶段的浏览器验证
+
+运行上面的计数器示例。修改乘数后再从源码运行，确认结果随之变化，同时检查先前保存的字节仍然返回原结果。构建脚本会同时生成独立示例 `web/dist/calc.wasm`。用全新的浏览器配置打开本地页面，禁用网络缓存。在浏览器控制台运行下面的代码。
+
+```js
+const {run} = await import("./go2wasm.js")
+const session = await run({wasm: "./calc.wasm", entry: "SumSquares", args: [10]})
+console.log(session.result) // 385
+session.stop()
+```
+
+网络记录中应没有 `compiler.worker.js`、`wasm_exec.js` 或 `compiler.wasm.gz` 请求。调用 `stop()` 后，确认执行 Worker 已退出，再次运行。
+
+也可以通过 `npm install --no-save --no-package-lock playwright-core` 安装测试依赖，将 `CHROME_PATH` 设为 Chrome 可执行文件的路径，在仓库根目录运行 `node web/go2wasm.test.mjs web/dist` 进行自动化验证。
 
 ### 第四阶段的挂起与恢复测试
 
