@@ -1,0 +1,539 @@
+package,example,result,detail
+bufio,ExampleScanner_Bytes,IMPORT,os
+bufio,ExampleScanner_custom,PASS,
+bufio,ExampleScanner_earlyStop,IMPORT,os
+bufio,ExampleScanner_emptyFinalToken,IMPORT,os
+bufio,ExampleScanner_lines,NO_OUTPUT,
+bufio,ExampleScanner_words,IMPORT,os
+bufio,ExampleWriter,IMPORT,os
+bufio,ExampleWriter_AvailableBuffer,IMPORT,os
+bufio,ExampleWriter_ReadFrom,PASS,
+bytes,ExampleBuffer,IMPORT,os
+bytes,ExampleBuffer_AvailableBuffer,IMPORT,os
+bytes,ExampleBuffer_Bytes,IMPORT,os
+bytes,ExampleBuffer_Cap,PASS,
+bytes,ExampleBuffer_Grow,PASS,
+bytes,ExampleBuffer_Len,PASS,
+bytes,ExampleBuffer_Next,PASS,
+bytes,ExampleBuffer_Read,PASS,
+bytes,ExampleBuffer_ReadByte,PASS,
+bytes,ExampleBuffer_reader,IMPORT,os
+bytes,ExampleClone,PASS,
+bytes,ExampleCompare,NO_OUTPUT,
+bytes,ExampleCompare_search,NO_OUTPUT,
+bytes,ExampleContains,PASS,
+bytes,ExampleContainsAny,PASS,
+bytes,ExampleContainsFunc,PASS,
+bytes,ExampleContainsRune,PASS,
+bytes,ExampleCount,PASS,
+bytes,ExampleCut,PASS,
+bytes,ExampleCutPrefix,PASS,
+bytes,ExampleCutSuffix,PASS,
+bytes,ExampleEqual,PASS,
+bytes,ExampleEqualFold,PASS,
+bytes,ExampleFields,MISMATCH,"got ""Fields are: %!q(?=<unsupported>)"", want ""Fields are: [\""foo\"" \""bar\"" \""baz\""]"""
+bytes,ExampleFieldsFunc,MISMATCH,"got ""Fields are: %!q(?=<unsupported>)"", want ""Fields are: [\""foo1\"" \""bar2\"" \""baz3\""]"""
+bytes,ExampleFieldsFuncSeq,PASS,
+bytes,ExampleFieldsSeq,PASS,
+bytes,ExampleHasPrefix,PASS,
+bytes,ExampleHasSuffix,PASS,
+bytes,ExampleIndex,PASS,
+bytes,ExampleIndexAny,PASS,
+bytes,ExampleIndexByte,PASS,
+bytes,ExampleIndexFunc,PASS,
+bytes,ExampleIndexRune,PASS,
+bytes,ExampleJoin,PASS,
+bytes,ExampleLastIndex,PASS,
+bytes,ExampleLastIndexAny,PASS,
+bytes,ExampleLastIndexByte,PASS,
+bytes,ExampleLastIndexFunc,PASS,
+bytes,ExampleLines,PASS,
+bytes,ExampleMap,PASS,
+bytes,ExampleReader_Len,PASS,
+bytes,ExampleRepeat,PASS,
+bytes,ExampleReplace,PASS,
+bytes,ExampleReplaceAll,PASS,
+bytes,ExampleRunes,PASS,
+bytes,ExampleSplit,MISMATCH,"got ""%!q(?=<unsupported>)\n%!q(?=<unsupported>)\n%!q(?=<unsupported>)\n%!q(?=<unsupported>)"", want ""[\""a\"" \""b\"" \""c\""]\n[\""\"" \""man \"" \""plan \"" \""canal panama\""]\n[\"" \"" \""x\"" \""y\"" \""z\"" \"" \""]\n[\""\""]"""
+bytes,ExampleSplitAfter,MISMATCH,"got ""%!q(?=<unsupported>)"", want ""[\""a,\"" \""b,\"" \""c\""]"""
+bytes,ExampleSplitAfterN,MISMATCH,"got ""%!q(?=<unsupported>)"", want ""[\""a,\"" \""b,c\""]"""
+bytes,ExampleSplitAfterSeq,PASS,
+bytes,ExampleSplitN,MISMATCH,"got ""%!q(?=<unsupported>)\n%!q(?=<unsupported>) (nil = true)"", want ""[\""a\"" \""b,c\""]\n[] (nil = true)"""
+bytes,ExampleSplitSeq,PASS,
+bytes,ExampleTitle,PASS,
+bytes,ExampleToLower,PASS,
+bytes,ExampleToLowerSpecial,PASS,
+bytes,ExampleToTitle,PASS,
+bytes,ExampleToTitleSpecial,PASS,
+bytes,ExampleToUpper,PASS,
+bytes,ExampleToUpperSpecial,PASS,
+bytes,ExampleToValidUTF8,PASS,
+bytes,ExampleTrim,PASS,
+bytes,ExampleTrimFunc,PASS,
+bytes,ExampleTrimLeft,PASS,
+bytes,ExampleTrimLeftFunc,PASS,
+bytes,ExampleTrimPrefix,PASS,
+bytes,ExampleTrimRight,PASS,
+bytes,ExampleTrimRightFunc,PASS,
+bytes,ExampleTrimSpace,PASS,
+bytes,ExampleTrimSuffix,IMPORT,os
+cmp,ExampleCompare,PASS,
+cmp,ExampleLess,PASS,
+cmp,ExampleOr,PASS,
+cmp,ExampleOr_sort,PASS,
+container/heap,Example_intHeap,PASS,
+container/heap,Example_priorityQueue,PASS,
+container/list,Example,PASS,
+container/ring,ExampleRing_Do,PASS,
+container/ring,ExampleRing_Len,PASS,
+container/ring,ExampleRing_Link,PASS,
+container/ring,ExampleRing_Move,PASS,
+container/ring,ExampleRing_Next,PASS,
+container/ring,ExampleRing_Prev,PASS,
+container/ring,ExampleRing_Unlink,PASS,
+encoding/base32,ExampleEncoding_Decode,PASS,
+encoding/base32,ExampleEncoding_DecodeString,PASS,
+encoding/base32,ExampleEncoding_Encode,PASS,
+encoding/base32,ExampleEncoding_EncodeToString,PASS,
+encoding/base32,ExampleNewEncoder,IMPORT,os
+encoding/base64,Example,PASS,
+encoding/base64,ExampleEncoding_Decode,PASS,
+encoding/base64,ExampleEncoding_DecodeString,PASS,
+encoding/base64,ExampleEncoding_Encode,PASS,
+encoding/base64,ExampleEncoding_EncodeToString,PASS,
+encoding/base64,ExampleNewEncoder,IMPORT,os
+encoding/binary,ExampleByteOrder_get,PASS,
+encoding/binary,ExampleByteOrder_put,PASS,
+encoding/binary,ExamplePutUvarint,PASS,
+encoding/binary,ExamplePutVarint,PASS,
+encoding/binary,ExampleRead,PASS,
+encoding/binary,ExampleRead_multi,MISMATCH,"got ""binary.Read failed: encoding/binary: unsupported data type\n0\n0\n%!x(?=<unsupported>)\n0"", want ""3.141592653589793\n255\n01 02 03\n61374"""
+encoding/binary,ExampleUvarint,PASS,
+encoding/binary,ExampleVarint,PASS,
+encoding/binary,ExampleWrite,PASS,
+encoding/binary,ExampleWrite_multi,PASS,
+encoding/csv,ExampleReader,IMPORT,log
+encoding/csv,ExampleReader_ReadAll,IMPORT,log
+encoding/csv,ExampleReader_options,IMPORT,log
+encoding/csv,ExampleWriter,IMPORT,log
+encoding/csv,ExampleWriter_WriteAll,IMPORT,log
+encoding/hex,ExampleDecode,IMPORT,log
+encoding/hex,ExampleDecodeString,IMPORT,log
+encoding/hex,ExampleDump,PASS,
+encoding/hex,ExampleDumper,IMPORT,os
+encoding/hex,ExampleEncode,PASS,
+encoding/hex,ExampleEncodeToString,PASS,
+encoding/pem,ExampleDecode,IMPORT,crypto/x509
+encoding/pem,ExampleEncode,IMPORT,log
+errors,Example,COMPILE,example.go:10:12: undefined: time.Time
+errors,ExampleAs,IMPORT,io/fs
+errors,ExampleAsType,IMPORT,io/fs
+errors,ExampleAsType_custom_match,IMPORT,io/fs
+errors,ExampleAs_custom_match,IMPORT,io/fs
+errors,ExampleIs,IMPORT,io/fs
+errors,ExampleIs_custom_match,IMPORT,io/fs
+errors,ExampleJoin,MISMATCH,"got ""err1\nerr2\nerr is err1\nerr is err2\n<unsupported>"", want ""err1\nerr2\nerr is err1\nerr is err2\n[err1 err2]"""
+errors,ExampleNew,PASS,
+errors,ExampleNew_errorf,PASS,
+errors,ExampleNew_unique,PASS,
+errors,ExampleUnwrap,PASS,
+fmt,ExampleErrorf,PASS,
+fmt,ExampleFprint,IMPORT,os
+fmt,ExampleFprintf,IMPORT,os
+fmt,ExampleFprintln,IMPORT,os
+fmt,ExampleFscanf,IMPORT,os
+fmt,ExampleFscanln,COMPILE,example.go:17:17: undefined: fmt.Fscanln
+fmt,ExamplePrint,PASS,
+fmt,ExamplePrintf,PASS,
+fmt,ExamplePrintln,PASS,
+fmt,ExampleSprint,IMPORT,os
+fmt,ExampleSprintf,IMPORT,os
+fmt,ExampleSprintln,IMPORT,os
+fmt,ExampleSscanf,COMPILE,example.go:10:16: undefined: fmt.Sscanf
+fmt,Example_formats,COMPILE,example.go:122:14: undefined: time.Unix
+fmt,Example_printers,PASS,
+fmt,ExampleGoStringer,PASS,
+fmt,ExampleStringer,PASS,
+hash,Example_binaryMarshaler,IMPORT,crypto/sha256
+io,ExampleCopy,IMPORT,log
+io,ExampleCopyBuffer,IMPORT,log
+io,ExampleCopyN,IMPORT,log
+io,ExampleLimitReader,IMPORT,log
+io,ExampleMultiReader,IMPORT,log
+io,ExampleMultiWriter,IMPORT,log
+io,ExamplePipe,IMPORT,log
+io,ExampleReadAll,IMPORT,log
+io,ExampleReadAtLeast,IMPORT,log
+io,ExampleReadFull,IMPORT,log
+io,ExampleSectionReader,IMPORT,log
+io,ExampleSectionReader_Read,IMPORT,log
+io,ExampleSectionReader_ReadAt,IMPORT,log
+io,ExampleSectionReader_Seek,IMPORT,log
+io,ExampleSectionReader_Size,PASS,
+io,ExampleSeeker_Seek,IMPORT,log
+io,ExampleTeeReader,IMPORT,log
+io,ExampleWriteString,IMPORT,log
+maps,ExampleAll,MISMATCH,"got ""m2 is: <unsupported>"", want ""m2 is: map[one:1 two:2]"""
+maps,ExampleClone,PASS,
+maps,ExampleCollect,MISMATCH,"got ""m1 is: <unsupported>"", want ""m1 is: map[0:zero 1:one 2:two 3:three]"""
+maps,ExampleCopy,MISMATCH,"got ""m2 is: <unsupported>\nm1 is: <unsupported>\nm2 is: <unsupported>\nm4 is: <unsupported>\nm3 is: <unsupported>\nm4 is: <unsupported>"", want ""m2 is: map[one:1 two:2]\nm1 is: map[one:1 two:2]\nm2 is: map[one:100 two:2]\nm4 is: map[one:[1 2 3] two:[4 5 6]]\nm3 is: map[one:[100 2 3] two:["""
+maps,ExampleDeleteFunc,MISMATCH,"got ""<unsupported>"", want ""map[four:4 two:2]"""
+maps,ExampleEqual,PASS,
+maps,ExampleEqualFunc,PASS,
+maps,ExampleInsert,MISMATCH,"got ""m1 is: <unsupported>"", want ""m1 is: map[0:zero 1:one 2:two 3:three 1000:THOUSAND]"""
+maps,ExampleKeys,PASS,
+maps,ExampleValues,PASS,
+math,ExampleAbs,PASS,
+math,ExampleAcos,PASS,
+math,ExampleAcosh,PASS,
+math,ExampleAsin,PASS,
+math,ExampleAsinh,PASS,
+math,ExampleAtan,PASS,
+math,ExampleAtan2,PASS,
+math,ExampleAtanh,PASS,
+math,ExampleCbrt,PASS,
+math,ExampleCeil,PASS,
+math,ExampleCopysign,PASS,
+math,ExampleCos,PASS,
+math,ExampleCosh,PASS,
+math,ExampleDim,PASS,
+math,ExampleExp,PASS,
+math,ExampleExp2,PASS,
+math,ExampleExpm1,PASS,
+math,ExampleFloor,PASS,
+math,ExampleLog,PASS,
+math,ExampleLog10,PASS,
+math,ExampleLog2,PASS,
+math,ExampleMod,PASS,
+math,ExampleModf,PASS,
+math,ExamplePow,PASS,
+math,ExamplePow10,PASS,
+math,ExampleRemainder,PASS,
+math,ExampleRound,PASS,
+math,ExampleRoundToEven,PASS,
+math,ExampleSin,PASS,
+math,ExampleSincos,PASS,
+math,ExampleSinh,PASS,
+math,ExampleSqrt,PASS,
+math,ExampleTan,PASS,
+math,ExampleTanh,PASS,
+math,ExampleTrunc,PASS,
+math/bits,ExampleAdd32,MISMATCH,"got ""<unsupported> + <unsupported> = <unsupported> (carry bit was 0)\n<unsupported> + <unsupported> = <unsupported> (carry bit was 1)"", want ""[33 12] + [21 23] = [54 35] (carry bit was 0)\n[1 2147483648] + [1 2147483648] = [3 0] (carry bit was 1)"""
+math/bits,ExampleAdd64,MISMATCH,"got ""<unsupported> + <unsupported> = <unsupported> (carry bit was 0)\n<unsupported> + <unsupported> = <unsupported> (carry bit was 1)"", want ""[33 12] + [21 23] = [54 35] (carry bit was 0)\n[1 9223372036854775808] + [1 9223372036854775808] = [3 0] (carry bit was 1)"""
+math/bits,ExampleDiv32,MISMATCH,"got ""[0 6] / 3 = <unsupported>\n[2 2147483648] / 2147483648 = <unsupported>"", want ""[0 6] / 3 = [2 0]\n[2 2147483648] / 2147483648 = [5 0]"""
+math/bits,ExampleDiv64,MISMATCH,"got ""[0 6] / 3 = <unsupported>\n[2 9223372036854775808] / 9223372036854775808 = <unsupported>"", want ""[0 6] / 3 = [2 0]\n[2 9223372036854775808] / 9223372036854775808 = [5 0]"""
+math/bits,ExampleMul32,MISMATCH,"got ""12 * 12 = <unsupported>\n2147483648 * 2 = <unsupported>"", want ""12 * 12 = [0 144]\n2147483648 * 2 = [1 0]"""
+math/bits,ExampleMul64,MISMATCH,"got ""12 * 12 = <unsupported>\n9223372036854775808 * 2 = <unsupported>"", want ""12 * 12 = [0 144]\n9223372036854775808 * 2 = [1 0]"""
+math/bits,ExampleSub32,MISMATCH,"got ""<unsupported> - <unsupported> = <unsupported> (carry bit was 0)\n<unsupported> - <unsupported> = <unsupported> (carry bit was 1)"", want ""[33 23] - [21 12] = [12 11] (carry bit was 0)\n[3 2147483647] - [1 2147483648] = [1 4294967295] (carry bit was 1)"""
+math/bits,ExampleSub64,MISMATCH,"got ""<unsupported> - <unsupported> = <unsupported> (carry bit was 0)\n<unsupported> - <unsupported> = <unsupported> (carry bit was 1)"", want ""[33 23] - [21 12] = [12 11] (carry bit was 0)\n[3 9223372036854775807] - [1 9223372036854775808] = [1 18446744073709551615] (carry bit was 1)"""
+math/bits,ExampleLeadingZeros16,PASS,
+math/bits,ExampleLeadingZeros32,PASS,
+math/bits,ExampleLeadingZeros64,PASS,
+math/bits,ExampleLeadingZeros8,PASS,
+math/bits,ExampleLen16,PASS,
+math/bits,ExampleLen32,PASS,
+math/bits,ExampleLen64,PASS,
+math/bits,ExampleLen8,PASS,
+math/bits,ExampleOnesCount,PASS,
+math/bits,ExampleOnesCount16,PASS,
+math/bits,ExampleOnesCount32,PASS,
+math/bits,ExampleOnesCount64,PASS,
+math/bits,ExampleOnesCount8,PASS,
+math/bits,ExampleReverse16,PASS,
+math/bits,ExampleReverse32,PASS,
+math/bits,ExampleReverse64,PASS,
+math/bits,ExampleReverse8,PASS,
+math/bits,ExampleReverseBytes16,PASS,
+math/bits,ExampleReverseBytes32,PASS,
+math/bits,ExampleReverseBytes64,PASS,
+math/bits,ExampleRotateLeft16,PASS,
+math/bits,ExampleRotateLeft32,PASS,
+math/bits,ExampleRotateLeft64,PASS,
+math/bits,ExampleRotateLeft8,PASS,
+math/bits,ExampleTrailingZeros16,PASS,
+math/bits,ExampleTrailingZeros32,PASS,
+math/bits,ExampleTrailingZeros64,PASS,
+math/bits,ExampleTrailingZeros8,PASS,
+math/cmplx,ExampleAbs,PASS,
+math/cmplx,ExampleExp,PASS,
+math/cmplx,ExamplePolar,PASS,
+path,ExampleBase,PASS,
+path,ExampleClean,PASS,
+path,ExampleDir,PASS,
+path,ExampleExt,PASS,
+path,ExampleIsAbs,PASS,
+path,ExampleJoin,PASS,
+path,ExampleMatch,PASS,
+path,ExampleSplit,PASS,
+regexp,Example,PASS,
+regexp,ExampleMatch,PASS,
+regexp,ExampleMatchString,PASS,
+regexp,ExampleQuoteMeta,PASS,
+regexp,ExampleRegexp_Expand,PASS,
+regexp,ExampleRegexp_ExpandString,PASS,
+regexp,ExampleRegexp_Find,PASS,
+regexp,ExampleRegexp_FindAll,MISMATCH,"got ""%!q(?=<unsupported>)"", want ""[\""food\"" \""fool\""]"""
+regexp,ExampleRegexp_FindAllIndex,MISMATCH,"got ""<unsupported>\n<unsupported>"", want ""[[1 3]]\n[[1 3] [4 6]]"""
+regexp,ExampleRegexp_FindAllString,PASS,
+regexp,ExampleRegexp_FindAllStringSubmatch,MISMATCH,"got ""%!q(?=<unsupported>)\n%!q(?=<unsupported>)\n%!q(?=<unsupported>)\n%!q(?=<unsupported>)"", want ""[[\""ab\"" \""\""]]\n[[\""axxb\"" \""xx\""]]\n[[\""ab\"" \""\""] [\""axb\"" \""x\""]]\n[[\""axxb\"" \""xx\""] [\""ab\"" \""\""]]"""
+regexp,ExampleRegexp_FindAllStringSubmatchIndex,MISMATCH,"got ""<unsupported>\n<unsupported>\n<unsupported>\n<unsupported>\n<unsupported>"", want ""[[1 3 2 2]]\n[[1 5 2 4]]\n[[1 3 2 2] [4 7 5 6]]\n[[1 5 2 4] [6 8 7 7]]\n[]"""
+regexp,ExampleRegexp_FindAllSubmatch,MISMATCH,"got ""%!q(?=<unsupported>)"", want ""[[\""food\"" \""d\""] [\""fool\"" \""l\""]]"""
+regexp,ExampleRegexp_FindAllSubmatchIndex,PASS,
+regexp,ExampleRegexp_FindIndex,PASS,
+regexp,ExampleRegexp_FindString,PASS,
+regexp,ExampleRegexp_FindStringIndex,PASS,
+regexp,ExampleRegexp_FindStringSubmatch,PASS,
+regexp,ExampleRegexp_FindSubmatch,MISMATCH,"got ""%!q(?=<unsupported>)"", want ""[\""food\"" \""d\""]"""
+regexp,ExampleRegexp_FindSubmatchIndex,PASS,
+regexp,ExampleRegexp_Longest,PASS,
+regexp,ExampleRegexp_Match,PASS,
+regexp,ExampleRegexp_MatchString,PASS,
+regexp,ExampleRegexp_NumSubexp,PASS,
+regexp,ExampleRegexp_ReplaceAll,PASS,
+regexp,ExampleRegexp_ReplaceAllLiteralString,PASS,
+regexp,ExampleRegexp_ReplaceAllString,PASS,
+regexp,ExampleRegexp_ReplaceAllStringFunc,PASS,
+regexp,ExampleRegexp_Split,PASS,
+regexp,ExampleRegexp_SubexpIndex,PASS,
+regexp,ExampleRegexp_SubexpNames,PASS,
+runtime,ExampleAddCleanup,IMPORT,os
+runtime,ExampleFrames,COMPILE,example.go:13:16: undefined: runtime.Callers
+slices,ExampleAll,PASS,
+slices,ExampleAppendSeq,PASS,
+slices,ExampleBackward,PASS,
+slices,ExampleBinarySearch,PASS,
+slices,ExampleBinarySearchFunc,PASS,
+slices,ExampleChunk,MISMATCH,"got ""<unsupported>\n<unsupported>\n<unsupported>"", want ""[{Gopher 13} {Alice 20}]\n[{Bob 5} {Vera 24}]\n[{Zac 15}]"""
+slices,ExampleClip,PASS,
+slices,ExampleClone,PASS,
+slices,ExampleCollect,PASS,
+slices,ExampleCompact,PASS,
+slices,ExampleCompactFunc,PASS,
+slices,ExampleCompare,PASS,
+slices,ExampleCompareFunc,PASS,
+slices,ExampleConcat,PASS,
+slices,ExampleContains,PASS,
+slices,ExampleContainsFunc,PASS,
+slices,ExampleDelete,PASS,
+slices,ExampleDeleteFunc,PASS,
+slices,ExampleEqual,PASS,
+slices,ExampleEqualFunc,PASS,
+slices,ExampleGrow,PASS,
+slices,ExampleIndex,PASS,
+slices,ExampleIndexFunc,PASS,
+slices,ExampleInsert,PASS,
+slices,ExampleIsSorted,PASS,
+slices,ExampleIsSortedFunc,PASS,
+slices,ExampleMax,PASS,
+slices,ExampleMaxFunc,PASS,
+slices,ExampleMin,PASS,
+slices,ExampleMinFunc,PASS,
+slices,ExampleRepeat,PASS,
+slices,ExampleReplace,PASS,
+slices,ExampleReverse,PASS,
+slices,ExampleSort,MISMATCH,"got ""<unsupported>"", want ""[-10 0 8 42]"""
+slices,ExampleSortFunc_caseInsensitive,PASS,
+slices,ExampleSortFunc_multiField,MISMATCH,"got ""<unsupported>"", want ""[{Alice 20} {Alice 55} {Bob 24} {Gopher 13}]"""
+slices,ExampleSortStableFunc,MISMATCH,"got ""<unsupported>"", want ""[{Alice 20} {Alice 55} {Bob 24} {Gopher 13}]"""
+slices,ExampleSorted,PASS,
+slices,ExampleSortedFunc,PASS,
+slices,ExampleSortedStableFunc,MISMATCH,"got ""<unsupported>"", want ""[{Bob 5} {Gopher 13} {Alice 20} {Zac 20} {Vera 24}]"""
+slices,ExampleValues,PASS,
+sort,Example,MISMATCH,"got ""<unsupported>\n<unsupported>\n<unsupported>"", want ""[Bob: 31 John: 42 Michael: 17 Jenny: 26]\n[Michael: 17 Jenny: 26 Bob: 31 John: 42]\n[John: 42 Bob: 31 Jenny: 26 Michael: 17]"""
+sort,Example_sortKeys,MISMATCH,"got ""By name: <unsupported>\nBy mass: <unsupported>\nBy distance: <unsupported>\nBy decreasing distance: <unsupported>"", want ""By name: [{Earth 1 1} {Mars 0.107 1.5} {Mercury 0.055 0.4} {Venus 0.815 0.7}]\nBy mass: [{Mercury 0.055 0.4} {Mars 0.107 1.5} {Venus 0.815 0."""
+sort,Example_sortMultiKeys,MISMATCH,"got ""By user: <unsupported>\nBy user,<lines: <unsupported>\nBy user,>lines: <unsupported>\nBy language,<lines: <unsupported>\nBy language,<lines,user"", want ""By user: [{dmr C 100} {glenda Go 200} {gri Go 100} {gri Smalltalk 80} {ken C 150} {ken Go 200} {r Go 100} {r C 150} {rsc Go 200}]\nBy user,<l"""
+sort,ExampleFind,PASS,
+sort,ExampleSearch,PASS,
+sort,ExampleSearchFloat64s,PASS,
+sort,ExampleSearchInts,PASS,
+sort,ExampleSearchStrings,PASS,
+sort,ExampleSearch_descendingOrder,PASS,
+sort,ExampleFloat64s,PASS,
+sort,ExampleFloat64sAreSorted,PASS,
+sort,ExampleInts,PASS,
+sort,ExampleIntsAreSorted,PASS,
+sort,ExampleReverse,PASS,
+sort,ExampleSlice,MISMATCH,"got ""By name: <unsupported>\nBy age: <unsupported>"", want ""By name: [{Alice 55} {Bob 75} {Gopher 7} {Vera 24}]\nBy age: [{Gopher 7} {Vera 24} {Alice 55} {Bob 75}]"""
+sort,ExampleSliceIsSorted,PASS,
+sort,ExampleSliceStable,MISMATCH,"got ""By name: <unsupported>\nBy age,name: <unsupported>"", want ""By name: [{Alice 25} {Alice 75} {Alice 75} {Bob 75} {Bob 25} {Colin 25} {Elizabeth 75} {Elizabeth 25}]\nBy age,name: [{Alice 25} {Bob 25} {Co"""
+sort,ExampleStrings,PASS,
+sort,Example_sortWrapper,PASS,
+strconv,ExampleAppendBool,PASS,
+strconv,ExampleAppendFloat,PASS,
+strconv,ExampleAppendInt,PASS,
+strconv,ExampleAppendQuote,PASS,
+strconv,ExampleAppendQuoteRune,PASS,
+strconv,ExampleAppendQuoteRuneToASCII,PASS,
+strconv,ExampleAppendQuoteToASCII,PASS,
+strconv,ExampleAppendUint,PASS,
+strconv,ExampleAtoi,PASS,
+strconv,ExampleCanBackquote,PASS,
+strconv,ExampleFormatBool,PASS,
+strconv,ExampleFormatFloat,PASS,
+strconv,ExampleFormatInt,PASS,
+strconv,ExampleFormatUint,PASS,
+strconv,ExampleIsGraphic,PASS,
+strconv,ExampleIsPrint,PASS,
+strconv,ExampleItoa,PASS,
+strconv,ExampleNumError,PASS,
+strconv,ExampleParseBool,PASS,
+strconv,ExampleParseFloat,PASS,
+strconv,ExampleParseInt,PASS,
+strconv,ExampleParseUint,PASS,
+strconv,ExampleQuote,PASS,
+strconv,ExampleQuoteRune,PASS,
+strconv,ExampleQuoteRuneToASCII,PASS,
+strconv,ExampleQuoteRuneToGraphic,PASS,
+strconv,ExampleQuoteToASCII,PASS,
+strconv,ExampleQuoteToGraphic,PASS,
+strconv,ExampleQuotedPrefix,PASS,
+strconv,ExampleUnquote,PASS,
+strconv,ExampleUnquoteChar,IMPORT,log
+strings,ExampleBuilder,PASS,
+strings,ExampleClone,PASS,
+strings,ExampleCompare,PASS,
+strings,ExampleContains,PASS,
+strings,ExampleContainsAny,PASS,
+strings,ExampleContainsFunc,PASS,
+strings,ExampleContainsRune,PASS,
+strings,ExampleCount,PASS,
+strings,ExampleCut,PASS,
+strings,ExampleCutPrefix,PASS,
+strings,ExampleCutSuffix,PASS,
+strings,ExampleEqualFold,PASS,
+strings,ExampleFields,PASS,
+strings,ExampleFieldsFunc,PASS,
+strings,ExampleFieldsFuncSeq,PASS,
+strings,ExampleFieldsSeq,PASS,
+strings,ExampleHasPrefix,PASS,
+strings,ExampleHasSuffix,PASS,
+strings,ExampleIndex,PASS,
+strings,ExampleIndexAny,PASS,
+strings,ExampleIndexByte,PASS,
+strings,ExampleIndexFunc,PASS,
+strings,ExampleIndexRune,PASS,
+strings,ExampleJoin,PASS,
+strings,ExampleLastIndex,PASS,
+strings,ExampleLastIndexAny,PASS,
+strings,ExampleLastIndexByte,PASS,
+strings,ExampleLastIndexFunc,PASS,
+strings,ExampleLines,PASS,
+strings,ExampleMap,PASS,
+strings,ExampleNewReplacer,PASS,
+strings,ExampleRepeat,PASS,
+strings,ExampleReplace,PASS,
+strings,ExampleReplaceAll,PASS,
+strings,ExampleSplit,PASS,
+strings,ExampleSplitAfter,PASS,
+strings,ExampleSplitAfterN,PASS,
+strings,ExampleSplitAfterSeq,PASS,
+strings,ExampleSplitN,PASS,
+strings,ExampleSplitSeq,PASS,
+strings,ExampleTitle,PASS,
+strings,ExampleToLower,PASS,
+strings,ExampleToLowerSpecial,PASS,
+strings,ExampleToTitle,PASS,
+strings,ExampleToTitleSpecial,PASS,
+strings,ExampleToUpper,PASS,
+strings,ExampleToUpperSpecial,PASS,
+strings,ExampleToValidUTF8,PASS,
+strings,ExampleTrim,PASS,
+strings,ExampleTrimFunc,PASS,
+strings,ExampleTrimLeft,PASS,
+strings,ExampleTrimLeftFunc,PASS,
+strings,ExampleTrimPrefix,PASS,
+strings,ExampleTrimRight,PASS,
+strings,ExampleTrimRightFunc,PASS,
+strings,ExampleTrimSpace,PASS,
+strings,ExampleTrimSuffix,PASS,
+sync,ExamplePool,IMPORT,os
+sync,ExampleOnce,PASS,
+sync,ExampleOnceValue,PASS,
+sync,ExampleOnceValues,IMPORT,os
+sync,ExampleWaitGroup,NO_OUTPUT,
+sync,ExampleWaitGroup_addAndDone,NO_OUTPUT,
+sync/atomic,ExampleValue_config,NO_OUTPUT,
+sync/atomic,ExampleValue_readMostly,NO_OUTPUT,
+text/scanner,Example,PASS,
+text/scanner,Example_isIdentRune,PASS,
+text/scanner,Example_mode,PASS,
+text/scanner,Example_whitespace,MISMATCH,"got ""<unsupported>"", want ""[[aa ab ac ad] [ba bb bc bd] [ca cb cc cd] [da db dc dd]]"""
+text/tabwriter,ExampleWriter_Init,IMPORT,os
+text/tabwriter,Example_elastic,IMPORT,os
+text/tabwriter,Example_trailingTab,IMPORT,os
+time,ExampleAfter,NO_OUTPUT,
+time,ExampleDate,COMPILE,example.go:9:12: undefined: time.Date
+time,ExampleDuration,NO_OUTPUT,
+time,ExampleDuration_Abs,PASS,
+time,ExampleDuration_Hours,PASS,
+time,ExampleDuration_Microseconds,PASS,
+time,ExampleDuration_Milliseconds,PASS,
+time,ExampleDuration_Minutes,PASS,
+time,ExampleDuration_Nanoseconds,PASS,
+time,ExampleDuration_Round,PASS,
+time,ExampleDuration_Seconds,PASS,
+time,ExampleDuration_String,PASS,
+time,ExampleDuration_Truncate,PASS,
+time,ExampleFixedZone,COMPILE,example.go:9:14: undefined: time.FixedZone
+time,ExampleLoadLocation,COMPILE,example.go:9:24: undefined: time.LoadLocation
+time,ExampleLocation,COMPILE,example.go:11:18: undefined: time.FixedZone
+time,ExampleMonth,NO_OUTPUT,
+time,ExampleNewTicker,NO_OUTPUT,
+time,ExampleParse,COMPILE,example.go:16:15: undefined: time.Parse
+time,ExampleParseDuration,PASS,
+time,ExampleParseInLocation,COMPILE,example.go:9:17: undefined: time.LoadLocation
+time,ExampleSince,NO_OUTPUT,
+time,ExampleSleep,NO_OUTPUT,
+time,ExampleTick,NO_OUTPUT,
+time,ExampleTime_Add,COMPILE,example.go:9:16: undefined: time.Date
+time,ExampleTime_AddDate,COMPILE,example.go:9:16: undefined: time.Date
+time,ExampleTime_After,COMPILE,example.go:9:19: undefined: time.Date
+time,ExampleTime_AppendBinary,COMPILE,example.go:9:12: undefined: time.Date
+time,ExampleTime_AppendFormat,COMPILE,example.go:9:12: undefined: time.Date
+time,ExampleTime_AppendText,COMPILE,example.go:9:12: undefined: time.Date
+time,ExampleTime_Before,COMPILE,example.go:9:19: undefined: time.Date
+time,ExampleTime_Date,COMPILE,example.go:9:12: undefined: time.Date
+time,ExampleTime_Day,COMPILE,example.go:9:12: undefined: time.Date
+time,ExampleTime_Equal,COMPILE,example.go:10:18: undefined: time.FixedZone
+time,ExampleTime_Format,COMPILE,example.go:10:17: undefined: time.Parse
+time,ExampleTime_Format_pad,COMPILE,example.go:10:17: undefined: time.Parse
+time,ExampleTime_GoString,COMPILE,example.go:9:12: undefined: time.Date
+time,ExampleTime_Round,COMPILE,example.go:9:12: undefined: time.Date
+time,ExampleTime_String,COMPILE,example.go:9:30: undefined: time.Date
+time,ExampleTime_Sub,COMPILE,example.go:9:16: undefined: time.Date
+time,ExampleTime_Truncate,COMPILE,example.go:9:15: undefined: time.Parse
+time,ExampleTime_Unix,COMPILE,example.go:10:19: undefined: time.Unix
+time,ExampleUnix,COMPILE,example.go:9:19: undefined: time.Date
+time,ExampleUnixMicro,COMPILE,example.go:9:14: undefined: time.Date
+time,ExampleUnixMilli,COMPILE,example.go:9:14: undefined: time.Date
+time,ExampleUntil,COMPILE,example.go:10:21: undefined: time.Now
+unicode,ExampleIsDigit,PASS,
+unicode,ExampleIsLetter,PASS,
+unicode,ExampleIsLower,PASS,
+unicode,ExampleIsNumber,PASS,
+unicode,ExampleIsSpace,PASS,
+unicode,ExampleIsTitle,PASS,
+unicode,ExampleIsUpper,PASS,
+unicode,ExampleSimpleFold,PASS,
+unicode,ExampleSpecialCase,PASS,
+unicode,ExampleTo,PASS,
+unicode,ExampleToLower,PASS,
+unicode,ExampleToTitle,PASS,
+unicode,ExampleToUpper,PASS,
+unicode,Example_is,PASS,
+unicode/utf8,ExampleAppendRune,PASS,
+unicode/utf8,ExampleDecodeLastRune,PASS,
+unicode/utf8,ExampleDecodeLastRuneInString,PASS,
+unicode/utf8,ExampleDecodeRune,PASS,
+unicode/utf8,ExampleDecodeRuneInString,PASS,
+unicode/utf8,ExampleEncodeRune,PASS,
+unicode/utf8,ExampleEncodeRune_outOfRange,PASS,
+unicode/utf8,ExampleFullRune,PASS,
+unicode/utf8,ExampleFullRuneInString,PASS,
+unicode/utf8,ExampleRuneCount,PASS,
+unicode/utf8,ExampleRuneCountInString,PASS,
+unicode/utf8,ExampleRuneLen,PASS,
+unicode/utf8,ExampleRuneStart,PASS,
+unicode/utf8,ExampleValid,PASS,
+unicode/utf8,ExampleValidRune,PASS,
+unicode/utf8,ExampleValidString,PASS,

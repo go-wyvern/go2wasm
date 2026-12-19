@@ -78,7 +78,7 @@ Each batch extends the same direct Go SSA to Wasm pipeline. Compare results with
 
 The [compatibility report](compatibility.md) separates import coverage, exported names, differential tests and upstream fixtures. It compares 44 language cases in standalone modules and linked guests with native Go and runs 22 groups of library behavior tests. Fixes include generic `unsafe` layout, nested shifts, empty string slices and panic diagnostics. The CLI, Go SDK and browser Worker support printed output.
 
-Of the 141 top-level Go 1.26.0 single-file run fixtures, 78 produced matching results. Further work includes runtime APIs, diagnostic detail, deep recursion and packages that rely on reflection.
+The Go 1.26.0 survey covers 14 test directories. Of the eligible fixtures, 711/946 runs and 449/476 compile-only checks passed. The standard library examples matched 392/524 expected outputs. Further work includes runtime APIs, diagnostic detail, deep recursion and packages that rely on reflection.
 
 ### Future performance work
 

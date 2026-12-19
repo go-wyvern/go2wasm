@@ -40,18 +40,66 @@ The CLI writes buffered `print`, `println` and `fmt.Print*` output after success
 - `TestLibraryCompatibility` compares 22 groups against native Go, including Unicode, regular expressions, CSV, parsing, number conversion and synchronization. Additional tests exercise math, bit operations, formatting, atomic operations and GC.
 - The Go reference compiler builds the test harness and computes expected values. Each tested module goes through go2wasm's SSA backend. A saved standalone example has an empty Wasm import table.
 
-## Upstream tests and reproduction
+## Tests from Go 1.26.0
 
-The survey considers only top-level, single-file `// run` fixtures in Go 1.26.0's `test` directory. Of 141 fixtures, 9 were excluded by build constraints and 33 required missing packages. **78 of the remaining 99** compiled and matched expected output, 15 failed compilation and 6 trapped. There were no timeouts in this run. This sample does not measure overall language coverage.
+go2wasm compiles single-file fixtures from the [Go test directory](https://github.com/golang/go/tree/go1.26.0/test) with its own SSA backend and executes them through wazero’s interpreter in the go2wasm Go SDK. **711 of 946 eligible run fixtures matched the expected output.** Missing imports and compilation errors remain in the denominator. Each suite measures a different capability. The results cannot be added together to estimate support for all of Go.
 
-Compilation gaps include finalizers, runtime profiling, timers, static data size and a constant that overflows a 32-bit `int`. Runtime failures involve deep recursion (`peano.go`, `stack.go`, `stackobj2.go`), panic diagnostics (`recover2.go` and `recover3.go`) and an implementation-specific check for identical addresses of zero-sized objects (`zerosize.go`).
+| Outcome | `// run` | `// compile` | Library examples |
+| --- | ---: | ---: | ---: |
+| Total | 1006 | 481 | 538 |
+| Excluded by build constraints | 60 | 5 | 0 |
+| No expected output | 0 | 0 | 14 |
+| Eligible | 946 | 476 | 524 |
+| Missing imports | 151 | 6 | 61 |
+| Compile error | 54 | 20 | 33 |
+| Panic during the check | 0 | 1 | 0 |
+| Execution error | 16 | 0 | 0 |
+| Timeout | 2 | 0 | 0 |
+| Output mismatch | 12 | 0 | 38 |
+| Passed | 711 | 449 | 392 |
+| **Pass rate** | **75.2%** | **94.3%** | **74.8%** |
 
-Run from the repository root. For the optional last command, point the variable at a trusted, unpacked Go 1.26.0 source distribution. The test executes those programs and checks for regressions among previously passing cases. Each program has a 90-second execution timeout. The long arithmetic stress test is reported separately from the required baseline.
+[Download test directory results (CSV)](assets/go1.26.0/testdir.csv) · [Download library example results (CSV)](assets/go1.26.0/examples.csv)
+
+### Results by directory
+
+Each cell shows passes over eligible fixtures. `fixedbugs` covers historical regressions, `typeparam` covers generics and `chan` covers channels. A dash means no eligible fixtures. The 141 top-level run programs are included.
+
+| Directory | `// run` | `// compile` |
+| --- | ---: | ---: |
+| `test/` | 78 / 132 | 8 / 12 |
+| `ken/` | 36 / 40 | — |
+| `chan/` | 9 / 17 | — |
+| `interface/` | 8 / 11 | 1 / 1 |
+| `dwarf/` | 1 / 1 | — |
+| `fixedbugs/` | 444 / 583 | 396 / 417 |
+| `abi/` | 10 / 14 | — |
+| `typeparam/` | 119 / 140 | 40 / 42 |
+| `typeparam/mdempsky/` | 6 / 8 | 4 / 4 |
+| `simd/` | — | — |
+
+### What passes mean
+
+- **Selection** follows the 14 directories used by the [Go 1.26.0 test driver](https://github.com/golang/go/blob/go1.26.0/src/cmd/internal/testdir/testdir_test.go). Of 2,650 Go files, 1,487 have plain `// run` or `// compile` directives. We apply `js/wasm` build constraints with cgo disabled. Multi-package directories, compiler-specific flags, diagnostic matching and assembly checks are outside this sample.
+- **Run fixtures** compile the original file and call `main`. Output must match the sibling `.out` file byte for byte after normalizing CRLF to LF. Missing `.out` means empty output. Each execution has a 90-second limit. `fixedbugs/issue13169.go` and `fixedbugs/issue30977.go` timed out in both runs.
+- **Compile-only fixtures** get an empty exported function in a separate file to satisfy the standalone entry point requirement. The original file is unchanged. Validation checks the Wasm binary without executing package initializers or `main`. Uninstantiated generic functions have no executable bodies to check.
+- **Library examples** come from `*_test.go` in the 44 bundled packages. We compile each playable program synthesized by `go/doc.Examples`, compare `Output` or `Unordered output` as Go does and allow five seconds per execution. The 14 examples without an output expectation are excluded. This covers examples only, a fraction of the full standard library test suite.
+
+### Where programs fail
+
+- Of the 151 run fixtures with missing imports, 123 require `os` or `reflect`, including three that need both. Other compile failures include `runtime.SetFinalizer`, `runtime.Callers`, `time.Sleep` and constants that exceed the 32-bit `int` range.
+- Deep recursion can overflow the stack. Long-running goroutines can exhaust the timeout under cooperative scheduling. Some programs check exact panic text, including the nil receiver diagnostic in `fixedbugs/issue19040.go`.
+- Among compile-only fixtures, 17 use external declarations without function bodies. `typeparam/issue51832.go` causes the code generator to panic with a missing `enterFrame` helper.
+- All 57 `strings`, 35 `math` and 16 `unicode/utf8` examples with reference output matched. All 38 example mismatches contain `<unsupported>` when formatting values such as nested slices, maps and structs. An example can therefore fail because of `fmt` even if the package under test produced the correct value.
+
+### Reproduce locally
+
+Run from the repository root. The last command downloads the Go 1.26.0 source archive, checks its SHA-256 digest, extracts temporary fixtures and leaves two CSV reports. To skip the archive download, point `GO2WASM_GO_TEST` at a trusted Go 1.26.0 source tree's `test` directory. Regular `go test ./...` runs skip the download. The script requires 77 previously passing run fixtures and at least 392 passing examples. Consult the reports for individual failures.
 
 ```sh
 CGO_ENABLED=0 go test ./...
 GOTOOLCHAIN=go1.26.0 go run ./internal/stdlib/audit.go
-GO2WASM_GO_TEST=/path/to/go/test GOTOOLCHAIN=go1.26.0 go test -count=1 -v -run '^TestUpstreamRun$' .
+GO2WASM_REPORT_DIR=./upstream-results sh scripts/test-go.sh
 ```
 
 ## Standard library inventory

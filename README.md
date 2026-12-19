@@ -1,5 +1,11 @@
 # go2wasm
 
+[![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-007D9C?logo=go&logoColor=white)](go.mod)
+[![Tests and Pages](https://img.shields.io/github/actions/workflow/status/go-wyvern/go2wasm/pages.yml?branch=main&label=tests%20%26%20Pages&logo=github)](https://github.com/go-wyvern/go2wasm/actions/workflows/pages.yml?query=branch%3Amain)
+[![Go run fixtures](https://img.shields.io/badge/Go%20testdir%20run-711%2F946-4474C1)](docs/compatibility.md)
+[![Go examples](https://img.shields.io/badge/Go%20examples-392%2F524-4474C1)](docs/compatibility.md)
+[![Playground](https://img.shields.io/badge/Playground-Run%20Go-654FF0?logo=webassembly&logoColor=white)](https://go-wyvern.github.io/go2wasm/play/)
+
 [简体中文](README_ZH.md) · [Documentation](https://go-wyvern.github.io/go2wasm/)
 
 go2wasm is a pure Go compiler, CLI and SDK that translates Go SSA directly to WebAssembly. Run the same Wasm bytes in a Go application or a browser. Compilation uses Go libraries and requires no LLVM, LLD, Binaryen, cgo or subprocess toolchain.
@@ -186,7 +192,19 @@ A host supports up to 63 simultaneous guests with 255 function slots per module.
 - Buffered and unbuffered channels support blocking sends and receives, `v, ok := <-ch`, `range`, `len`, `cap`, `close` and `select` with or without `default`. Sending to a closed channel or closing a nil or closed channel raises a recoverable panic.
 - An uncaught panic ends in a Wasm trap. Engine traps, resource exhaustion and external cancellation bypass `recover`. The scheduler is cooperative and single-threaded. Preemption, full standard library coverage and incremental builds remain open.
 
+### Go 1.26.0 upstream results
+
+| Test scope | Passed / eligible | Pass rate |
+| --- | ---: | ---: |
+| Single-file runs matching expected output | 711 / 946 | 75.2% |
+| Compile-only fixtures emitting valid Wasm | 449 / 476 | 94.3% |
+| Standard library examples from bundled packages matching expected output | 392 / 524 | 74.8% |
+
+The survey applies `js/wasm` build constraints and counts missing imports as failures. The three suites measure different capabilities. No single percentage represents overall Go support. [See the breakdown, failures and per-case results](docs/compatibility.md).
+
 ## Verify
+
+To compare go2wasm with Go 1.26.0, run `sh scripts/test-go.sh`. It verifies the official source archive, checks standalone programs and compile-only fixtures, and compares standard library examples with their expected output. Set `GO2WASM_REPORT_DIR` to save the two CSV reports. This optional survey takes several minutes and runs separately from the regular tests.
 
 ```sh
 CGO_ENABLED=0 go test ./...

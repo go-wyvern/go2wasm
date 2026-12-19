@@ -1,5 +1,11 @@
 # go2wasm
 
+[![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-007D9C?logo=go&logoColor=white)](go.mod)
+[![测试与 Pages](https://img.shields.io/github/actions/workflow/status/go-wyvern/go2wasm/pages.yml?branch=main&label=tests%20%26%20Pages&logo=github)](https://github.com/go-wyvern/go2wasm/actions/workflows/pages.yml?query=branch%3Amain)
+[![Go 运行用例](https://img.shields.io/badge/Go%20testdir%20run-711%2F946-4474C1)](docs/zh-CN/compatibility.md)
+[![标准库示例](https://img.shields.io/badge/Go%20examples-392%2F524-4474C1)](docs/zh-CN/compatibility.md)
+[![在线运行](https://img.shields.io/badge/Playground-Run%20Go-654FF0?logo=webassembly&logoColor=white)](https://go-wyvern.github.io/go2wasm/play/?lang=zh)
+
 [English](README.md) · [中文文档](https://go-wyvern.github.io/go2wasm/zh-CN/)
 
 go2wasm 是一个纯 Go 编译器，提供命令行工具和 SDK，能从 Go SSA 直接生成 WebAssembly。同一份 Wasm 文件可以在 Go 应用和浏览器中运行。编译过程只使用 Go 库，无需 LLVM、LLD、Binaryen、cgo 或外部编译进程。
@@ -186,7 +192,19 @@ func step(ctx context.Context, hostFiles, guestFiles map[string][]byte) (uint64,
 - 有缓冲和无缓冲通道都支持阻塞收发、`v, ok := <-ch`、`range`、`len`、`cap`、`close` 和带或不带 `default` 的 `select`。向已关闭的通道发送数据、关闭 nil 通道或重复关闭通道都会引发可恢复的 panic。
 - 未恢复的 panic 最终触发 Wasm 陷阱。引擎陷阱、资源耗尽和外部取消无法由 `recover` 捕获。当前采用单线程协作式调度。抢占式调度、完整标准库和增量编译仍待实现。
 
+### Go 1.26.0 官方用例
+
+| 测试范围 | 通过 / 适用 | 通过率 |
+| --- | ---: | ---: |
+| 单文件运行，输出与官方结果一致 | 711 / 946 | 75.2% |
+| 仅编译，生成的 Wasm 通过校验 | 449 / 476 | 94.3% |
+| 已内置包的标准库示例，输出一致 | 392 / 524 | 74.8% |
+
+按 `js/wasm` 构建条件筛选，缺少依赖的用例计入分母。三组用例衡量不同能力，不能合并为 Go 语言覆盖率。[查看分组结果、失败原因和逐项明细](docs/zh-CN/compatibility.md)。
+
 ## 验证
+
+运行 `sh scripts/test-go.sh` 可复现 Go 1.26.0 兼容性检查。脚本下载并校验官方源码包，分别测试独立程序、只要求编译的用例和带预期输出的标准库示例。设置 `GO2WASM_REPORT_DIR` 可以保存两份 CSV 明细。完整检查需要几分钟，日常测试默认跳过。
 
 ```sh
 CGO_ENABLED=0 go test ./...

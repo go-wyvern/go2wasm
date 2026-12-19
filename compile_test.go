@@ -3,8 +3,10 @@ package go2wasm_test
 import (
 	"bytes"
 	"context"
+	"encoding/csv"
 	"fmt"
 	"go/build"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"math"
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	"github.com/go-wyvern/go2wasm"
+	"github.com/go-wyvern/go2wasm/internal/engine"
 	"github.com/go-wyvern/go2wasm/internal/stdlib"
 )
 
@@ -1366,6 +1369,27 @@ func Invalid(n int) (caught bool) {
 	gcCheck(t, m, "Concurrent", 70)
 }
 
+func TestUpstreamRecipe(t *testing.T) {
+	for _, test := range []struct {
+		source, action string
+		skip           bool
+	}{
+		{"//run\npackage main", "run", false},
+		{"\n//  compile\npackage p", "compile", false},
+		{"//go:build js && wasm && test_run && !cgo\n\n// run\npackage main", "run", false},
+		{"// run\n\n//go:build linux\n\npackage main", "run", true},
+		{"//go:build !wasm\n\n// compile\npackage p", "compile", true},
+		{"// run -race\npackage main", "run -race", false},
+		{"// errorcheck\n// run\npackage p", "errorcheck", false},
+		{"// run\npackage main\n//go:build linux", "run", false},
+	} {
+		action, excluded := upstreamRecipe([]byte(test.source))
+		if action != test.action || (excluded != "") != test.skip {
+			t.Errorf("%q: action %q, excluded by %q", test.source, action, excluded)
+		}
+	}
+}
+
 // TestUpstreamRun is an opt-in survey of trusted, single-file Go test programs.
 // GO2WASM_GO_TEST=/path/to/go/test go test -v -count=1 -run '^TestUpstreamRun$' .
 func TestUpstreamRun(t *testing.T) {
@@ -1394,41 +1418,57 @@ func TestUpstreamRun(t *testing.T) {
 	reorder.go reorder2.go shift3.go simassign.go sizeof.go slicecap.go struct0.go turing.go
 	typeswitch1.go unsafe_string.go unsafebuiltins.go utf.go varinit.go zerodivide.go
 	`)
-	target := build.Default
-	target.GOOS, target.GOARCH, target.CgoEnabled = "js", "wasm", false
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var total int
-	counts := map[string]int{}
+	// Follow Go 1.26.0 src/cmd/internal/testdir's list. Do not treat
+	// auxiliary files in *.dir as independent programs.
+	dirs := strings.Fields(`. ken chan interface internal/runtime/sys syntax dwarf
+        fixedbugs codegen abi typeparam typeparam/mdempsky arenas simd`)
+	var report [][]string
+	counts := map[string]map[string]int{"run": {}, "compile": {}}
 	passed := map[string]bool{}
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") {
-			continue
-		}
-		src, err := os.ReadFile(filepath.Join(dir, name))
+	for _, sub := range dirs {
+		root := filepath.Join(dir, sub)
+		entries, err := os.ReadDir(root)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if first, _, _ := bytes.Cut(src, []byte("\n")); string(bytes.TrimSpace(first)) != "// run" {
-			continue
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".") || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
+				continue
+			}
+			name := filepath.ToSlash(filepath.Join(sub, entry.Name()))
+			src, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			action, excluded := upstreamRecipe(src)
+			if action != "run" && action != "compile" {
+				continue
+			}
+			status, reason := "BUILD", excluded
+			if excluded == "" {
+				status, reason = upstreamCase(t, action, dir, name, src)
+			}
+			counts[action][status]++
+			passed[name] = status == "PASS"
+			if status != "PASS" {
+				t.Logf("%s %-9s %s %s", action, status, name, reason)
+			}
+			report = append(report, []string{action, name, status, reason})
 		}
-		total++
-		status, reason := upstreamCase(t, target, dir, name, src)
-		counts[status]++
-		if status == "PASS" {
-			passed[name] = true
-		} else {
-			t.Logf("%-9s %s %s", status, name, reason)
+		t.Logf("Completed %s (%d programs so far)", sub, len(report))
+	}
+	for _, action := range []string{"run", "compile"} {
+		n := counts[action]
+		var total int
+		for _, v := range n {
+			total += v
+		}
+		t.Logf("Go 1.26.0 // %s TOTAL=%d ELIGIBLE=%d %v", action, total, total-n["BUILD"], n)
+		if want := map[string]int{"run": 1006, "compile": 481}[action]; total != want {
+			t.Errorf("want %d // %s fixtures, found %d", want, action, total)
 		}
 	}
-	t.Logf("Go 1.26.0 // run  TOTAL=%d BUILD=%d IMPORT=%d COMPILE=%d TRAP=%d TIMEOUT=%d MISMATCH=%d PASS=%d",
-		total, counts["BUILD"], counts["IMPORT"], counts["COMPILE"], counts["TRAP"], counts["TIMEOUT"], counts["MISMATCH"], counts["PASS"])
-	if total != 141 {
-		t.Errorf("expected 141 top-level // run fixtures, found %d", total)
-	}
+	writeUpstreamReport(t, "testdir.csv", report)
 	for _, name := range baseline {
 		if !passed[name] {
 			t.Errorf("previously passing upstream test did not pass: %s", name)
@@ -1436,21 +1476,44 @@ func TestUpstreamRun(t *testing.T) {
 	}
 }
 
-func upstreamCase(t *testing.T, target build.Context, dir, name string, src []byte) (string, string) {
+// Only plain recipes: flags, arguments, generated tests and multi-package
+// directories require other drivers. Go's testdir evaluates header constraints
+// rather than inferring the build target from filename suffixes.
+func upstreamRecipe(src []byte) (action, excluded string) {
+	for line := range strings.Lines(string(src)) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "package ") {
+			break
+		}
+		if expr, err := constraint.Parse(line); err == nil {
+			if !expr.Eval(func(tag string) bool {
+				return tag == "js" || tag == "wasm" || tag == "gc" || tag == "test_run" ||
+					slices.Contains(build.Default.ReleaseTags, tag) ||
+					strings.HasPrefix(tag, "goexperiment.") && slices.Contains(build.Default.ToolTags, tag)
+			}) {
+				excluded = line
+			}
+		} else if action == "" {
+			action = strings.TrimSpace(strings.TrimPrefix(line, "//"))
+		}
+	}
+	return
+}
+
+func upstreamCase(t *testing.T, action, dir, name string, src []byte) (status, detail string) {
 	t.Helper()
-	match, err := target.MatchFile(dir, name)
+	// Continue the inventory even if an unsupported SSA construct panics.
+	defer func() {
+		if v := recover(); v != nil {
+			status, detail = "PANIC", fmt.Sprint(v)
+		}
+	}()
+	f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.ImportsOnly)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if !match {
-		return "BUILD", "excluded by js/wasm build constraints"
-	}
-	file, err := parser.ParseFile(token.NewFileSet(), name, src, parser.ImportsOnly)
-	if err != nil {
-		t.Fatal(err)
+		return "COMPILE", err.Error()
 	}
 	var missing []string
-	for _, imp := range file.Imports {
+	for _, imp := range f.Imports {
 		path, err := strconv.Unquote(imp.Path.Value)
 		if err != nil {
 			t.Fatal(err)
@@ -1462,19 +1525,33 @@ func upstreamCase(t *testing.T, target build.Context, dir, name string, src []by
 	if len(missing) > 0 {
 		return "IMPORT", strings.Join(missing, ", ")
 	}
-	want, err := os.ReadFile(filepath.Join(dir, strings.TrimSuffix(name, ".go")+".out"))
-	if err != nil && !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
 	e := go2wasm.New()
 	var out bytes.Buffer
 	e.Output = &out
-	mod, err := e.Compile(name, src)
+	files := map[string][]byte{name: src}
+	if action == "compile" {
+		// The standalone SDK requires an entry point even for a library.
+		// Leave the test source intact and never run its initializers.
+		files["go2wasm_probe.go"] = []byte("package " + f.Name.Name + "\nfunc Go2wasmCompileProbe() {}\n")
+	}
+	mod, err := e.CompileFiles(files)
 	if err != nil {
 		return "COMPILE", err.Error()
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
+	if action == "compile" {
+		rt := engine.NewRuntime(ctx)
+		defer rt.Close(ctx)
+		if _, err := rt.CompileModule(ctx, mod); err != nil {
+			return "INVALID", err.Error()
+		}
+		return "PASS", ""
+	}
+	want, err := os.ReadFile(filepath.Join(dir, strings.TrimSuffix(name, ".go")+".out"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
 	if _, err := e.Call(ctx, mod, "main"); err != nil {
 		if ctx.Err() != nil {
 			return "TIMEOUT", ctx.Err().Error()
@@ -1482,8 +1559,34 @@ func upstreamCase(t *testing.T, target build.Context, dir, name string, src []by
 		line, _, _ := strings.Cut(err.Error(), "\n")
 		return "TRAP", line
 	}
-	if !bytes.Equal(out.Bytes(), want) {
-		return "MISMATCH", fmt.Sprintf("got %.120q want %.120q", out.Bytes(), want)
+	if got := strings.ReplaceAll(out.String(), "\r\n", "\n"); got != string(want) {
+		return "MISMATCH", fmt.Sprintf("want %.120q, got %.120q", want, got)
 	}
 	return "PASS", ""
+}
+
+func writeUpstreamReport(t *testing.T, filename string, rows [][]string) {
+	t.Helper()
+	dir := os.Getenv("GO2WASM_REPORT_DIR")
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	header := []string{"recipe", "file", "result", "detail"}
+	if filename == "examples.csv" {
+		header[0], header[1] = "package", "example"
+	}
+	var buf bytes.Buffer
+	w := csv.NewWriter(&buf)
+	if err := w.Write(header); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WriteAll(rows); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, filename), buf.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
 }
