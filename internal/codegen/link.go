@@ -13,7 +13,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// Linked runtime ABI v2 passes wasm32 words. Verify the signatures when
+// Linked runtime ABI v3 passes wasm32 words. Verify the signatures when
 // building the host so guest builds never need to compile the runtime.
 type runtimeHelper struct {
 	name            string
@@ -292,6 +292,13 @@ func (e *emitter) indirect(c *ssa.CallCommon) error {
 	}
 	if err := e.load(c.Value); err != nil {
 		return err
+	}
+	if e.fn != nil {
+		e.Code.Op(wasm.I32Eqz)
+		e.guard(runtime.FaultNilFunc)
+		if err := e.load(c.Value); err != nil {
+			return err
+		}
 	}
 	e.helper("target")
 	e.Code.Op(wasm.CallIndirect)

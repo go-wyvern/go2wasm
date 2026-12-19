@@ -82,20 +82,20 @@ func (e *emitter) capture(i, id int) {
 
 // Evaluate function values, receivers and arguments in the submitting
 // goroutine. Each launch site gets a void trampoline in the function table.
-func taskArgs(x *ssa.Go) []ssa.Value {
-	args := x.Call.Args
-	switch x.Call.Value.(type) {
+func callArgs(c *ssa.CallCommon) []ssa.Value {
+	args := c.Args
+	switch c.Value.(type) {
 	case *ssa.Function, *ssa.Builtin:
 		return args
 	}
-	return append([]ssa.Value{x.Call.Value}, args...)
+	return append([]ssa.Value{c.Value}, args...)
 }
 
 func (e *emitter) spawn(x *ssa.Go) error {
 	e.i32(0)
 	e.i32(runtime.Ready)
 	e.helper("enqueue")
-	if err := e.environment(taskArgs(x), func() error { return e.tableHandle(e.tasks[x]) }); err != nil {
+	if err := e.environment(callArgs(&x.Call), func() error { return e.tableHandle(e.tasks[x]) }); err != nil {
 		return err
 	}
 	e.Code.Mem(wasm.I32Store, 2, 0)
@@ -105,7 +105,7 @@ func (e *emitter) spawn(x *ssa.Go) error {
 // This trampoline contains a single call. The task itself roots its
 // immutable arguments. Only the callee needs to save a continuation.
 func (e *emitter) taskEntry(x *ssa.Go) error {
-	for i, v := range taskArgs(x) {
+	for i, v := range callArgs(&x.Call) {
 		k, err := representation(v.Type())
 		if err != nil {
 			return err
@@ -117,6 +117,7 @@ func (e *emitter) taskEntry(x *ssa.Go) error {
 	if err := e.call(&ssa.Call{Call: x.Call}); err != nil {
 		return err
 	}
+	e.faultGuard()
 	for range x.Call.Signature().Results().Len() {
 		e.Code.Op(wasm.Drop)
 	}

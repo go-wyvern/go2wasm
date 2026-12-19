@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
 )
@@ -324,7 +325,7 @@ func (e *emitter) typeAssert(x *ssa.TypeAssert) error {
 	}
 	e.Code.Op(wasm.Else)
 	if !x.CommaOk {
-		e.Code.Op(wasm.Unreachable)
+		e.raise(nil, runtime.FaultAssert, 1)
 	} else if aggregate(t) {
 		if err := e.load(ssa.NewConst(nil, t)); err != nil {
 			return err
@@ -352,6 +353,11 @@ func (e *emitter) invoke(c *ssa.CallCommon) error {
 	desc, err := e.descriptor(c.Value)
 	if err != nil {
 		return err
+	}
+	if e.fn != nil {
+		e.local(wasm.LocalGet, desc)
+		e.Code.Op(wasm.I32Eqz)
+		e.guard(runtime.FaultNil)
 	}
 	handle := e.lookupMethod(desc, c.Method)
 	results := make([]int, len(sig.Results))

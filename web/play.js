@@ -49,6 +49,12 @@ func Count(start int32) int32 {
 `]
 }
 
+// These examples use the same Go files as the CLI and native tests.
+const sourceExamples = new Map([
+  ['walk', ['Walk', 2]],
+  ['unwind', ['Timeout', 0]],
+])
+
 const source = $('source')
 const empty = '—'
 let files, current, binary, controller
@@ -91,7 +97,7 @@ function position() {
 // nodes and fixed token classes, including when the file came from disk.
 function highlight() {
   const code = source.value
-  const tokens = /(?<comment>\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(?<str>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60[^\x60]*\x60)|(?<kw>\b(?:func|package|if|else|for|range|map|import|type|interface|struct|var|const|return|go|switch|case|break|continue|default)\b)|(?<typ>\b(?:u?int(?:8|16|32|64)?|float32|float64|complex64|complex128|string|rune|comparable|any|byte|bool|nil|true|false)\b)|(?<num>\b\d+(?:\.\d+)?\b)|(?<fn>\b\w+(?=\())/g
+  const tokens = /(?<comment>\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(?<str>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60[^\x60]*\x60)|(?<kw>\b(?:func|package|if|else|for|range|map|import|type|interface|struct|var|const|return|defer|go|switch|case|break|continue|default)\b)|(?<typ>\b(?:u?int(?:8|16|32|64)?|float32|float64|complex64|complex128|string|rune|comparable|any|byte|bool|nil|true|false)\b)|(?<num>\b\d+(?:\.\d+)?\b)|(?<fn>\b\w+(?=\())/g
   const fragment = document.createDocumentFragment()
   let offset = 0
   for (const token of code.matchAll(tokens)) {
@@ -142,17 +148,20 @@ function openProject(input, name, wasm) {
 }
 
 async function example(key) {
-  if (key === 'wasm' || key === 'walk') {
+  const preset = sourceExamples.get(key)
+  if (key === 'wasm' || preset) {
     busy(true)
     try {
-      const file = key === 'walk' ? 'walk.go.txt' : 'calc.wasm'
+      const file = preset ? `${key}.go.txt` : 'calc.wasm'
       const response = await fetch('./' + file)
       if (!response.ok) throw new Error(`${file} (HTTP ${response.status})`)
-      if (key === 'walk') {
+      if (preset) {
+        const [entry, arg] = preset
         const code = await response.text()
-        $('entry').value = 'Walk'
-        $('args').value = '2'
-        openProject({ 'walk.go': code }, 'walk.go')
+        const name = `${key}.go`
+        $('entry').value = entry
+        $('args').value = arg
+        openProject({ [name]: code }, name)
         return
       }
       const data = new Uint8Array(await response.arrayBuffer())
@@ -278,4 +287,7 @@ $('execute').onsubmit = async event => {
 
 const initial = new URLSearchParams(location.search).get('example')
 example('squares')
-if (initial === 'wasm' || initial === 'walk') example(initial)
+if (initial === 'wasm' || sourceExamples.has(initial)) {
+  $('language').href += '&example=' + initial
+  example(initial)
+}

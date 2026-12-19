@@ -12,6 +12,7 @@ import (
 
 type emitter struct {
 	wasm.Function
+	unwindState
 	*program
 	locals            map[ssa.Value]int
 	tuples            map[ssa.Value][]int
@@ -86,6 +87,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 			e.locals[v] = id
 		}
 	}
+	e.prepareUnwind(fn)
 	if e.suspends[fn] {
 		e.live = append(append([]byte{}, e.Params...), e.Locals...)
 	}
@@ -114,6 +116,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 			e.set(i)
 		}
 	}
+	e.enterUnwind()
 	e.captures(fn)
 	return e.blocks(fn)
 }
@@ -155,9 +158,27 @@ func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error
 	switch x := inst.(type) {
 	case *ssa.Go:
 		return e.spawn(x)
+	case *ssa.Defer:
+		return e.pushDefer(x)
+	case *ssa.RunDefers:
+		if e.handles() {
+			e.runDefers(e.current+1, 0)
+		}
+		return nil
+	case *ssa.Panic:
+		return e.raise(x.X, 0, 0)
 	case *ssa.Phi:
 		return nil
 	case *ssa.Return:
+		// If only a synthetic yield closure contains defer, SSA may omit
+		// RunDefers in the enclosing function. Drain the shared list and
+		// reload the result cells in its recovery block before returning.
+		if e.sharedHead && block != e.fn.Recover {
+			e.deferHead()
+			e.Code.Op(wasm.If, wasm.Empty)
+			e.runDefers(e.starts[e.fn.Recover.Index], 1)
+			e.Code.Op(wasm.End)
+		}
 		for _, v := range x.Results {
 			if err := e.load(v); err != nil {
 				return err

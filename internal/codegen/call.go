@@ -10,6 +10,10 @@ import (
 )
 
 func (e *emitter) helper(name string) {
+	switch name {
+	case "index", "asArray", "subSlice", "subString", "makeSlice", "appendSlice", "mapSlot", "interfaceEqual", "concatString", "cloneBytes", "runesFromString", "stringFromRunes":
+		e.checkFault = true
+	}
 	id, ok := e.helpers[name]
 	if !ok {
 		panic("codegen: missing runtime helper " + name)
@@ -21,7 +25,22 @@ func (e *emitter) helper(name string) {
 func (e *emitter) call(x *ssa.Call) error {
 	c := x.Common()
 	if b, ok := c.Value.(*ssa.Builtin); ok {
-		if b.Name() == "ssa:wrapnilchk" {
+		switch b.Name() {
+		case "ssa:deferstack":
+			if !e.handles() {
+				return fmt.Errorf("missing defer stack in %s", e.fn)
+			}
+			e.i32(4)
+			e.helper("alloc")
+			e.set(e.head)
+			e.local(wasm.LocalGet, e.head)
+			return nil
+		case "recover":
+			e.recoverValue()
+			return nil
+		case "panic":
+			return e.raise(c.Args[0], 0, 0)
+		case "ssa:wrapnilchk":
 			return e.checkedPointer(c.Args[0])
 		}
 		return e.builtin(b.Name(), c.Args)

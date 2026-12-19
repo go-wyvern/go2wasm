@@ -22,6 +22,9 @@ func concatString(a, b uint32) uint32 {
 		return a
 	}
 	out := makeSlice(n+m, n+m, 1)
+	if out == 0 {
+		return 0
+	}
 	move(load(out), load(a), n)
 	move(load(out)+n, load(b), m)
 	return out
@@ -30,13 +33,17 @@ func concatString(a, b uint32) uint32 {
 func cloneBytes(s uint32) uint32 {
 	n := load(s + 4)
 	out := makeSlice(n, n, 1)
+	if out == 0 {
+		return 0
+	}
 	move(load(out), load(s), n)
 	return out
 }
 
 func subString(s, lo, hi uint32) uint32 {
 	if lo > hi || hi > load(s+4) {
-		trap()
+		store(fault, faultSlice)
+		return 0
 	}
 	if hi == lo {
 		return 0
@@ -107,6 +114,9 @@ func runesFromString(s uint32) uint32 {
 		i += w
 	}
 	out := makeSlice(count, count, 4)
+	if out == 0 {
+		return 0
+	}
 	q := load(out)
 	for i := uint32(0); i < n; {
 		r, w := decodeRune(p+i, n-i)
@@ -146,6 +156,9 @@ func encodeRune(p, r uint32) uint32 {
 func stringFromRunes(s uint32) uint32 {
 	p, n := load(s), load(s+4)
 	out := makeSlice(0, n, 4)
+	if out == 0 {
+		return 0
+	}
 	q := load(out)
 	var size uint32
 	for i := uint32(0); i < n; i++ {

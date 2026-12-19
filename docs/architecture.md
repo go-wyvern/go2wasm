@@ -39,7 +39,8 @@ go2wasm/
 │   ├── language/       generics, UTF-8, maps and complex arithmetic
 │   ├── link/           shared counter and script callbacks
 │   ├── memory/         interior pointers, slices, GC and bounds checks
-│   └── standalone/     native Go and Wasm comparison
+│   ├── standalone/     native Go and Wasm comparison
+│   └── unwind/         recover a panic and update a named result
 └── docs/               English and Chinese guides, GitHub Pages
 ```
 
@@ -71,6 +72,7 @@ The backend visits dependencies before their importers, gathers functions and gl
 | `codegen/call.go` and `link.go` | Emit direct and indirect calls, imports and event entry points. |
 | `codegen/interface.go` | Box values, look up methods and check type assertions. |
 | `codegen/closure.go` | Store and restore captured values. |
+| `codegen/unwind.go`, `runtime/panic.go` and `runtime/fault.go` | Capture deferred calls, unwind frames, propagate panic values and resume after recovery. |
 | `codegen/suspend.go` and `runtime/events.go` | Identify calls that may suspend, save their call chain and resume tasks on events. |
 | `codegen/memory.go` and `slice.go` | Compute addresses, check bounds, load, store and slice values. |
 | `codegen/string.go` and `runtime/strings.go` | Pool literals, iterate UTF-8 and convert strings. |
@@ -115,11 +117,23 @@ Standalone modules export public Go functions and the main package entry point. 
 | Function | A 32-bit tagged table handle for a named function, or an environment address for a closure. The environment stores a handle and captures. |
 | Linear memory | The first 256 bytes hold reserved zeros and metadata, followed by static data, a 256 KiB shadow stack and the heap. The instance limit is 256 MiB. |
 
-Programs can allocate with `new` and `make` and manipulate slices with `append`, `copy` and `clear`. Growth copies existing elements. Overlapping copies use `memory.copy`. Nil dereferences, invalid indices and slice bounds, and exhausted memory cause Wasm traps. Discard an externally managed instance after a trap because normal stack cleanup can be interrupted.
+Programs can allocate with `new` and `make` and manipulate slices with `append`, `copy` and `clear`. Growth copies existing elements. Overlapping copies use `memory.copy`. Nil dereferences and invalid indices or slice bounds can be recovered. Memory exhaustion traps. Discard an externally managed instance after a trap because normal stack cleanup can be interrupted.
 
 Static strings, complex numbers and composite key layouts occupy a passive Wasm data segment. Startup copies it into static storage with `memory.init` and relocates string pointers. Each guest uses its own host-assigned base. When a host retains a guest string, its interior pointer keeps the backing bytes alive after unload.
 
-Hashing and equality share a key layout. They ignore padding and blank fields, treat the two zero signs as equal and keep NaNs unequal to themselves. Writing a nil map or using an unhashable dynamic key traps. There is no `recover` yet. The CLI and JavaScript entry points still accept Wasm scalars. Use strings and maps inside a module or between a host and guest sharing memory.
+Hashing and equality share a key layout. They ignore padding and blank fields, treat the two zero signs as equal and keep NaNs unequal to themselves. Writing a nil map or using an unhashable dynamic key raises a recoverable Go panic. The CLI and JavaScript entry points still accept Wasm scalars. Use strings and maps inside a module or between a host and guest sharing memory.
+
+### Deferred calls, unwinding and recovery
+
+1. **Registration** captures the function, receiver and evaluated arguments in a GC-traced record at each `ssa.Defer`. Loop iterations create separate records. A synthetic yield closure for a function iterator shares the surrounding function’s list.
+2. **Normal return** sets result variables before `ssa.RunDefers` executes the list in reverse registration order. The final loads see any changes to named results.
+3. **Panic** branches past the remaining body and drains the list. A transient word in shared memory carries the panic across a return, including across linked modules. Each handling frame retains its own panic cell. Recovering an inner panic locally preserves the outer one.
+4. **Recovery** allows a directly deferred function to consume the current panic once. A regular helper it calls sees `nil`. The remaining defers run, then the SSA `Recover` block reads the results. The failed operation is never retried.
+5. **Suspension** through `event.Wait` saves the current record, recovery permission and program counter. GC traces them like any other suspended locals. Unrelated events can run before the suspended call continues.
+
+Bounds errors, nil dereferences, integer division by zero, negative shifts, invalid map operations and failed single-result type assertions produce values implementing `runtime.Error`. `panic(nil)` produces a `*runtime.PanicNilError`. A typed nil pointer retains its type. Failed assertions use `*runtime.TypeAssertionError` with simplified diagnostic text.
+
+**Recovery boundary.** Recovery is local to a task’s call chain. An uncaught panic traps after cleanup and the SDK reports an execution error. Memory or stack exhaustion, stale handles, cancellation and engine traps bypass recovery and can interrupt cleanup. Full native Go panic tracebacks are unavailable.
 
 ### Object lifetime and collection
 
@@ -201,13 +215,13 @@ The host and every guest have separate Wasm instances. All instances refer to on
 
 | Stage | Implementation |
 |---|---|
-| Build the host | The `go2wasm.link` custom section holds ABI v2, the Go import path, public function, method and type declarations, and a contract fingerprint. |
+| Build the host | The `go2wasm.link` custom section holds ABI v3, the Go import path, public function, method and type declarations, and a contract fingerprint. |
 | Build the guest | Type check against the saved contract. The Go import path defaults to `host` and can be set with `-hostpath` or `engine.HostPath`. The Wasm import namespace remains `host`. |
 | Load | Check the contract and resolve imports. Each guest receives its own globals, event queue and table slots. Global addresses are relative to that guest's base. |
 | Call | A direct method call passes the receiver first. Interface calls look up a method handle by ID, validate the slot and instance generation and use `call_indirect`. |
 | Unload | Clear the guest's queue, table entries and static root, then collect. Objects still reachable from the host or another guest survive. Stale callbacks trap after slot reuse. |
 
-**Rebuild both host and guest when upgrading from ABI v1.** Body-only changes preserve the ABI v2 contract. Named types exposed in public host declarations must be defined in the host package. Direct references to named types in other source packages are unsupported.
+**Rebuild both host and guest when upgrading from ABI v1 or v2.** Body-only changes preserve the ABI v3 contract. Named types exposed in public host declarations must be defined in the host package. Direct references to named types in other source packages are unsupported.
 
 ### How a callback waits for an event
 
@@ -354,7 +368,7 @@ b.__go2wasm_close()
 
 ### Limits and lifecycle
 
-- The group shares a 256 MiB linear memory limit. Up to 63 guests can run at once. Each module has 255 usable function slots, including public host functions and methods.
+- The group shares a 256 MiB linear memory limit. Up to 63 guests can run at once. Each module has 255 usable function slots, including public host functions, methods and runtime error methods.
 - The Go SDK serializes calls, loading and unloading. Incompatible imports leave the existing host usable. A trap or interruption during execution closes the group. In a browser, discard the group after a trap.
 - The Go SDK reuses the last detached VM for identical bytes, allocates fresh globals and repeats initialization. wazero 1.10.1 retains references to table participants. Reloading different binaries can increase Go process memory until the host closes. Linear memory figures exclude engine overhead.
 
@@ -381,6 +395,18 @@ CGO_ENABLED=0 go test -v -count=1 -run 'Test(GC|Memory)' . ./examples/memory
 CGO_ENABLED=0 go test -run '^$' -bench . -count=3 ./examples/standalone
 ```
 
+### 6.2 Unwinding checks
+
+[Open Timeout](https://go-wyvern.github.io/go2wasm/play/?example=unwind). When the input is `0`, a helper panics. The last registered function recovers and supplies `5`. The first multiplies by `1000`, producing `5000`. For `2`, a normal return gives `2000`. The browser and CLI share `examples/unwind/main.go`.
+
+```sh
+go test ./examples/unwind
+go test -run 'Test(CompileDefers|CompileRangeDefers|NestedPanic|PanicGC|RuntimeRecovery|LinkUnwind|LinkSuspendDuringUnwind)' .
+go run ./cmd/go2wasm run -func Timeout ./examples/unwind 0
+go run ./cmd/go2wasm build -o unwind.wasm ./examples/unwind
+go run ./cmd/go2wasm run -func Timeout unwind.wasm 2
+```
+
 ### 6.1 Language checks
 
 The [playground](https://go-wyvern.github.io/go2wasm/play/?example=walk) and CLI use the same file, `examples/language/main.go`. One pass through the path moves 3 units horizontally and 1 vertically. After two passes the squared distance is `6² + 2² = 40`. Three passes give `90`. The test compares five inputs with native Go. The browser test also checks that loading saved Wasm skips compiler downloads.
@@ -391,8 +417,6 @@ go run ./cmd/go2wasm run -func Walk ./examples/language 2
 go run ./cmd/go2wasm build -o walk.wasm ./examples/language
 go run ./cmd/go2wasm run -func Walk walk.wasm 3
 ```
-
-When upgrading, rebuild the host before using a guest with the new value types. Phase 6.1 extends ABI v2 with imports for strings, maps and interface equality. Older hosts lack the corresponding exports.
 
 ### Phase 5 browser checks
 

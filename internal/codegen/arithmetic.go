@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 
+	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
 )
@@ -113,6 +114,14 @@ func (e *emitter) binary(x *ssa.BinOp) error {
 	}
 	u := unsigned(x.X.Type())
 	op := x.Op
+	if e.fn != nil && (op == token.QUO || op == token.REM) && (t == wasm.I32 || t == wasm.I64) {
+		if err := e.load(x.Y); err != nil {
+			return err
+		}
+		e.integer(t, 0)
+		e.Code.Op(opcode(token.EQL, t, false))
+		e.guard(runtime.FaultDivide)
+	}
 	switch op {
 	case token.SHL, token.SHR:
 		return e.shift(x, t, u)
@@ -178,7 +187,8 @@ func (e *emitter) shift(x *ssa.BinOp, t byte, u bool) error {
 			return err
 		}
 		e.integer(count, 0)
-		e.Code.Op(opcode(token.LSS, count, false), wasm.If, wasm.Empty, wasm.Unreachable, wasm.End) // trap on a negative count
+		e.Code.Op(opcode(token.LSS, count, false))
+		e.guard(runtime.FaultShift)
 	}
 	if err := e.load(x.Y); err != nil {
 		return err

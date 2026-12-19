@@ -241,6 +241,16 @@ func TestLinkCompatibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	h = openHost(t, updated)
+	// A v2 participant cannot propagate a panic over the shared stack.
+	legacy := func(m []byte) []byte {
+		return bytes.Replace(m, []byte(`"version":3`), []byte(`"version":2`), 1)
+	}
+	if _, err := e.CompileGuest(files(guestSource), legacy(host)); err == nil || !strings.Contains(err.Error(), "ABI v3") {
+		t.Fatalf("old host contract: %v", err)
+	}
+	if _, err := h.Load(ctx, legacy(guest)); err == nil || !strings.Contains(err.Error(), "ABI v3") {
+		t.Fatalf("old guest contract: %v", err)
+	}
 	// Simulate a missing function import with an otherwise intact contract.
 	bad := bytes.Replace(guest, []byte("NewCell"), []byte("OldCell"), 1)
 	if _, err := h.Load(ctx, bad); err == nil {
@@ -815,5 +825,184 @@ func Total() int32{return total}`), host)
 			t.Fatal(err)
 		}
 		checkCall(t, g, "Total", uint64(step[1]))
+	}
+}
+
+// Panic payloads, pending arguments and named results can belong to
+// different modules. Exercise both directions on the same shared heap.
+func TestLinkUnwind(t *testing.T) {
+	e := New()
+	host, err := e.CompileHost(files(`package host
+import "runtime"
+type Fault struct { Code int32 }
+func Collect(){ runtime.GC() }
+func Fail(code int32){
+    defer Collect()
+    panic(&Fault{code})
+}
+func Catch(callback func()) (code int32) {
+    defer func(){
+        runtime.GC()
+        code = recover().(*Fault).Code
+    }()
+    callback()
+    return -1
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := e.CompileGuest(files(`package main
+import ("host"; "github.com/go-wyvern/go2wasm/event")
+var trace int32
+func Trace() int32 { return trace }
+func FromHost(code int32) (n int32) {
+    defer func(){ n++ }()
+    defer func(){
+        host.Collect()
+        n = recover().(*host.Fault).Code
+    }()
+    host.Fail(code)
+    return -1
+}
+func FromCallback(code int32) int32 {
+    return host.Catch(func(){
+        defer host.Collect()
+        panic(&host.Fault{Code:code})
+    }) + 1
+}
+func mark(n *int32) { trace = trace*10 + *n }
+func record() {
+    host.Collect()
+    trace = recover().(*host.Fault).Code
+}
+func Setup(){
+    event.Once(1,func(){
+        n:=int32(2)
+        defer mark(&n)
+        defer record()
+        host.Fail(int32(event.Wait(2)))
+        trace = -1
+    })
+}
+func Fail(){ host.Fail(7) }`), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	h := openHost(t, host)
+	g := loadGuest(t, h, guest)
+	top, _ := h.mod.Memory().ReadUint32Le(runtime.ShadowTop)
+	checkCall(t, g, "FromHost", 42, 41)
+	checkCall(t, g, "FromCallback", 43, 42)
+	if _, err := g.Call(ctx, "Setup"); err != nil {
+		t.Fatal(err)
+	}
+	// A yield must keep both deferred calls pending. An unrelated event
+	// cannot trigger them, and resuming a completed task cannot repeat them.
+	for _, step := range [][2]uint32{{1, 0}, {9, 0}, {2, 42}, {2, 42}} {
+		if _, err := h.Call(ctx, "Collect"); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Dispatch(ctx, step[0], 4); err != nil {
+			t.Fatal(err)
+		}
+		checkCall(t, g, "Trace", uint64(step[1]))
+	}
+	if after, _ := h.mod.Memory().ReadUint32Le(runtime.ShadowTop); after != top {
+		t.Fatalf("unwind leaked a shadow frame: %d -> %d", top, after)
+	}
+	if err := g.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	other := loadGuest(t, h, guest)
+	checkCall(t, other, "Trace", 0)
+	checkCall(t, other, "FromHost", 45, 44)
+	if _, err := other.Call(ctx, "Fail"); err == nil || h.rt != nil || other.mod != nil {
+		t.Fatalf("uncaught panic did not close the shared group: %v", err)
+	}
+}
+
+func TestLinkInitPanic(t *testing.T) {
+	e := New()
+	host, err := e.CompileHost(files("package host; func Fail(){ panic(9) }"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := e.CompileGuest(files(`package main
+import "host"
+func init(){host.Fail()}
+func main(){}`), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, host)
+	if _, err := h.Load(t.Context(), guest); err == nil || h.rt != nil {
+		t.Fatalf("uncaught initializer panic did not close the shared group: %v", err)
+	}
+}
+
+// A panic may be parked in a deferred call while another event runs.
+// Resuming must not call the deferred function from the beginning.
+func TestLinkSuspendDuringUnwind(t *testing.T) {
+	e := New()
+	host, err := e.CompileHost(files(`package host
+import ("runtime"; "github.com/go-wyvern/go2wasm/event")
+func Collect(){runtime.GC()}
+func Pause(){event.Wait(2)}
+func Catch(callback func()) (v int32){
+	defer func(){
+		Pause()
+		runtime.GC()
+		v=recover().(int32)
+	}()
+	callback()
+	return -1
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := e.CompileGuest(files(`package main
+import ("host"; "github.com/go-wyvern/go2wasm/event")
+var n int32
+func Value() int32{return n}
+func Setup(){
+	event.Once(1,func(){
+		defer func(){n++}()
+		defer func(){
+			n+=10
+			event.Wait(4)
+			host.Collect()
+			n+=recover().(int32)
+		}()
+		n=host.Catch(func(){panic(int32(7))})
+		panic(int32(80))
+	})
+	event.On(3,func(){
+		defer func(){if recover()!=nil{n=-1}}()
+		n++
+	})
+}`), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	h := openHost(t, host)
+	g := loadGuest(t, h, guest)
+	if _, err := g.Call(ctx, "Setup"); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range [][2]uint32{{1, 0}, {3, 1}, {2, 17}, {3, 18}, {4, 99}, {4, 99}} {
+		if _, err := h.Call(ctx, "Collect"); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Dispatch(ctx, step[0], 0); err != nil {
+			t.Fatal(err)
+		}
+		checkCall(t, g, "Value", uint64(step[1]))
+		for _, addr := range []uint32{runtime.Handlers, runtime.Recovering, runtime.Pending, runtime.Fault} {
+			if v, _ := h.mod.Memory().ReadUint32Le(addr); v != 0 {
+				t.Fatalf("event %d left %d at %d", step[0], v, addr)
+			}
+		}
 	}
 }

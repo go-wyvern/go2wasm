@@ -20,6 +20,8 @@ import (
 
 type program struct {
 	root               *ssa.Package
+	panicFn            *ssa.Function
+	deferSites         map[*ssa.Function][]*ssa.Defer
 	hostPath           string
 	table              bool
 	exports            map[*ssa.Function]string
@@ -97,7 +99,10 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 		m.TableSize = runtime.TableSize
 	}
 	packages := p.packages()
-	funcs := p.functions(packages)
+	funcs, err := p.functions(packages)
+	if err != nil {
+		return m, err
+	}
 	if len(p.exports) == 0 && contract.Kind != linker.Host {
 		return m, fmt.Errorf("package has no exported function or main entry point")
 	}

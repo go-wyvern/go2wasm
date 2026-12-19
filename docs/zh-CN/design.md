@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-**第六阶段 6.1 扩展了 SSA 直出后端。** [路径计数示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=walk)同时使用 UTF-8、泛型函数、map 和复数运算。编译器先按具体类型实例化，再生成 Wasm。CLI、SDK 与浏览器共用这条路径。 [在线编辑器](https://go-wyvern.github.io/go2wasm/play/?lang=zh)通过 JavaScript SDK 调用 Web Worker 编译程序，再由独立的 Worker 执行。已有 Wasm 时，即使首次访问页面也能跳过编译器下载。动态链接采用 ABI v2，从 v1 升级时请同时重新构建宿主和脚本。
+**6.2 支持异常展开和恢复。** [在线示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=unwind)在参数无效时触发 `panic`，用 `recover` 选择默认值。编译器把延迟调用、结果变量更新和恢复分支直接生成为 Wasm 控制流。浏览器在一个 Worker 中编译，在另一个 Worker 中执行，加载已有文件时跳过编译。动态链接采用 ABI v3，升级时请重建宿主和脚本。
 
 ## 一、要解决的问题
 
@@ -139,6 +139,6 @@ CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
 
 目标为 wasm32。`int`、`uint`、`uintptr` 和指针占 32 位。独立模式下，Go SDK 每次调用都会创建新实例，对外参数和返回值建议使用固定位宽的标量。链接模式下，宿主和脚本可共享指针、切片以及闭包捕获的对象。外部程序单独保存的地址不会自动成为 GC 根。
 
-支持 `runtime.GC()` 和自动回收。当前只支持 Go 语言子集。宿主公开接口中的命名类型需要在宿主包内定义。编译器不会联网下载包，也不保证兼容完整标准库。事件按调用顺序协作执行。宿主公开声明须使用具体签名。尚未支持抢占式调度、channel、`select`、`defer`、`panic`/`recover` 或增量编译。遇到不支持的代码时，编译器直接报错，不会切换到其他后端。
+支持 `runtime.GC()` 和自动回收。当前只支持 Go 语言子集。宿主公开接口中的命名类型需要在宿主包内定义。编译器不会联网下载包，也不保证兼容完整标准库。事件按调用顺序协作执行。宿主公开声明须使用具体签名。尚未支持抢占式调度、channel、`select` 或增量编译。遇到不支持的代码时，编译器直接报错，不会切换到其他后端。
 
 使用第三方 Wasm 产物时，需要单独验证契约与互操作性。

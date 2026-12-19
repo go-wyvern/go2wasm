@@ -11,6 +11,7 @@ import (
 // this fact to callers, including mutually recursive components.
 func (p *program) findSuspensions(funcs []*ssa.Function) {
 	p.suspends = make(map[*ssa.Function]bool)
+	p.deferSites = make(map[*ssa.Function][]*ssa.Defer)
 	callers := map[*ssa.Function][]*ssa.Function{}
 	var pending []*ssa.Function
 	mark := func(f *ssa.Function) {
@@ -22,22 +23,32 @@ func (p *program) findSuspensions(funcs []*ssa.Function) {
 	for _, fn := range funcs {
 		for _, b := range fn.Blocks {
 			for _, i := range b.Instrs {
-				call, ok := i.(*ssa.Call)
-				if !ok {
+				caller := fn
+				switch call := i.(type) {
+				case *ssa.Defer:
+					// A range-over-function yield closure registers on its
+					// enclosing function's stack. That owner will make the call.
+					caller = deferOwner(call)
+					p.deferSites[caller] = append(p.deferSites[caller], call)
+				case *ssa.Call:
+				default:
 					continue
 				}
-				switch f := call.Call.Value.(type) {
-				case *ssa.Builtin:
-				case *ssa.Function:
-					callers[f] = append(callers[f], fn)
-					if f.Blocks == nil && f.Pkg != nil {
-						path := f.Pkg.Pkg.Path()
-						if path == p.hostPath || path == frontend.EventPath && f.Name() == "Wait" {
-							mark(f)
-						}
+				c := i.(ssa.CallInstruction).Common()
+				if _, ok := c.Value.(*ssa.Builtin); ok {
+					continue
+				}
+				f := c.StaticCallee()
+				if f == nil {
+					mark(caller)
+					continue
+				}
+				callers[f] = append(callers[f], caller)
+				if f.Blocks == nil && f.Pkg != nil {
+					path := f.Pkg.Pkg.Path()
+					if path == p.hostPath || path == frontend.EventPath && f.Name() == "Wait" {
+						mark(f)
 					}
-				default:
-					mark(fn)
 				}
 			}
 		}
@@ -55,14 +66,15 @@ func (e *emitter) canSuspend(i ssa.Instruction) bool {
 	if !ok || e.suspends == nil {
 		return false
 	}
-	switch f := c.Call.Value.(type) {
-	case *ssa.Builtin:
+	return e.callSuspends(&c.Call)
+}
+
+func (e *emitter) callSuspends(c *ssa.CallCommon) bool {
+	if _, ok := c.Value.(*ssa.Builtin); ok {
 		return false
-	case *ssa.Function:
-		return e.suspends[f]
-	default:
-		return true
 	}
+	fn := c.StaticCallee()
+	return fn == nil || e.suspends[fn]
 }
 
 func (e *emitter) phase(phase int) {
@@ -102,6 +114,11 @@ func (e *emitter) unwind(pc int) {
 		e.Code.Mem(op, align, 8+i*8)
 	}
 	e.leaveFrame()
+	e.zeroReturn()
+	e.Code.Op(wasm.End)
+}
+
+func (e *emitter) zeroReturn() {
 	for _, t := range e.Results {
 		switch t {
 		case wasm.F32:
@@ -112,10 +129,13 @@ func (e *emitter) unwind(pc int) {
 			e.integer(t, 0)
 		}
 	}
-	e.Code.Op(wasm.Return, wasm.End)
+	e.Code.Op(wasm.Return)
 }
 
 func (e *emitter) leaveFrame() {
+	if e.handles() {
+		e.handlers(-1)
+	}
 	if e.guest {
 		e.i32(runtime.Owner)
 		e.local(wasm.LocalGet, e.caller)

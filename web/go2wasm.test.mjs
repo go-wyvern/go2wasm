@@ -106,6 +106,18 @@ func Spin() { for {} }` },
   assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(Uint8Array.from(walk.bytes))), [])
   await workers(page)
 
+  // A recovered panic must leave the instance usable for normal returns
+  // and later panics. Check both orders across a cold reload.
+  const unwind = await page.evaluate(async source => {
+    const session = await sdk.run({ files: { 'unwind.go': source }, entry: 'Timeout', args: [0] })
+    const values = [session.result, await session.call('Timeout', 2), await session.call('Timeout', 61)]
+    session.stop()
+    return { values, bytes: Array.from(session.wasm) }
+  }, await readFile(join(dist, 'unwind.go.txt'), 'utf8'))
+  assert.deepEqual(unwind.values, [5000, 2000, 5000])
+  assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(Uint8Array.from(unwind.bytes))), [])
+  await workers(page)
+
   const pair = await page.evaluate(async () => {
     const host = await sdk.compile({ mode: 'host', hostPath: 'example.org/host',
       files: { 'host.go': `package host
@@ -161,6 +173,15 @@ func Count() int32 { return count }` } })
   }, walk.bytes), 90)
   await workers(cold)
   console.log('Walk(2) = 40 from source, Walk(3) = 90 from saved Wasm')
+
+  assert.deepEqual(await cold.evaluate(async bytes => {
+    const session = await sdk.run({ wasm: Uint8Array.from(bytes), entry: 'Timeout', args: [60] })
+    const values = [session.result, await session.call('Timeout', -1), await session.call('Timeout', 1)]
+    session.stop()
+    return values
+  }, unwind.bytes), [60000, 5000, 1000])
+  await workers(cold)
+  console.log('Timeout recovered across calls from source and saved Wasm')
 
   await assert.rejects(cold.evaluate(() => sdk.run({
     wasm: new Uint8Array([1]), files: { 'main.go': 'package main; func main() {}' },

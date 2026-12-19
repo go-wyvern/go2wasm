@@ -22,7 +22,8 @@ func nonnull(p uint32) uint32 {
 
 func index(base, length, i, stride uint32) uint32 {
 	if i >= length {
-		trap()
+		store(fault, faultBounds)
+		return 0
 	}
 	return base + i*stride
 }
@@ -44,7 +45,8 @@ func header(p, base, length, capacity uint32) uint32 {
 
 func makeSlice(length, capacity, stride uint32) uint32 {
 	if length > capacity || capacity > 0x7fffffff || (stride != 0 && capacity > (heapMax-16)/stride) {
-		trap()
+		store(fault, faultMakeSlice)
+		return 0
 	}
 	// Allocate the header and storage together. Keep the data 8-byte aligned
 	// and return an interior pointer even for make([]T, 0).
@@ -58,7 +60,8 @@ func makeSlice(length, capacity, stride uint32) uint32 {
 
 func subSlice(base, capacity, lo, hi, max, stride uint32) uint32 {
 	if lo > hi || hi > max || max > capacity {
-		trap()
+		store(fault, faultSlice)
+		return 0
 	}
 	if base == 0 {
 		return 0
@@ -71,7 +74,8 @@ func subSlice(base, capacity, lo, hi, max, stride uint32) uint32 {
 
 func asArray(s, length uint32) uint32 {
 	if load(s+4) < length {
-		trap()
+		store(fault, faultSlice)
+		return 0
 	}
 	return load(s)
 }
@@ -96,7 +100,8 @@ func appendSlice(dst, src, stride uint32) uint32 {
 		return dst
 	}
 	if n+add > 0x7fffffff {
-		trap()
+		store(fault, faultMakeSlice)
+		return 0
 	}
 	capacity := load(dst + 8)
 	var out uint32
@@ -108,6 +113,9 @@ func appendSlice(dst, src, stride uint32) uint32 {
 			capacity = n + add
 		}
 		out = makeSlice(n+add, capacity, stride)
+		if out == 0 {
+			return 0
+		}
 		move(load(out), load(dst), n*stride)
 	}
 	// memory.copy preserves Go's overlapping append semantics.

@@ -16,10 +16,15 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 		e.starts[b.Index] = e.cases
 		e.cases++
 		for _, i := range b.Instrs {
-			if e.canSuspend(i) {
+			_, drain := i.(*ssa.RunDefers)
+			if e.canSuspend(i) || (drain && e.handles()) {
 				e.cases++
 			}
 		}
+	}
+	if e.handles() {
+		e.drain = e.cases
+		e.cases += 1 + len(e.sites)
 	}
 	n := e.cases
 	dispatch := n > 1 || len(fn.Blocks[0].Succs) > 0
@@ -58,9 +63,24 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 			if err := e.instruction(block, inst); err != nil {
 				return fmt.Errorf("block %d, %s: %w", block.Index, inst, err)
 			}
+			e.faultGuard()
 			if split {
 				e.unwind(e.current)
 			}
+			if call, ok := inst.(*ssa.Call); ok {
+				if _, builtin := call.Call.Value.(*ssa.Builtin); !builtin {
+					e.checkCall()
+				}
+			}
+			if _, drain := inst.(*ssa.RunDefers); drain && e.handles() {
+				e.Code.Op(wasm.End)
+				e.current++
+			}
+		}
+	}
+	if e.handles() {
+		if err := e.deferCases(); err != nil {
+			return err
 		}
 	}
 	if dispatch {

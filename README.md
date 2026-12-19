@@ -4,11 +4,11 @@
 
 go2wasm is a pure Go compiler, CLI and SDK that translates Go SSA directly to WebAssembly. Run the same Wasm bytes in a Go application or a browser. Compilation uses Go libraries and requires no LLVM, LLD, Binaryen, cgo or subprocess toolchain.
 
-**Phase 6.1.** Open the [playground](https://go-wyvern.github.io/go2wasm/play/) and click Run to compile Go and execute it in your browser. You can also [try a saved module](https://go-wyvern.github.io/go2wasm/play/?example=wasm) without downloading the compiler.
+**Phase 6.2.** Open the [playground](https://go-wyvern.github.io/go2wasm/play/) and click Run to compile Go and execute it in your browser. You can also [try a saved module](https://go-wyvern.github.io/go2wasm/play/?example=wasm) without downloading the compiler.
 
-Try [Walk](https://go-wyvern.github.io/go2wasm/play/?example=walk). A generic function counts direction symbols in a map. A complex number represents displacement. Run `Walk(2)` to get a squared distance of `40`. Change the argument to `3` and run again to get `90` from the same module.
+Try [panic recovery](https://go-wyvern.github.io/go2wasm/play/?example=unwind). For `Timeout(0)`, a helper panics. One deferred call recovers and supplies five seconds. The other converts to milliseconds, returning `5000`. Change the input to `2` to get `2000` on a normal return. [Walk](https://go-wyvern.github.io/go2wasm/play/?example=walk) demonstrates generics and maps.
 
-**Upgrading to 6.1?** Rebuild linked hosts and guests with the same compiler. The v2 ABI now includes helpers for strings, maps and interface equality. Older hosts lack those exports.
+**Rebuild linked hosts and guests together when upgrading.** Phase 6.2 uses ABI v3 to propagate panics and recovery permissions across calls. Existing standalone Wasm files still run directly.
 
 ## Run in the browser
 
@@ -52,6 +52,9 @@ CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
 ./go2wasm run -func Walk ./examples/language 2            # 40
 ./go2wasm build -o walk.wasm ./examples/language
 ./go2wasm run -func Walk walk.wasm 3                      # 90
+./go2wasm run -func Timeout ./examples/unwind 0           # 5000
+./go2wasm build -o unwind.wasm ./examples/unwind
+./go2wasm run -func Timeout unwind.wasm 2                 # 2000
 ```
 
 The [scalar example](examples/standalone/main.go) exports `SumSquares`, `Fib` and `main`. The [memory example](examples/memory/main.go) retains pointers into arrays through a slice of records and calls `runtime.GC()` at each step. Standalone modules include their own allocator and collector when needed.
@@ -164,13 +167,14 @@ A host supports up to 63 simultaneous guests with 255 function slots per module.
 
 - A root package and its source dependencies, globals, `init`, direct calls, recursion, branches, loops and multiple results.
 - Booleans, 32-bit `int`, `uint` and `uintptr`, signed and unsigned integers of all standard widths, and 32/64-bit floats. Integer and float conversions, `min`, `max`, `complex64`, `complex128`, `complex`, `real` and `imag` are supported.
-- Pointers, arrays, structs and slices with `new`, `make`, `len`, `cap`, `append`, `copy` and `clear`. Invalid indices and nil dereferences trap.
+- Pointers, arrays, structs and slices with `new`, `make`, `len`, `cap`, `append`, `copy` and `clear`.
 - Guests can use exported host types, functions and methods. The event example exercises interface dispatch, closures and cooperative suspension. Named types in the host API must be declared in the host package. Boxed comparable structs and arrays compare by value.
 - All modes support `runtime.GC()`. Automatic collection requires no import. The conservative, non-moving collector may retain extra objects.
 - Strings support byte indexing and slicing, comparisons, concatenation, UTF-8 iteration and conversions to and from byte and rune slices.
-- Maps support literals, `make`, insertion, lookup with optional `ok`, `len`, `delete`, `clear` and `range`. Keys include strings, comparable structs, arrays and interface values. Writing a nil map or using an unhashable dynamic key traps.
+- Maps support literals, `make`, insertion, lookup with optional `ok`, `len`, `delete`, `clear` and `range`. Keys include strings, comparable structs, arrays and interface values.
 - Generic functions and types are specialized at concrete uses. Use a concrete wrapper to expose an entry point. Host API declarations must be non-generic.
-- Full Go coverage is still in progress. Channels, `select`, preemption, `defer`, `panic`/`recover`, unrestricted standard library imports and incremental builds remain open.
+- `defer` evaluates arguments at registration and executes calls in reverse order. Panics unwind across functions and linked modules. A directly deferred function can recover, re-panic and update named results. Bounds checks, nil dereferences and integer division by zero also support recovery.
+- An uncaught panic ends in a Wasm trap. Engine traps, resource exhaustion and external cancellation bypass `recover`. Channels, `select`, preemption, full standard library coverage and incremental builds remain open.
 
 ## Verify
 

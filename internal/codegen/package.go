@@ -151,7 +151,7 @@ func (p *program) interfaceMethods(t types.Type) []*types.Selection {
 	return methods
 }
 
-func (p *program) functions(packages []*ssa.Package) []*ssa.Function {
+func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 	p.extern = make(map[string]*ssa.Function)
 	p.exports = make(map[*ssa.Function]string)
 	seen := map[*ssa.Function]bool{}
@@ -217,7 +217,20 @@ func (p *program) functions(packages []*ssa.Package) []*ssa.Function {
 	}
 	// Discover lexical closures, bound method wrappers and method sets
 	// reachable only through boxing a value into an interface.
-	for i := 0; i < len(funcs); i++ {
+	unwind := p.hostPath != ""
+	for i := 0; ; i++ {
+		if i == len(funcs) {
+			if !unwind || p.panicFn != nil {
+				break
+			}
+			pkg, err := frontend.PanicRuntime(p.root.Prog)
+			if err != nil {
+				return nil, err
+			}
+			p.panicFn = pkg.Func("newPanic")
+			p.table = true
+			add(p.panicFn)
+		}
 		fn := funcs[i]
 		for _, child := range fn.AnonFuncs {
 			add(child)
@@ -230,6 +243,14 @@ func (p *program) functions(packages []*ssa.Package) []*ssa.Function {
 		}
 		for _, b := range fn.Blocks {
 			for _, inst := range b.Instrs {
+				switch x := inst.(type) {
+				case *ssa.Panic, *ssa.Defer:
+					unwind = true
+				case ssa.CallInstruction:
+					if b, ok := x.Common().Value.(*ssa.Builtin); ok && (b.Name() == "recover" || b.Name() == "panic") {
+						unwind = true
+					}
+				}
 				if x, ok := inst.(*ssa.Go); ok {
 					p.table = true
 					p.spawns = append(p.spawns, x)
@@ -259,5 +280,5 @@ func (p *program) functions(packages []*ssa.Package) []*ssa.Function {
 			}
 		}
 	}
-	return funcs
+	return funcs, nil
 }

@@ -5,6 +5,7 @@ import (
 	"go/types"
 
 	"github.com/go-wyvern/go2wasm/internal/abi"
+	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
 )
@@ -34,9 +35,16 @@ func aggregate(t types.Type) bool {
 	return isString(t) || isComplex(t)
 }
 
+// The private SSA defer stack is a pointer to a shared list head. It is
+// the only unsafe.Pointer representation accepted here.
+func deferStackType(t types.Type) bool {
+	n, ok := t.(*types.Named)
+	return ok && n.Obj().Name() == "deferStack" && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "$ssa"
+}
+
 func reference(t types.Type) bool {
 	_, ptr := t.Underlying().(*types.Pointer)
-	return ptr || isMap(t) || aggregate(t)
+	return ptr || isMap(t) || aggregate(t) || deferStackType(t)
 }
 
 func isFunc(t types.Type) bool {
@@ -103,7 +111,7 @@ func checkStorage(t types.Type, seen map[types.Type]bool) error {
 		}
 		return nil
 	default:
-		if isString(t) || isComplex(t) {
+		if isString(t) || isComplex(t) || deferStackType(t) {
 			return nil
 		}
 		_, err := scalar(t)
@@ -118,8 +126,13 @@ func (e *emitter) checkedPointer(v ssa.Value) error {
 	if err := e.load(v); err != nil {
 		return err
 	}
-	e.helper("nonnull")
-	return nil
+	if e.fn == nil {
+		e.helper("nonnull")
+		return nil
+	}
+	e.Code.Op(wasm.I32Eqz)
+	e.guard(runtime.FaultNil)
+	return e.load(v)
 }
 
 func access(t types.Type) (load, store byte, align int) {
@@ -208,7 +221,8 @@ func (e *emitter) count(v ssa.Value) error {
 	}
 	if t == wasm.I64 {
 		e.integer(wasm.I64, 1<<31-1)
-		e.Code.Op(wasm.I64GtU, wasm.If, wasm.Empty, wasm.Unreachable, wasm.End)
+		e.Code.Op(wasm.I64GtU)
+		e.guard(runtime.FaultBounds)
 		if err := e.load(v); err != nil {
 			return err
 		}
@@ -252,6 +266,7 @@ func (e *emitter) index(v, i ssa.Value, addr bool) error {
 	}
 	e.i32(abi.Size(elem))
 	e.helper("index")
+	e.faultGuard()
 	if !addr {
 		return e.read(elem)
 	}

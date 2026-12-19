@@ -93,12 +93,8 @@ func TestUnsupportedPrograms(t *testing.T) {
 		"func Test(",
 		"func Test() int { return missing }",
 		"func Test() int { return 1<<32 }",
-		"func Test() (int, string) { panic(0) }",
-		"func Test() { defer OK() }",
-		"func Test() { _ = recover() }",
 		"func Test() { c:=make(chan int,1); c<-1 }",
 		"func Test(c chan int) { select { case <-c: default: } }",
-		"func hold[T any](x T) { defer OK() }; func Test() { hold(1) }",
 		"func Test() { println(1) }",
 		"func init() { println(1) }",
 		"import \"fmt\"",
@@ -778,6 +774,168 @@ func Slice(i int) int { return len(prefix[i:]) }
 	for fn, i := range map[string]uint64{"Bounds": 1 << 32, "Slice": 4} {
 		if _, err := e.Call(t.Context(), m, fn, i); err == nil {
 			t.Errorf("%s(%d) should trap", fn, i)
+		}
+	}
+}
+
+func TestCompileDefers(t *testing.T) {
+	const src = `package test
+import "runtime"
+func digit(dst *int32, n int32) int32 { *dst = *dst*10+n; return n }
+func Order(n int32) (seq, calls int32) {
+    next := func() int32 { calls++; return calls }
+    for i:=int32(0); i<n; i++ { defer digit(&seq,next()) }
+    if calls!=n { return 0,99 }
+    return
+}
+type count int32
+func (c count) Save(p *int32) { digit(p,int32(c)) }
+func (c *count) Current(p *int32) { digit(p,int32(*c)) }
+func Methods() (n int32) {
+    c:=count(1)
+    defer c.Save(&n)
+    c=2
+    defer c.Current(&n)
+    var w interface{ Save(*int32) }=c
+    defer w.Save(&n)
+    c,w=3,count(4)
+    return
+}
+func set[T any](dst *T, value T) { *dst=value }
+func Snapshot() (n int32, wide int64) {
+    x:=int32(1)
+    f:=func(v int32) { n=n*10+x+v }
+    defer f(x)
+    f=func(v int32){ n=99 }
+    x=3
+    defer set(&wide,int64(1<<42))
+    return 2,0
+}
+func Collections() (ok bool) {
+    b:=[]byte("abc")
+    m:=map[int]int{1:1}
+    defer func(){ ok=b[0]=='z' && b[1]==0 && len(m)==0 }()
+    defer delete(m,1)
+    defer copy(b, "z")
+    defer clear(b)
+    return
+}
+type handler struct{ ok *bool }
+func (h handler) Catch(){ *h.ok=recover()=="caught" }
+func Bound() (ok bool) {
+    catch:=handler{&ok}.Catch
+    defer catch()
+    panic("caught")
+}
+func Ordinary() bool { return recover()==nil }
+func indirect() any { return recover() }
+func Direct() (ok bool) {
+    defer func() {
+        ok=indirect()==nil && recover()=="payload" && recover()==nil
+    }()
+    defer recover()
+    panic("payload")
+}
+func Pair(fail bool) (int32,int64) {
+    defer func(){ recover() }()
+    if fail { panic(0) }
+    return 7,9
+}
+func DuringReturn() (x int32,y int64) {
+    defer func(){ if recover()=="after" { x++; y*=2 } }()
+    defer panic("after")
+    return 4,1<<40
+}
+func Nil() (ok bool) {
+    defer func(){
+        p,yes:=recover().(*runtime.PanicNilError)
+        ok=yes && p!=nil && recover()==nil
+    }()
+    panic(nil)
+}
+func TypedNil() (ok bool) {
+    defer func(){ p,yes:=recover().(*int); ok=yes && p==nil }()
+    panic((*int)(nil))
+}
+`
+	e := go2wasm.New()
+	m, err := e.Compile("defers.go", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(name string, want []uint64, args ...uint64) {
+		t.Helper()
+		got, err := e.Call(t.Context(), m, name, args...)
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s%v = %v, %v, want %v", name, args, got, err, want)
+		}
+	}
+	order := func(n int32) (seq, calls int32) {
+		next := func() int32 { calls++; return calls }
+		for range n {
+			defer func(d int32) { seq = seq*10 + d }(next())
+		}
+		return
+	}
+	for _, n := range []int32{0, 1, 4, 9} {
+		seq, calls := order(n)
+		check("Order", []uint64{uint64(seq), uint64(calls)}, uint64(n))
+	}
+	check("Methods", []uint64{231})
+	check("Snapshot", []uint64{24, 1 << 42})
+	check("Pair", []uint64{7, 9}, 0)
+	check("Pair", []uint64{0, 0}, 1)
+	check("DuringReturn", []uint64{5, 1 << 41})
+	for _, name := range []string{"Ordinary", "Direct", "Bound", "Nil", "TypedNil", "Collections"} {
+		check(name, []uint64{1})
+	}
+}
+
+// The synthetic yield function uses the enclosing function's defer list.
+func TestCompileRangeDefers(t *testing.T) {
+	const src = `package test
+import "runtime"
+func items(yield func(int)bool){for n:=1;n<=3;n++{if !yield(n){return}}}
+func digit(d *int,v int){*d=*d*10+v}
+func Range() (ret int) {
+	defer digit(&ret,1)
+	for n:=range items {
+		defer digit(&ret,n)
+		if n==2{break}
+	}
+	defer digit(&ret,5)
+	runtime.GC()
+	return
+}
+func Nested() (ret int) {
+	for i:=range items{
+		defer digit(&ret,i)
+		for j:=range items{
+			defer func(){ digit(&ret,j) }()
+			if i==j {break}
+		}
+	}
+	return
+}
+func Failed() (ret int) {
+	for n:=range items{
+		defer func(i int){
+			if recover()!=nil{ret=9}
+			digit(&ret,i)
+		}(n)
+		if n==2 {panic(n)}
+	}
+	return
+}`
+	e := go2wasm.New()
+	m, err := e.Compile("range.go", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]uint64{"Range": 5211, "Failed": 921, "Nested": 321321211} {
+		got, err := e.Call(t.Context(), m, name)
+		if err != nil || len(got) != 1 || got[0] != want {
+			t.Fatalf("%s = %v, %v, want %d", name, got, err, want)
 		}
 	}
 }

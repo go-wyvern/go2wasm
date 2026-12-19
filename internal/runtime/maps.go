@@ -72,23 +72,27 @@ func mapPayload(kind, slot uint32) uint32 {
 	return slot
 }
 
-// mapSlot returns the live entry, or zero on a miss or deletion. Even
-// empty and nil maps must validate the dynamic type of an interface key.
+// mapSlot returns the live entry, or zero on a miss, deletion or fault.
+// Lookups and deletes still validate interface keys on an empty or nil map.
 func mapSlot(m, key, kind, op uint32) uint32 {
-	a := mapPayload(kind, key)
-	hash, _ := mapWalk(kind, a, a, true)
-	hash ^= hash >> 16
-	if m == 0 {
-		if op == MapUpdate {
-			trap()
-		}
+	if m == 0 && op == MapUpdate {
+		store(fault, faultNilMap)
 		return 0
 	}
+	a := mapPayload(kind, key)
+	hash, _ := mapWalk(kind, a, a, true)
+	if load(fault) != 0 || m == 0 {
+		return 0
+	}
+	hash ^= hash >> 16
 	link := mapBucket(m, hash)
 	for load(link) != 0 {
 		p := load(link)
 		if load(p+4) == hash {
 			_, equal := mapWalk(kind, a, mapPayload(kind, p+MapKeyOffset), false)
+			if load(fault) != 0 {
+				return 0
+			}
 			if equal {
 				if op == MapDelete {
 					store(link, load(p))
@@ -191,7 +195,7 @@ func mapMix(h, word uint32) uint32 {
 
 // Both hashing and equality walk the same typed layout. Equality stops at
 // the first unequal field. Hashing visits every field so an unhashable
-// interface after a NaN still raises a trap.
+// interface after a NaN still reports a fault.
 func mapWalk(kind, a, b uint32, hashing bool) (uint32, bool) {
 	if kind == MapByte {
 		x := loadByte(a)
@@ -249,7 +253,7 @@ func mapWalk(kind, a, b uint32, hashing bool) (uint32, bool) {
 		}
 		for j := uint32(0); j < n; j++ {
 			word, equal := mapWalk(sub, a+offset, b+offset, hashing)
-			if !hashing && !equal {
+			if !equal && (!hashing || load(fault) != 0) {
 				return 0, false
 			}
 			h = mapMix(h, word)
@@ -273,7 +277,12 @@ func mapInterface(a, b uint32, hashing bool) (uint32, bool) {
 	kind := uint32(MapWord)
 	switch flags >> 8 {
 	case 1:
-		trap()
+		if hashing {
+			store(fault, faultUnhashable)
+		} else {
+			store(fault, faultCompare)
+		}
+		return 0, false
 	case 2:
 		kind = MapString
 	case 3:

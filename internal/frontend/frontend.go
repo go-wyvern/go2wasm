@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/go-wyvern/go2wasm/internal/abi"
+	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"golang.org/x/tools/go/ssa"
 )
 
@@ -104,7 +105,12 @@ func (i *importer) Import(path string) (*types.Package, error) {
 	}
 	switch path {
 	case "runtime":
-		return i.declarations(path, "package runtime\nfunc GC()")
+		pkg, err := i.source(path, runtime.PanicSources(), true, true)
+		if err != nil {
+			return nil, err
+		}
+		i.checked[path] = pkg.Pkg
+		return pkg.Pkg, nil
 	case EventPath:
 		return i.declarations(path, eventAPI)
 	}
@@ -198,6 +204,22 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 	result := i.prog.CreatePackage(pkg, files, info, importable)
 	i.order = append(i.order, result)
 	return result, nil
+}
+
+// PanicRuntime shares type identities with any explicit import of runtime.
+// Programs without exceptions or a runtime import skip this package entirely.
+func PanicRuntime(prog *ssa.Program) (*ssa.Package, error) {
+	if pkg := prog.ImportedPackage("runtime"); pkg != nil {
+		return pkg, nil
+	}
+	i := newImporter(nil)
+	i.prog = prog
+	pkg, err := i.source("runtime", runtime.PanicSources(), true, true)
+	if err != nil {
+		return nil, err
+	}
+	pkg.Build()
+	return pkg, nil
 }
 
 // HostAPI exposes the default synthetic package named "host".

@@ -302,3 +302,178 @@ func Release() int { m=nil; return len(m) }
 		t.Fatalf("released map retained %d live allocations", live)
 	}
 }
+
+// A panic recovered in a nested call leaves its caller's panic active.
+// A second panic that escapes that call supersedes the original one.
+func TestNestedPanic(t *testing.T) {
+	m := gcModule(t, `package test
+func inner(n *int) {
+    defer func(){ if recover()=="inner" { *n+=10 } }()
+    panic("inner")
+}
+func Restored() (n int) {
+    defer func(){ if recover()=="outer" { n++ } }()
+    defer inner(&n)
+    panic("outer")
+}
+func NestedBuiltin(first bool) (n int) {
+    defer func(){ if recover()==2 {n++} }()
+    defer func(){
+        if !first {defer recover()}
+        defer func(){if recover()==3 {n+=2}}()
+        if first {defer recover()}
+        panic(3)
+    }()
+    panic(2)
+}
+func Replaced() (n int) {
+    defer func(){ if recover()==nil { n++ } }()
+    defer func(){ if recover()=="new" { n+=20 } }()
+    defer func(){ panic("new") }()
+    panic("old")
+}
+func recurse(i int, trace *int) {
+    defer func(){ *trace=*trace*10+i }()
+    if i==1 { panic(40) }
+    recurse(i-1,trace)
+    *trace=99
+}
+func repanic(trace *int) {
+    defer func(){ panic(recover().(int)+2) }()
+    recurse(3,trace)
+}
+func AcrossFrames() (n int) {
+    defer func(){ n=n*100+recover().(int) }()
+    repanic(&n)
+    return 99
+}`)
+	gcCheck(t, m, "Restored", 11)
+	for first, want := range []uint64{2, 3} {
+		got, err := m.ExportedFunction("NestedBuiltin").Call(t.Context(), uint64(first))
+		if err != nil || len(got) != 1 || got[0] != want {
+			t.Fatalf("nested defer recover(%d) = %v, %v, want %d", first, got, err, want)
+		}
+	}
+	gcCheck(t, m, "Replaced", 21)
+	gcCheck(t, m, "AcrossFrames", 12342)
+}
+
+func TestPanicGC(t *testing.T) {
+	m := gcModule(t, `package test
+import "runtime"
+type fault struct { msg string; code int }
+func fail() { panic(fault{string([]byte("失效")),42}) }
+func add(n *int, x *int){ *n+=*x }
+func Unwind() (n int) {
+    defer func(){
+        runtime.GC()
+        f,ok:=recover().(fault)
+        if ok && f.msg=="失效" { n+=f.code }
+    }()
+    for i:=1;i<=12;i++ {
+        p:=new(int)
+        *p=i
+        defer add(&n,p)
+    }
+    defer runtime.GC()
+    fail()
+    return 99
+}
+func Clean() bool { runtime.GC(); return recover()==nil }`)
+	mem := m.Memory()
+	gcCheck(t, m, "Clean", 1)
+	top, _ := mem.ReadUint32Le(memrt.ShadowTop)
+	live, _ := mem.ReadUint32Le(memrt.LiveBlocks)
+	for range 3 {
+		gcCheck(t, m, "Unwind", 120)
+		gcCheck(t, m, "Clean", 1)
+		if got, _ := mem.ReadUint32Le(memrt.ShadowTop); got != top {
+			t.Fatalf("shadow stack after recovery = %d, want %d", got, top)
+		}
+		if got, _ := mem.ReadUint32Le(memrt.LiveBlocks); got != live {
+			t.Fatalf("live heap blocks after recovery = %d, want %d", got, live)
+		}
+	}
+}
+
+func TestUncaughtPanic(t *testing.T) {
+	// Inspect the raw memory once, without reentering a trapped instance.
+	raw := gcModule(t, `package main
+var trace uint32
+func Address()*uint32{return &trace}
+func mark(n uint32){trace=trace*10+n}
+func fail(){defer mark(2);panic("boom")}
+func main(){defer mark(1);fail();trace=99}`)
+	addr, err := raw.ExportedFunction("Address").Call(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.ExportedFunction("main").Call(t.Context()); err == nil {
+		t.Fatal("missing trap")
+	}
+	if got, ok := raw.Memory().ReadUint32Le(uint32(addr[0])); !ok || got != 21 {
+		t.Fatalf("cleanup trace = %d, want 21", got)
+	}
+	e := go2wasm.New()
+	m, err := e.Compile("main.go", []byte(`package main
+func main(){ defer func(){}(); panic("uncaught") }
+func Clean() bool { return recover()==nil }`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Run(m); err == nil {
+		t.Fatal("uncaught panic returned successfully")
+	}
+	if got, err := e.Call(t.Context(), m, "Clean"); err != nil || len(got) != 1 || got[0] != 1 {
+		t.Fatalf("new instance after panic: %v, %v", got, err)
+	}
+}
+
+func TestRuntimeRecovery(t *testing.T) {
+	const src = `package test
+import "runtime"
+func fail(which,x int) {
+    switch which {
+    case 0: _=[]int{1}[x+1]
+    case 1: var p *int; *p=1
+    case 2: _=1/x
+    case 3: var f func(); f()
+    case 4: m:=map[any]int{}; m[[]int{1}]=1
+    case 5: var v any=true; _=v.(string)
+    case 6: var m map[int]int; m[1]=1
+    case 7: _=1<<(x-1)
+    case 8: _=make([]int,x-1)
+    case 9: s:="hi"; _=s[x:3]
+    case 10: s:=[]int{1}; _=s[0:x+2]
+    case 11: s:=[]int{1}; _=(*[2]int)(s)
+    case 12: a:=any([]int{1}); _=a==a
+    case 13: var f interface{ M() }; f.M()
+    case 14: var f interface{ M() }; defer f.M(); panic(42)
+    case 15: s:="x"; _=s[uint64(x)+1<<32]
+    }
+}
+func Check(which int) (ok bool) {
+    defer func(){
+        e,yes:=recover().(runtime.Error)
+        ok=yes && len(e.Error())>0
+        if which==5 { _,ok=e.(*runtime.TypeAssertionError) }
+    }()
+    fail(which,0)
+    return false
+}
+func DeferredNil() (stage int) {
+    defer func(){ if _,ok:=recover().(error); ok && stage==1 { stage=2 } }()
+    var f func()
+    defer f()
+    stage=1
+    return
+}`
+	m := gcModule(t, src)
+	for i, kind := range []string{"index", "nil pointer", "integer division", "nil call", "unhashable key", "type assertion", "nil map write", "negative shift", "negative make", "string bounds", "slice bounds", "slice-to-array", "uncomparable interface", "nil invoke", "nil deferred receiver", "wide index"} {
+		got, err := m.ExportedFunction("Check").Call(t.Context(), uint64(i))
+		if err != nil || len(got) != 1 || got[0] != 1 {
+			t.Fatalf("%s recovery = %v, %v", kind, got, err)
+		}
+	}
+	gcCheck(t, m, "DeferredNil", 2)
+}

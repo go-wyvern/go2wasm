@@ -69,6 +69,40 @@ func TestCompileLinked(t *testing.T) {
 	}
 }
 
+// The host unwinds before the guest recovers. Its deferred GC must
+// preserve the boxed panic value in their shared memory.
+func TestCompileLinkedPanic(t *testing.T) {
+	host := submit(t, map[string]any{
+		"mode": "host",
+		"files": map[string]any{"host.go": `package host
+import "runtime"
+var calls int32
+func Calls() int32 { return calls }
+func Fail(n int32) {
+	defer func() { calls++; runtime.GC() }()
+	panic(n)
+}`},
+	})
+	guest := submit(t, map[string]any{
+		"host": host,
+		"files": map[string]any{"main.go": `package main
+import "host"
+func Step(x int32) (n int32) {
+	defer func() { n = recover().(int32) + host.Calls() }()
+	host.Fail(x)
+	return -1
+}`},
+	})
+	h := instantiate(host, map[string]any{})
+	g := instantiate(guest, map[string]any{"host": h})
+	defer g.Call("__go2wasm_close")
+	for i := 1; i <= 2; i++ {
+		if got := g.Call("Step", 10*i).Int(); got != 11*i {
+			t.Fatalf("Step(%d) = %d, want %d", 10*i, got, 11*i)
+		}
+	}
+}
+
 func TestCompileErrors(t *testing.T) {
 	valid := map[string]any{"run.go": "package test; func Run(){}"}
 	for _, tc := range []struct {

@@ -15,6 +15,41 @@ const (
 	Reclaimed   = heapFreed
 )
 
+// Shared only at calls and returns. Live panic cells and defer records
+// reside in traced locals or in a suspended task, never in these words.
+const (
+	Pending    = 124 // panic crossing a call boundary
+	Recovering = 128 // one-shot permission for a directly deferred call
+	Handlers   = 132 // active functions with a defer stack
+)
+
+// Expose fault codes to the emitter while keeping them private in the
+// virtual runtime package imported by user programs.
+const (
+	Fault        = fault
+	FaultNil     = faultNil
+	FaultBounds  = faultBounds
+	FaultAssert  = faultAssert
+	FaultDivide  = faultDivide
+	FaultShift   = faultShift
+	FaultNilFunc = faultNilFunc
+)
+
+//go:embed fault.go
+var faults []byte
+
+//go:embed panic.go
+var panics []byte
+
+// PanicSources form the typed runtime package visible to user programs.
+func PanicSources() map[string][]byte {
+	return map[string][]byte{
+		"runtime.go": []byte("package runtime\nfunc GC()"),
+		"panic.go":   panics,
+		"fault.go":   faults,
+	}
+}
+
 //go:embed heap.go
 var heap []byte
 
@@ -38,6 +73,7 @@ func trap()
 func Sources() map[string][]byte {
 	return map[string][]byte{
 		"heap.go":       heap,
+		"fault.go":      faults,
 		"slices.go":     slices,
 		"intrinsics.go": []byte(intrinsics),
 	}

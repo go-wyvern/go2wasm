@@ -39,7 +39,8 @@ go2wasm/
 │   ├── language/       泛型、UTF-8、map 和复数运算
 │   ├── link/           共享计数器和脚本回调
 │   ├── memory/         内部指针、结构体切片、回收与越界
-│   └── standalone/     同一程序的原生 Go 与 Wasm 对照
+│   ├── standalone/     同一程序的原生 Go 与 Wasm 对照
+│   └── unwind/         捕获 panic 并更新命名返回值
 └── docs/               双语文档与 GitHub Pages
 ```
 
@@ -71,6 +72,7 @@ SDK 调用方自行选择文件。`engine.Packages[导入路径][文件名]` 存
 | `codegen/call.go` 和 `link.go` | 处理直接调用、函数表调用、跨模块导入与事件入口。 |
 | `codegen/interface.go` | 构造接口值，生成方法查找与类型断言。 |
 | `codegen/closure.go` | 保存和恢复闭包捕获的值。 |
+| `codegen/unwind.go`、`runtime/panic.go` 和 `runtime/fault.go` | 登记延迟调用，展开调用栈，传递 panic 并恢复执行。 |
 | `codegen/suspend.go` 和 `runtime/events.go` | 识别可能挂起的调用，保存调用链，按事件恢复任务。 |
 | `codegen/memory.go` 和 `slice.go` | 计算地址，检查边界，生成读写和切片操作。 |
 | `codegen/string.go` 和 `runtime/strings.go` | 常量池、UTF-8 遍历和字符串转换。 |
@@ -115,11 +117,23 @@ Compile / CompileFiles → Wasm 字节 → 保存到文件
 | 函数值 | 32 位。普通函数使用带标记的表句柄。闭包使用环境地址，环境中包含表句柄与捕获的值。 |
 | 线性内存 | 前 256 字节预留给零值和元数据，其后依次为静态数据、256 KiB 影子栈和堆。整个实例的线性内存上限为 256 MiB。 |
 
-可以用 `new` 和 `make` 分配对象，用 `append`、`copy` 和 `clear` 操作切片。切片扩容会复制原有元素。重叠拷贝使用 `memory.copy`。空指针解引用、下标越界、非法切片范围和内存耗尽都会触发 Wasm 陷阱。直接使用外部引擎时，应在陷阱后丢弃实例，避免继续使用没能正常退出的栈帧。
+可以用 `new` 和 `make` 分配对象，用 `append`、`copy` 和 `clear` 操作切片。切片扩容会复制原有元素。重叠拷贝使用 `memory.copy`。空指针解引用、下标越界和非法切片范围会引发可恢复的 Go panic。内存耗尽属于不可恢复的陷阱。直接使用外部引擎时，应在陷阱后丢弃实例，避免继续使用没能正常退出的栈帧。
 
 静态字符串、复数和复合键布局存入 Wasm 被动数据段。启动时用 `memory.init` 将其复制到模块的静态区，再修正字符串中的地址。每个客体按宿主分配的基址独立定位。宿主保留脚本字符串时，内部指针使原始数据在脚本卸载后继续存活。
 
-哈希与相等比较共用一套键布局，跳过结构体填充和空白字段，正负零相等，NaN 不等于自身。不可哈希的动态键与写入 nil map 会触发 Wasm 陷阱，当前不能通过 `recover` 捕获。CLI 和 JavaScript 的参数仍按 Wasm 标量传入，字符串和 map 可在模块内部或共享内存的宿主与客体间使用。
+哈希与相等比较共用一套键布局，跳过结构体填充和空白字段，正负零相等，NaN 不等于自身。不可哈希的动态键与写入 nil map 会引发可恢复的 Go panic。CLI 和 JavaScript 的参数仍按 Wasm 标量传入，字符串和 map 可在模块内部或共享内存的宿主与客体间使用。
+
+### 延迟调用、异常展开与恢复
+
+1. **登记调用**。遇到 `ssa.Defer` 时，编译器生成代码，把函数值、接收者和已求值的实参存入可被 GC 扫描的记录。每次循环都创建独立记录。函数迭代器生成的 yield 闭包与外层函数共享延迟调用栈。
+2. **正常返回**。函数先设置返回变量，遇到 `ssa.RunDefers` 时逐个执行延迟调用，从最后登记的开始。执行结束后再读取返回变量，因此延迟调用可以修改命名返回值。
+3. **发生 panic**。编译器在 Wasm 中生成分支，跳过当前函数剩余的普通语句，依次展开延迟调用。跨函数或模块返回时，通过共享内存短暂传递 panic 值。每个有延迟调用的栈帧单独保存正在处理的值。内部 panic 被就地恢复时，外层 panic 仍然有效。
+4. **恢复执行**。直接被延迟调用的函数可以调用一次 `recover` 取得活动的 panic 值。它调用的普通辅助函数拿到 `nil`。恢复后继续执行剩余延迟调用，再进入 SSA 的 `Recover` 块读取结果。发生 panic 的那条指令不会重试。
+5. **挂起和恢复**。`event.Wait` 保存当前记录、恢复权限和执行位置。等待中的值与普通局部变量一样由 GC 保活。其他事件可独立执行。恢复后从挂起处继续。
+
+编译器把常见的 Go 运行时错误转换成实现 `runtime.Error` 的值，包括越界、空指针、整数除零、负数移位、非法 map 操作和失败的单返回值类型断言。`panic(nil)` 产生 `*runtime.PanicNilError`，携带具体类型的 nil 指针则保留原类型。类型断言失败使用 `*runtime.TypeAssertionError`，错误文本采用简化格式。
+
+**恢复边界**。异常必须在同一任务的调用链上恢复。没有被恢复的 panic 在清理后触发 Wasm 陷阱，SDK 返回执行错误。内存或调用栈耗尽、失效的函数表句柄、外部取消和引擎自身的陷阱不能由 `recover` 捕获，也不保证执行延迟清理。当前不会打印原生 Go 的完整 panic 堆栈。
 
 ### 对象如何存活和回收
 
@@ -201,13 +215,13 @@ Host 和每个 Guest 都有各自的 Wasm 实例。所有实例引用同一个 `
 
 | 阶段 | 实现 |
 |---|---|
-| 构建 Host | `go2wasm.link` 自定义段保存 ABI v2 版本、Go 包路径、公开函数、方法、类型声明和契约指纹。 |
+| 构建 Host | `go2wasm.link` 自定义段保存 ABI v3 版本、Go 包路径、公开函数、方法、类型声明和契约指纹。 |
 | 构建 Guest | 读取已保存的契约进行类型检查。宿主 Go 包路径默认为 `host`，可通过 `-hostpath` 或 `engine.HostPath` 自定义。Wasm 导入命名空间始终为 `host`。 |
 | 加载 | 校验契约和实际导入。每个脚本有独立的全局区、事件队列和函数表槽。全局地址由脚本基址加偏移得到。 |
 | 调用 | 静态方法调用把接收者作为首个参数。接口调用根据方法标识查找句柄，检查对应的槽位和实例代次后执行 `call_indirect`。 |
 | 卸载 | 清空脚本自己的队列、表项和全局根，再运行 GC。仍可从宿主或其他脚本访问的对象会保留。表槽复用后，旧的脚本回调会触发陷阱。 |
 
-**从 ABI v1 升级时，请同时重新构建宿主和脚本。** 仅修改函数体可保持 ABI v2 契约不变。宿主公开声明中的命名类型应在宿主包内定义，不能直接引用其他源码包的命名类型。
+**从 ABI v1 或 v2 升级时，请同时重新构建宿主和脚本。** 仅修改函数体可保持 ABI v3 契约不变。宿主公开声明中的命名类型应在宿主包内定义，不能直接引用其他源码包的命名类型。
 
 ### 回调如何等待事件
 
@@ -381,6 +395,18 @@ CGO_ENABLED=0 go test -v -count=1 -run 'Test(GC|Memory)' . ./examples/memory
 CGO_ENABLED=0 go test -run '^$' -bench . -count=3 ./examples/standalone
 ```
 
+### 6.2 异常处理验证
+
+[打开 Timeout](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=unwind)。参数为 `0` 时，辅助函数触发 panic。后登记的函数先执行，恢复后设置默认值 `5`。先登记的函数再乘以 `1000`，最终得到 `5000`。参数为 `2` 时正常返回 `2000`。浏览器和 CLI 使用同一个 `examples/unwind/main.go`。
+
+```sh
+go test ./examples/unwind
+go test -run 'Test(CompileDefers|CompileRangeDefers|NestedPanic|PanicGC|RuntimeRecovery|LinkUnwind|LinkSuspendDuringUnwind)' .
+go run ./cmd/go2wasm run -func Timeout ./examples/unwind 0
+go run ./cmd/go2wasm build -o unwind.wasm ./examples/unwind
+go run ./cmd/go2wasm run -func Timeout unwind.wasm 2
+```
+
 ### 6.1 语言特性验证
 
 [在线示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=walk)与 CLI 读取同一个 `examples/language/main.go`。路径每走一遍，横向移动 3 个单位，纵向移动 1 个单位。走两遍，距离平方为 `6² + 2² = 40`。走三遍，结果为 `90`。测试对照原生 Go 的 5 组输入。浏览器测试还验证了加载保存的 Wasm 时没有下载编译器。
@@ -391,8 +417,6 @@ go run ./cmd/go2wasm run -func Walk ./examples/language 2
 go run ./cmd/go2wasm build -o walk.wasm ./examples/language
 go run ./cmd/go2wasm run -func Walk walk.wasm 3
 ```
-
-运行使用新值类型的客体前，请用同一版本重新构建宿主。6.1 在 ABI v2 上新增字符串、map 和接口比较的导入，旧宿主缺少对应导出。
 
 ### 第五阶段的浏览器验证
 

@@ -22,6 +22,8 @@
 
 打开[在线编辑器](https://go-wyvern.github.io/go2wasm/play/?lang=zh)后，点击「运行」。示例调用 `SumSquares(10)`，结果为 `385`。改参数时可以复用当前模块，编辑 Go 代码后再次运行会重新编译。
 
+在[异常恢复示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=unwind)中分别输入 `2` 和 `0`，观察正常返回与 panic 被恢复后的结果。交换两处 `defer` 的顺序后再次输入 `0`，结果会从 `5000` 变成 `5`。先执行的单位转换遇到的是还没设置默认值的返回变量。
+
 打开[路径计数示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=walk)，观察泛型计数函数如何统计不同方向。先将路径和键中的方向箭头统一换成 `R`、`L`、`U`、`D`，再将 `[]rune` 换成 `[]byte`，检查结果是否仍然一致。每个箭头是一个码点，在 UTF-8 中占三个字节。
 
 点击「下载 Wasm」，然后在新窗口中打开编辑器，选择刚下载的文件。运行它时浏览器只需要执行 Worker。也可以从[预编译示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=wasm)开始。编译和运行都在本地完成，源码无需上传。

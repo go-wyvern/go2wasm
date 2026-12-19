@@ -4,11 +4,11 @@
 
 go2wasm 是一个纯 Go 编译器，提供命令行工具和 SDK，能从 Go SSA 直接生成 WebAssembly。同一份 Wasm 文件可以在 Go 应用和浏览器中运行。编译过程只使用 Go 库，无需 LLVM、LLD、Binaryen、cgo 或外部编译进程。
 
-**第六阶段 · 6.1。** 打开[在线编辑器](https://go-wyvern.github.io/go2wasm/play/?lang=zh)，点击「运行」即可编译 Go 源码并执行。也可以[直接运行已经编译好的模块](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=wasm)。两条路径都在浏览器本地完成。
+**第六阶段 · 6.2。** 打开[在线编辑器](https://go-wyvern.github.io/go2wasm/play/?lang=zh)，点击「运行」即可编译 Go 源码并执行。也可以[直接运行已经编译好的模块](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=wasm)。两条路径都在浏览器本地完成。
 
-[路径计数示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=walk)用泛型函数统计各方向的步数，用复数表示位移。点击「运行」，`Walk(2)` 返回距离的平方 `40`。将参数改成 `3` 再运行，编辑器复用同一份 Wasm，结果为 `90`。
+打开[异常恢复示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=unwind)，输入 `0`。内部函数触发 panic，第一个执行的延迟调用恢复并设置 5 秒，另一个将结果转换为毫秒。`Timeout(0)` 返回 `5000`。改用 `2`，正常返回 `2000`。另有[泛型与路径计数示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=walk)。
 
-**升级到 6.1 时，请用同一版编译器重建宿主与客体。** ABI v2 新增字符串、map 和接口比较所需的运行时函数。旧版宿主无法提供这些导入。
+**从旧版本升级时，请用同一版编译器重建宿主与脚本。** 6.2 使用 ABI v3 在跨模块调用时传递 panic 及恢复权限。旧版独立 Wasm 仍可直接运行。
 
 ## 在浏览器中运行
 
@@ -52,6 +52,9 @@ CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
 ./go2wasm run -func Walk ./examples/language 2            # 40
 ./go2wasm build -o walk.wasm ./examples/language
 ./go2wasm run -func Walk walk.wasm 3                      # 90
+./go2wasm run -func Timeout ./examples/unwind 0           # 5000
+./go2wasm build -o unwind.wasm ./examples/unwind
+./go2wasm run -func Timeout unwind.wasm 2                 # 2000
 ```
 
 [标量示例](examples/standalone/main.go)导出 `SumSquares`、`Fib` 和 `main`。[内存示例](examples/memory/main.go)通过结构体切片保存指向数组元素的指针，每轮更新都调用 `runtime.GC()`。独立模块按需内置分配器和垃圾回收器。
@@ -164,13 +167,14 @@ func step(ctx context.Context, hostFiles, guestFiles map[string][]byte) (uint64,
 
 - 可以编译入口包及其源码依赖，支持全局变量、`init`、直接调用、递归、分支、循环和多返回值。
 - 支持布尔值、32 位的 `int`、`uint` 和 `uintptr`，各标准位宽的有符号与无符号整数，以及 32 位和 64 位浮点数。支持整数与浮点数互转、`min`、`max`、`complex64`、`complex128` 和 `complex`、`real`、`imag`。
-- 支持指针、数组、结构体、切片和 `new`、`make`、`len`、`cap`、`append`、`copy`、`clear`。下标越界和空指针解引用会触发 Wasm 陷阱。
+- 支持指针、数组、结构体、切片和 `new`、`make`、`len`、`cap`、`append`、`copy`、`clear`。
 - 客体可使用宿主导出的类型、函数和方法。事件示例覆盖接口调用、闭包与协作式挂起，宿主公开接口中的命名类型须在宿主包内定义。可比较的数组和结构体装入接口后仍按值比较。
 - 所有模式都支持 `runtime.GC()`，自动回收无需导入。非移动式保守回收器可能额外保留部分对象。
 - 字符串支持字节索引与切片、比较、拼接、UTF-8 遍历，以及与 `[]byte`、`[]rune` 的双向转换。
-- map 支持字面量、`make`、读写、双返回值查询、`len`、`delete`、`clear` 和 `range`。键可以是字符串、可比较的结构体、数组或接口值。写入 nil map 或使用不可哈希的动态键会触发陷阱。
+- map 支持字面量、`make`、读写、双返回值查询、`len`、`delete`、`clear` 和 `range`。键可以是字符串、可比较的结构体、数组或接口值。
 - 泛型函数和类型按实际使用的类型实例化。导出 Wasm 入口时需包装成具体函数，宿主公开 API 暂不支持泛型声明。
-- 完整 Go 支持仍在分批实现。待补齐的能力包括 channel、`select`、抢占式调度、`defer`、`panic`/`recover`、完整标准库和增量编译。
+- `defer` 登记时求值，退出时逆序执行。支持跨调用和跨模块的 `panic` 展开、直接 `recover`、重新抛出和命名返回值。越界、空指针解引用、整数除零等 Go 运行时错误也可以恢复。
+- 未恢复的 panic 最终触发 Wasm 陷阱。引擎陷阱、资源耗尽和外部取消无法由 `recover` 捕获。完整 Go 支持仍在推进，待补齐 channel、`select`、抢占式调度、完整标准库和增量编译。
 
 ## 验证
 

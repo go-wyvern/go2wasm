@@ -137,6 +137,7 @@ func (e *emitter) mapSlot(m, key ssa.Value, op int) error {
 	e.i32(runtime.ShadowTop)
 	e.local(wasm.LocalGet, slot)
 	e.Code.Mem(wasm.I32Store, 2, 0)
+	e.faultGuard()
 	return nil
 }
 
