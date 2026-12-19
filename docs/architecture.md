@@ -176,7 +176,11 @@ func play(ctx context.Context, stage, script []byte) error {
     steps := []struct {
         id    uint32
         value float64
-    }{{0, 0}, {1, 0.016}, {1, 0.012}}
+    }{
+        {0, 0},
+        {1, 0.016},
+        {1, 0.012},
+    }
     for _, step := range steps {
         if err := guest.Dispatch(ctx, step.id, step.value); err != nil {
             return err
