@@ -96,16 +96,35 @@ func Spin() { for {} }` },
     await workers(page)
   }
 
+  const walk = await page.evaluate(async source => {
+    const session = await sdk.run({ files: { 'walk.go': source }, entry: 'Walk', args: [2] })
+    const result = { value: session.result, bytes: Array.from(session.wasm) }
+    session.stop()
+    return result
+  }, await readFile(join(dist, 'walk.go.txt'), 'utf8'))
+  assert.equal(walk.value, 40)
+  assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(Uint8Array.from(walk.bytes))), [])
+  await workers(page)
+
   const pair = await page.evaluate(async () => {
     const host = await sdk.compile({ mode: 'host', hostPath: 'example.org/host',
-      files: { 'host.go': 'package host; func Add(x int32) int32 { return x+1 }' } })
+      files: { 'host.go': `package host
+import "runtime"
+func Add(m map[string]int32, key string) int32 {
+    m[key]++
+    runtime.GC()
+    return m[key]
+}` } })
     const session = await sdk.run({ host, files: { 'guest.go': `package main
 import ("example.org/host"; "github.com/go-wyvern/go2wasm/event")
 var count int32
 func main() {
     event.Once(8,func() {
-        count=host.Add(count)
-        if event.Wait(9)==-1.5 { count=host.Add(count) }
+        scores:=make(map[string]int32)
+        for _,r:=range "水水" {
+            count=host.Add(scores,string(r))
+            if count==1 && event.Wait(9)!=-1.5 { return }
+        }
     })
 }
 func Count() int32 { return count }` } })
@@ -134,6 +153,14 @@ func Count() int32 { return count }` } })
     return counts
   }, pair), [1, 1, 2, 2])
   await workers(cold)
+
+  assert.equal(await cold.evaluate(async bytes => {
+    const session = await sdk.run({ wasm: Uint8Array.from(bytes), entry: 'Walk', args: [3] })
+    session.stop()
+    return session.result
+  }, walk.bytes), 90)
+  await workers(cold)
+  console.log('Walk(2) = 40 from source, Walk(3) = 90 from saved Wasm')
 
   await assert.rejects(cold.evaluate(() => sdk.run({
     wasm: new Uint8Array([1]), files: { 'main.go': 'package main; func main() {}' },

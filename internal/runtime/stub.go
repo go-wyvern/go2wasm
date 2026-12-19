@@ -3,6 +3,8 @@ package runtime
 // Native tests provide these hooks. When compiling heap.go to Wasm, the
 // frontend supplies intrinsic function declarations instead of this file.
 var (
+	loadByte    func(uint32) uint32
+	storeByte   func(uint32, uint32)
 	loadFloat   func(uint32) float64
 	invokeEvent func(uint32)
 	load        func(uint32) uint32

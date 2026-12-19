@@ -654,3 +654,166 @@ func TestLinkGoTasks(t *testing.T) {
 	}
 	checkCall(t, h, "Hits", 1)
 }
+
+// Guest literals live in the guest's relocated data segment. A string held
+// by the host must keep its bytes alive even if another guest takes the slot.
+func TestLinkGuestLiterals(t *testing.T) {
+	const service = `package service
+import "runtime"
+var label string
+var value complex128
+func Save(s string, z complex128) complex64 {
+    label, value = s, z
+    runtime.GC()
+    return complex64(value)
+}
+func Label() string { runtime.GC(); return label }
+func Read() int32 {
+    runtime.GC()
+    if label != "alpha\x00水" { return -1 }
+    return int32(real(value) + imag(value))
+}
+`
+	const script = `package main
+import ("host"; "runtime")
+func Store() bool {
+    z := host.Save("alpha\x00水", 40+2i)
+    runtime.GC()
+    return z == 40+2i
+}
+func Check() bool {
+    s := host.Label()
+    runtime.GC()
+    return s == "alpha\x00水"
+}
+`
+	e := New()
+	host, err := e.CompileHost(files(service))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, host)
+	for i, src := range []string{script, strings.Replace(script, "alpha", "omega", 1)} {
+		guest, err := e.CompileGuest(files(src), host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := loadGuest(t, h, guest)
+		if i == 0 {
+			checkCall(t, g, "Store", 1)
+		}
+		checkCall(t, g, "Check", 1)
+		if err := g.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		checkCall(t, h, "Read", 42)
+	}
+}
+
+func TestLinkSharedMap(t *testing.T) {
+	e := New()
+	host, err := e.CompileHost(files(`package service
+import "runtime"
+type Values map[string]complex128
+var saved Values
+func Keep(x Values) {
+    saved = x
+    runtime.GC()
+    saved["origin"] += 1i
+}
+func Fetch() Values { runtime.GC(); return saved }
+func Read() int32 {
+    runtime.GC()
+    if saved["literal"] != 5+8i { return -1 }
+    z := saved["origin"]
+    if len(saved) == 3 { z = saved["origin/next"] }
+    return int32(real(z) + imag(z))
+}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := e.CompileGuest(files(`package main
+import ("host"; "runtime")
+func Store() bool {
+    x := host.Values{"origin": 39+1i, "literal": 5+8i}
+    host.Keep(x)
+    return x["origin"] == 39+2i
+}
+func insert(x host.Values, key string) { x[key+"/next"] = x[key] + 1 }
+func Update() int {
+    x := host.Fetch()
+    insert(x, "origin")
+    runtime.GC()
+    return len(x)
+}
+`), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, host)
+	g := loadGuest(t, h, guest)
+	checkCall(t, g, "Store", 1)
+	if err := g.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkCall(t, h, "Read", 41)
+	g = loadGuest(t, h, guest)
+	checkCall(t, g, "Update", 3)
+	if err := g.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkCall(t, h, "Read", 42)
+}
+
+// Iterators and their backing data must survive both suspension and GC.
+func TestLinkRangeResume(t *testing.T) {
+	e := New()
+	host, err := e.CompileHost(files(`package host
+import "runtime"
+func Collect(){runtime.GC()}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := e.CompileGuest(files(`package main
+import "github.com/go-wyvern/go2wasm/event"
+var total int32
+func count[T comparable](a []T)map[T]int32{
+	m:=make(map[T]int32)
+	for _,x:=range a{m[x]++}
+	return m
+}
+func main(){
+	go func(){
+		s:=string([]byte("水a水"))
+		m:=count([]rune(s))
+		for _,r:=range s{
+			event.Wait(1)
+			total+=m[r]
+		}
+		for k,v:=range m{
+			event.Wait(2)
+			if m[k]==v{total+=10}
+		}
+	}()
+}
+func Total() int32{return total}`), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	h := openHost(t, host)
+	g := loadGuest(t, h, script)
+	if _, err := g.Call(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range [][2]uint32{{0, 0}, {1, 2}, {1, 3}, {1, 5}, {2, 15}, {2, 25}, {2, 25}} {
+		if _, err := h.Call(ctx, "Collect"); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Dispatch(ctx, step[0], 0); err != nil {
+			t.Fatal(err)
+		}
+		checkCall(t, g, "Total", uint64(step[1]))
+	}
+}

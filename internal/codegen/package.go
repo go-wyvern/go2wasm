@@ -63,7 +63,7 @@ func symbol(f *types.Func) string {
 // and promoted methods may need to traverse several embedded fields.
 // A wrapper for a host receiver must outlive the guest that boxes it.
 func adapterSymbol(sel *types.Selection) (*types.Package, string) {
-	if !sel.Obj().Exported() {
+	if !sel.Obj().Exported() || sel.Obj().(*types.Func).Signature().TypeParams().Len() != 0 {
 		return nil, ""
 	}
 	recv := types.Unalias(sel.Recv())
@@ -118,14 +118,14 @@ func publicSymbols(pkg *types.Package) []string {
 	for _, name := range scope.Names() {
 		switch obj := scope.Lookup(name).(type) {
 		case *types.Func:
-			if obj.Exported() {
+			if obj.Exported() && obj.Signature().TypeParams().Len() == 0 {
 				names = append(names, name)
 			}
 		case *types.TypeName:
-			if n, ok := obj.Type().(*types.Named); ok && !types.IsInterface(n) {
+			if n, ok := obj.Type().(*types.Named); ok && !types.IsInterface(n) && n.TypeParams().Len() == 0 {
 				adapters(n, func(name string, _ *types.Selection) { names = append(names, name) })
 				for i := range n.NumMethods() {
-					if f := n.Method(i); f.Exported() {
+					if f := n.Method(i); f.Exported() && f.Signature().TypeParams().Len() == 0 {
 						names = append(names, symbol(f))
 					}
 				}
@@ -134,6 +134,21 @@ func publicSymbols(pkg *types.Package) []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+// A parameterized method can be called at a concrete instantiation,
+// but cannot satisfy an interface method. Do not allocate a table entry
+// for its uninstantiated declaration when boxing the receiver.
+func (p *program) interfaceMethods(t types.Type) []*types.Selection {
+	set := p.root.Prog.MethodSets.MethodSet(t)
+	var methods []*types.Selection
+	for i := range set.Len() {
+		sel := set.At(i)
+		if sel.Obj().(*types.Func).Signature().TypeParams().Len() == 0 {
+			methods = append(methods, sel)
+		}
+	}
+	return methods
 }
 
 func (p *program) functions(packages []*ssa.Package) []*ssa.Function {
@@ -158,6 +173,12 @@ func (p *program) functions(packages []*ssa.Package) []*ssa.Function {
 		for _, name := range slices.Sorted(maps.Keys(pkg.Members)) {
 			switch m := pkg.Members[name].(type) {
 			case *ssa.Function:
+				// The package contains generic declarations with free type
+				// parameters. Concrete instances are discovered below from
+				// the operands of calls, closures and function values.
+				if m.TypeParams().Len() != 0 {
+					continue
+				}
 				if name == "init" {
 					if len(m.Blocks) == 1 && len(m.Blocks[0].Instrs) == 1 {
 						continue
@@ -170,7 +191,7 @@ func (p *program) functions(packages []*ssa.Package) []*ssa.Function {
 				}
 			case *ssa.Type:
 				n, ok := m.Type().(*types.Named)
-				if !ok || types.IsInterface(n) {
+				if !ok || types.IsInterface(n) || n.TypeParams().Len() != 0 {
 					continue
 				}
 				if pkg == p.root && p.hostPath != "" && !p.guest {
@@ -182,6 +203,9 @@ func (p *program) functions(packages []*ssa.Package) []*ssa.Function {
 				}
 				for i := range n.NumMethods() {
 					method := n.Method(i)
+					if method.Signature().TypeParams().Len() != 0 {
+						continue
+					}
 					f := pkg.Prog.FuncValue(method)
 					add(f)
 					if pkg == p.root && p.hostPath != "" && !p.guest && method.Exported() {
@@ -212,10 +236,9 @@ func (p *program) functions(packages []*ssa.Package) []*ssa.Function {
 				}
 				if x, ok := inst.(*ssa.MakeInterface); ok {
 					p.table = true
-					set := fn.Prog.MethodSets.MethodSet(x.X.Type())
-					for j := range set.Len() {
-						if _, name := p.importedAdapter(set.At(j)); name == "" {
-							add(fn.Prog.MethodValue(set.At(j)))
+					for _, sel := range p.interfaceMethods(x.X.Type()) {
+						if _, name := p.importedAdapter(sel); name == "" {
+							add(fn.Prog.MethodValue(sel))
 						}
 					}
 				}

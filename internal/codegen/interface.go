@@ -51,10 +51,31 @@ func (k *interfaceKey) method(m *types.Func) {
 func (k *interfaceKey) typ(t types.Type) {
 	switch u := types.Unalias(t).(type) {
 	case *types.Named:
-		obj := u.Obj()
+		obj := u.Origin().Obj()
 		fmt.Fprintf(&k.Builder, "%q.%s", k.path(obj.Pkg()), obj.Name())
 		if pkg := obj.Pkg(); pkg != nil && obj.Parent() != pkg.Scope() {
 			fmt.Fprintf(&k.Builder, "@%d", obj.Pos())
+			// SSA clones function-local type declarations for each
+			// instantiation, retaining the position but no parent scope.
+			// Assign distinct IDs in deterministic emission order.
+			if obj.Parent() == nil {
+				if k.localTypeIDs == nil {
+					k.localTypeIDs = make(map[*types.TypeName]int)
+				}
+				if k.localTypeIDs[obj] == 0 {
+					k.localTypeIDs[obj] = len(k.localTypeIDs) + 1
+				}
+				fmt.Fprintf(&k.Builder, "#%d", k.localTypeIDs[obj])
+				k.local = k.local || k.guest
+			}
+		}
+		if args := u.TypeArgs(); args.Len() > 0 {
+			k.WriteByte('[')
+			for i := range args.Len() {
+				k.typ(args.At(i))
+				k.WriteByte(',')
+			}
+			k.WriteByte(']')
 		}
 	case *types.Basic:
 		fmt.Fprintf(&k.Builder, "b%d", u.Kind())
@@ -63,6 +84,11 @@ func (k *interfaceKey) typ(t types.Type) {
 		k.typ(u.Elem())
 	case *types.Array:
 		fmt.Fprintf(&k.Builder, "[%d]", u.Len())
+		k.typ(u.Elem())
+	case *types.Map:
+		k.WriteString("map[")
+		k.typ(u.Key())
+		k.WriteByte(']')
 		k.typ(u.Elem())
 	case *types.Slice:
 		k.WriteString("[]")
@@ -140,9 +166,9 @@ func (e *emitter) makeInterface(x *ssa.MakeInterface) error {
 	if err != nil {
 		return err
 	}
-	set := e.root.Prog.MethodSets.MethodSet(t)
+	methods := e.interfaceMethods(t)
 	base := e.scratch()
-	e.i32(32 + 16*set.Len())
+	e.i32(36 + 16*len(methods))
 	e.helper("alloc")
 	e.local(wasm.LocalSet, base)
 	get := func() { e.local(wasm.LocalGet, base) }
@@ -164,16 +190,32 @@ func (e *emitter) makeInterface(x *ssa.MakeInterface) error {
 	e.Code.Mem(wasm.I64Store, 3, 16)
 	get()
 	flags := int(kind)
-	if !types.Comparable(t) || aggregate(t) {
+	// The high byte selects the equality rule in runtime.mapInterface.
+	switch {
+	case !types.Comparable(t):
 		flags |= 1 << 8
+	case isString(t):
+		flags |= 2 << 8
+	case isComplex(t):
+		if componentKind(t) == wasm.F32 {
+			flags |= 3 << 8
+		} else {
+			flags |= 4 << 8
+		}
+	case aggregate(t):
+		flags |= 5 << 8
+		get()
+		if err := e.mapKeyKind(t); err != nil {
+			return err
+		}
+		e.Code.Mem(wasm.I32Store, 2, 32+16*len(methods))
 	}
 	e.i32(flags)
 	e.Code.Mem(wasm.I32Store, 2, 24)
 	get()
-	e.i32(set.Len())
+	e.i32(len(methods))
 	e.Code.Mem(wasm.I32Store, 2, 28)
-	for i := range set.Len() {
-		sel := set.At(i)
+	for i, sel := range methods {
 		get()
 		e.methodID(sel.Obj().(*types.Func))
 		e.Code.Mem(wasm.I64Store, 3, 32+i*16)
@@ -353,57 +395,15 @@ func (e *emitter) invoke(c *ssa.CallCommon) error {
 	return nil
 }
 
-// A typed nil pointer has a descriptor. Only an absent descriptor denotes
-// a nil interface. Scalar and pointer equality also require identical types.
+// Both equality and map lookup must use the same dynamic type rules.
 func (e *emitter) interfaceCompare(x *ssa.BinOp) error {
-	for _, pair := range [][2]ssa.Value{{x.X, x.Y}, {x.Y, x.X}} {
-		if v, ok := pair[0].(*ssa.Const); ok && v.IsNil() {
-			if err := e.load(pair[1]); err != nil {
-				return err
-			}
-			e.Code.Mem(wasm.I32Load, 2, 4)
-			e.Code.Op(wasm.I32Eqz)
-			if x.Op == token.NEQ {
-				e.Code.Op(wasm.I32Eqz)
-			}
-			return nil
-		}
-	}
-	a, err := e.descriptor(x.X)
-	if err != nil {
+	if err := e.load(x.X); err != nil {
 		return err
 	}
-	b, err := e.descriptor(x.Y)
-	if err != nil {
+	if err := e.load(x.Y); err != nil {
 		return err
 	}
-	for _, desc := range []int{a, b} {
-		e.local(wasm.LocalGet, desc)
-		e.Code.Mem(wasm.I64Load, 3, 0)
-	}
-	e.Code.Op(wasm.I64Eq, wasm.If, wasm.I32)
-	e.local(wasm.LocalGet, a)
-	e.Code.Op(wasm.I32Eqz, wasm.If, wasm.I32, wasm.I32Const, 1, wasm.Else)
-	for _, kind := range boxKinds {
-		load, _, align := slotOps(kind)
-		e.local(wasm.LocalGet, a)
-		e.Code.Mem(wasm.I32Load, 2, 8)
-		e.i32(int(kind))
-		e.Code.Op(wasm.I32Eq, wasm.If, wasm.I32)
-		for _, v := range []ssa.Value{x.X, x.Y} {
-			if err := e.load(v); err != nil {
-				return err
-			}
-			e.Code.Mem(wasm.I32Load, 2, 0)
-			e.Code.Mem(load, align, 0)
-		}
-		e.Code.Op(opcode(token.EQL, kind, false), wasm.Else)
-	}
-	e.Code.Op(wasm.Unreachable)
-	for range boxKinds {
-		e.Code.Op(wasm.End)
-	}
-	e.Code.Op(wasm.End, wasm.Else, wasm.I32Const, 0, wasm.End)
+	e.helper("interfaceEqual")
 	if x.Op == token.NEQ {
 		e.Code.Op(wasm.I32Eqz)
 	}

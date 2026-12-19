@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-The first five milestones have working prototypes. Milestone 6 describes planned work and its acceptance criteria.
+The first five milestones and the first part of phase 6 have working prototypes. The compiler still targets a subset of Go.
 
 ## 1. Go SSA to standalone WebAssembly
 
@@ -36,7 +36,7 @@ The first five milestones have working prototypes. Milestone 6 describes planned
 
 **Acceptance results** come from `examples/events`. Chrome reported 0 after setup and 5 after startup. A collection and an unrelated event left the score at 5. The first frame raised it to 15, and a second frame left it at 15. Reloading a script while it was waiting did not resume its old task. `TestLinkGoTasks` also exercises two independent tasks waiting for different events.
 
-**Remaining work** includes cross-build caching, strings, maps, channels, `defer` and panic recovery. Tasks yield explicitly through `event.Wait`. The scheduler cannot preempt a busy loop.
+**Remaining work** includes cross-build caching, channels, `defer` and panic recovery. Tasks yield explicitly through `event.Wait`. The scheduler cannot preempt a busy loop.
 
 ## 5. Browser editing and distribution
 
@@ -44,7 +44,26 @@ The first five milestones have working prototypes. Milestone 6 describes planned
 
 **Acceptance results** come from Chrome 159. Editing a dependency changed the result from 14 to 21 for the same input. A fresh browser context ran saved Wasm without requesting the compiler Worker, Go support script or compiler binary. The live Worker count returned to zero after compile cancellation, invalid source and three interruptions of a busy loop. `web/go2wasm.test.mjs` also checks compiling and linking a host and guest, then resuming a suspended event handler.
 
-## 6. Workloads and incremental compilation
+## 6. Expand Go language coverage
+
+Each batch extends the same direct Go SSA to Wasm pipeline. Compare results with native Go, then run from source and saved Wasm through the CLI and browser. Dependencies must also fit the supported language features.
+
+### 6.1 Values and generics · verified
+
+- Byte indexing, slicing, concatenation, ordering and UTF-8 iteration cover invalid encodings, empty strings and cross-module lifetime.
+- Map creation, updates, lookups with presence checks, deletion, clearing and iteration cover growth, composite keys, interface keys and GC.
+- Concrete uses specialize generic functions, types and their methods. Public host declarations still require concrete types.
+- Numeric support includes integer and float conversions, `min`, `max`, complex arithmetic and conversions.
+
+[Run Walk](https://go-wyvern.github.io/go2wasm/play/?example=walk). `Walk(2)` returns `40`. Save the module and open it in a new window. Invoke `Walk` with `3` to get `90`. In `TestLinkRangeResume` a task pauses during string and map iteration. Forced GC between resumptions preserves both iterators and the total reaches `25`.
+
+### Planned batches
+
+- **6.2 Unwinding**. Evaluate deferred arguments at registration, run deferred calls in reverse order and verify `panic`, `recover` and runtime failures across calls.
+- **6.3 Concurrency**. Extend the cooperative scheduler and test channel sends, receives, buffering, close, blocked tasks and `select`.
+- **6.4 Compatibility checks**. Organize runnable tests by language feature. Expand standard library coverage and track compilation failures, runtime failures and semantic differences separately.
+
+### Future performance work
 
 Measure a numeric library, a plugin host and an interactive editor built through an external adapter. Track cold compilation, changed-function rebuilds, module size, peak memory, startup and steady-state performance independently.
 

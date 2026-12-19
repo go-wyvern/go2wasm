@@ -22,6 +22,8 @@
 
 打开[在线编辑器](https://go-wyvern.github.io/go2wasm/play/?lang=zh)后，点击「运行」。示例调用 `SumSquares(10)`，结果为 `385`。改参数时可以复用当前模块，编辑 Go 代码后再次运行会重新编译。
 
+打开[路径计数示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=walk)，观察泛型计数函数如何统计不同方向。先将路径和键中的方向箭头统一换成 `R`、`L`、`U`、`D`，再将 `[]rune` 换成 `[]byte`，检查结果是否仍然一致。每个箭头是一个码点，在 UTF-8 中占三个字节。
+
 点击「下载 Wasm」，然后在新窗口中打开编辑器，选择刚下载的文件。运行它时浏览器只需要执行 Worker。也可以从[预编译示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=wasm)开始。编译和运行都在本地完成，源码无需上传。
 
 页面支持同一包的多个源码文件和独立模块。自定义编辑器可用浏览器 SDK 传入依赖包、宿主模块和事件，详见[架构设计](architecture.md)。执行第三方代码时还需要独立的隔离策略。

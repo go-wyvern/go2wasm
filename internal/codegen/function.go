@@ -62,6 +62,9 @@ func (e *emitter) function(fn *ssa.Function) error {
 				continue
 			}
 			if tuple, ok := v.Type().(*types.Tuple); ok {
+				if next, ok := v.(*ssa.Next); ok {
+					tuple = nextTuple(next)
+				}
 				for i := 0; i < tuple.Len(); i++ {
 					id, err := e.addLocal(tuple.At(i).Type())
 					if err != nil {
@@ -71,7 +74,12 @@ func (e *emitter) function(fn *ssa.Function) error {
 				}
 				continue
 			}
-			id, err := e.addLocal(v.Type())
+			typ := v.Type()
+			if _, ok := v.(*ssa.Range); ok {
+				// SSA uses an opaque iterator type. Its state lives on the GC heap.
+				typ = types.NewPointer(types.Typ[types.Byte])
+			}
+			id, err := e.addLocal(typ)
 			if err != nil {
 				return fmt.Errorf("%s: %w", inst, err)
 			}
@@ -162,6 +170,8 @@ func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error
 		return e.branch(block, x.Cond)
 	case *ssa.Jump:
 		return e.branch(block, nil)
+	case *ssa.MapUpdate:
+		return e.mapUpdate(x)
 	case *ssa.Store:
 		return e.store(x)
 	}
@@ -185,6 +195,26 @@ func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error
 
 func (e *emitter) value(v ssa.Value) error {
 	switch x := v.(type) {
+	case *ssa.MakeMap:
+		return e.makeMap(x)
+	case *ssa.Lookup:
+		return e.mapLookup(x)
+	case *ssa.Range:
+		if !isString(x.X.Type()) {
+			return e.mapRange(x)
+		}
+		if err := e.load(x.X); err != nil {
+			return err
+		}
+		e.helper("stringRange")
+	case *ssa.Next:
+		if !x.IsString {
+			return e.mapNext(x)
+		}
+		if err := e.load(x.Iter); err != nil {
+			return err
+		}
+		e.helper("stringNext")
 	case *ssa.MakeInterface:
 		return e.makeInterface(x)
 	case *ssa.ChangeInterface:
@@ -194,6 +224,12 @@ func (e *emitter) value(v ssa.Value) error {
 	case *ssa.MakeClosure:
 		return e.makeClosure(x)
 	case *ssa.BinOp:
+		if isString(x.X.Type()) {
+			return e.stringBinary(x)
+		}
+		if isComplex(x.X.Type()) {
+			return e.complexBinary(x)
+		}
 		if _, ok := x.X.Type().Underlying().(*types.Interface); ok {
 			return e.interfaceCompare(x)
 		}
@@ -204,6 +240,9 @@ func (e *emitter) value(v ssa.Value) error {
 				return err
 			}
 			return e.read(x.Type())
+		}
+		if isComplex(x.X.Type()) {
+			return e.complexUnary(x)
 		}
 		return e.unary(x)
 	case *ssa.Convert:

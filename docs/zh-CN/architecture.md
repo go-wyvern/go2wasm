@@ -29,13 +29,14 @@ go2wasm/
 ├── internal/
 │   ├── abi/            wasm32 类型尺寸、对齐和字段偏移
 │   ├── linker/         版本化的宿主契约及兼容性检查
-│   ├── runtime/        分配器、GC、切片和事件队列
+│   ├── runtime/        分配器、GC、切片、字符串、map 和事件队列
 │   ├── frontend/       Go 源文件 → 带类型的 Go SSA
 │   ├── codegen/        SSA 函数 → Wasm 函数
 │   ├── wasm/           模块结构、指令与二进制编码
 │   └── engine/         加载并执行已有 Wasm
 ├── examples/
 │   ├── events/         宿主方法、接口和可挂起的事件回调
+│   ├── language/       泛型、UTF-8、map 和复数运算
 │   ├── link/           共享计数器和脚本回调
 │   ├── memory/         内部指针、结构体切片、回收与越界
 │   └── standalone/     同一程序的原生 Go 与 Wasm 对照
@@ -72,6 +73,9 @@ SDK 调用方自行选择文件。`engine.Packages[导入路径][文件名]` 存
 | `codegen/closure.go` | 保存和恢复闭包捕获的值。 |
 | `codegen/suspend.go` 和 `runtime/events.go` | 识别可能挂起的调用，保存调用链，按事件恢复任务。 |
 | `codegen/memory.go` 和 `slice.go` | 计算地址，检查边界，生成读写和切片操作。 |
+| `codegen/string.go` 和 `runtime/strings.go` | 常量池、UTF-8 遍历和字符串转换。 |
+| `codegen/map.go` 和 `runtime/maps.go` | 生成键布局，实现哈希、比较、扩容与迭代。 |
+| `codegen/complex.go` | 分别生成实部与虚部的浮点运算。 |
 | `codegen/equal.go` | 逐字段、逐元素比较，跳过填充字节。 |
 | `codegen/controlflow.go` | 转换分支、循环和 Phi 节点。 |
 | `codegen/arithmetic.go` | 选择运算指令并处理 Go 的边界语义。 |
@@ -82,6 +86,10 @@ SDK 调用方自行选择文件。`engine.Packages[导入路径][文件名]` 存
 直线函数直接输出指令。遇到多个基本块时，用局部变量记录当前块编号，在循环内用 `br_table` 分派。跳转到下一个块之前，并行写入该块 Phi 节点的输入。例如 `x, y = y, x` 必须先读完两个旧值，再写回两个目标变量。
 
 Go 和 Wasm 的整数语义有差异。例如左移量大于等于位宽时，Go 要求结果为零，Wasm 会截断移位量。最小有符号整数除以负一时，Go 要求结果仍是该最小值。这些差异由代码生成层处理，二进制编码器只负责 Wasm 格式。
+
+### 泛型如何生成代码
+
+前端通过 `ssa.InstantiateGenerics` 构建具体实例。后端沿调用、函数值、闭包和方法集找到所需实例，再生成普通 Wasm 函数。接口类型标识包含类型实参。导出的泛型函数需要通过具体签名的包装函数调用。宿主契约只包含声明，客体无法从中实例化泛型函数体。宿主内部和客体源码可以各自使用泛型。
 
 ## 4. 模块如何执行
 
@@ -100,11 +108,18 @@ Compile / CompileFiles → Wasm 字节 → 保存到文件
 | 指针、`int`、`uint`、`uintptr` | 4 字节，地址 0 表示空指针。 |
 | 数组和结构体 | 数组步长为元素大小，结构体按字段对齐并保留尾部填充，最大对齐为 8 字节。赋值时复制值。 |
 | 切片 | 12 字节，依次为底层数据地址、长度和容量。复制切片会共享底层数组。 |
+| 字符串 | 8 字节，依次为不可变数据地址和字节数。下标读字节，`range` 返回字节偏移与码点。 |
+| map | 4 字节地址指向长度、桶数、桶数组和遍历链表。复制 map 共享表。 |
+| `complex64` 和 `complex128` | 实部在前、虚部在后，分别占 8 和 16 字节。 |
 | 接口值 | 两个 32 位地址分别指向数据和类型描述。描述中记录具体类型、底层表示和方法表。 |
 | 函数值 | 32 位。普通函数使用带标记的表句柄。闭包使用环境地址，环境中包含表句柄与捕获的值。 |
 | 线性内存 | 前 256 字节预留给零值和元数据，其后依次为静态数据、256 KiB 影子栈和堆。整个实例的线性内存上限为 256 MiB。 |
 
 可以用 `new` 和 `make` 分配对象，用 `append`、`copy` 和 `clear` 操作切片。切片扩容会复制原有元素。重叠拷贝使用 `memory.copy`。空指针解引用、下标越界、非法切片范围和内存耗尽都会触发 Wasm 陷阱。直接使用外部引擎时，应在陷阱后丢弃实例，避免继续使用没能正常退出的栈帧。
+
+静态字符串、复数和复合键布局存入 Wasm 被动数据段。启动时用 `memory.init` 将其复制到模块的静态区，再修正字符串中的地址。每个客体按宿主分配的基址独立定位。宿主保留脚本字符串时，内部指针使原始数据在脚本卸载后继续存活。
+
+哈希与相等比较共用一套键布局，跳过结构体填充和空白字段，正负零相等，NaN 不等于自身。不可哈希的动态键与写入 nil map 会触发 Wasm 陷阱，当前不能通过 `recover` 捕获。CLI 和 JavaScript 的参数仍按 Wasm 标量传入，字符串和 map 可在模块内部或共享内存的宿主与客体间使用。
 
 ### 对象如何存活和回收
 
@@ -365,6 +380,19 @@ CGO_ENABLED=0 go test ./...
 CGO_ENABLED=0 go test -v -count=1 -run 'Test(GC|Memory)' . ./examples/memory
 CGO_ENABLED=0 go test -run '^$' -bench . -count=3 ./examples/standalone
 ```
+
+### 6.1 语言特性验证
+
+[在线示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=walk)与 CLI 读取同一个 `examples/language/main.go`。路径每走一遍，横向移动 3 个单位，纵向移动 1 个单位。走两遍，距离平方为 `6² + 2² = 40`。走三遍，结果为 `90`。测试对照原生 Go 的 5 组输入。浏览器测试还验证了加载保存的 Wasm 时没有下载编译器。
+
+```sh
+go test ./examples/language
+go run ./cmd/go2wasm run -func Walk ./examples/language 2
+go run ./cmd/go2wasm build -o walk.wasm ./examples/language
+go run ./cmd/go2wasm run -func Walk walk.wasm 3
+```
+
+运行使用新值类型的客体前，请用同一版本重新构建宿主。6.1 在 ABI v2 上新增字符串、map 和接口比较的导入，旧宿主缺少对应导出。
 
 ### 第五阶段的浏览器验证
 

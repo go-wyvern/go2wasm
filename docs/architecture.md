@@ -29,13 +29,14 @@ go2wasm/
 ├── internal/
 │   ├── abi/            wasm32 sizes, alignment and field offsets
 │   ├── linker/         versioned contracts and compatibility checks
-│   ├── runtime/        allocator, GC, slice operations and event queues
+│   ├── runtime/        allocator, GC, slices, strings, maps and events
 │   ├── frontend/       Go sources → typed Go SSA
 │   ├── codegen/        SSA functions → Wasm functions
 │   ├── wasm/           module model, opcodes and binary encoding
 │   └── engine/         execution of existing Wasm bytes
 ├── examples/
 │   ├── events/         host methods, interfaces and event suspension
+│   ├── language/       generics, UTF-8, maps and complex arithmetic
 │   ├── link/           shared counter and script callbacks
 │   ├── memory/         interior pointers, slices, GC and bounds checks
 │   └── standalone/     native Go and Wasm comparison
@@ -72,6 +73,9 @@ The backend visits dependencies before their importers, gathers functions and gl
 | `codegen/closure.go` | Store and restore captured values. |
 | `codegen/suspend.go` and `runtime/events.go` | Identify calls that may suspend, save their call chain and resume tasks on events. |
 | `codegen/memory.go` and `slice.go` | Compute addresses, check bounds, load, store and slice values. |
+| `codegen/string.go` and `runtime/strings.go` | Pool literals, iterate UTF-8 and convert strings. |
+| `codegen/map.go` and `runtime/maps.go` | Describe key layouts, hash, compare, grow and iterate. |
+| `codegen/complex.go` | Emit floating-point operations on real and imaginary components. |
 | `codegen/equal.go` | Compare typed fields and elements, skipping padding. |
 | `codegen/controlflow.go` | Lower branches, loops and Phi nodes. |
 | `codegen/arithmetic.go` | Map typed operations to instructions and preserve Go edge cases. |
@@ -82,6 +86,10 @@ The backend visits dependencies before their importers, gathers functions and gl
 A straight-line function emits instructions directly. For a graph of basic blocks, a local holds the current block number and a `br_table` dispatches inside a loop. A branch copies the incoming values of its successor's Phi nodes in parallel. For example, `x, y = y, x` reads both old values before writing either local.
 
 Go and Wasm differ on some integer operations. A large left shift must return zero instead of wrapping the shift count. Signed division of the minimum integer by minus one must return that minimum value. These decisions belong in code generation. The encoder only needs to understand Wasm.
+
+### Generic code generation
+
+The frontend enables `ssa.InstantiateGenerics`. The backend follows calls, function values, closures and method sets to discover concrete instances and emit ordinary Wasm functions. Interface type IDs include type arguments. Export a concrete wrapper to invoke a generic function from outside Wasm. The host contract carries declarations alone, so guests cannot specialize generic host bodies. Both modules can use generics internally.
 
 ## 4. Running a module
 
@@ -100,11 +108,18 @@ Standalone modules export public Go functions and the main package entry point. 
 | Pointer, `int`, `uint` and `uintptr` | Four bytes. Address zero denotes a nil pointer. |
 | Arrays and structs | The element size is the array stride. Structs include field alignment and trailing padding with a maximum alignment of eight bytes. Assignment copies values. |
 | Slice | A 12-byte header holds the data address, length and capacity. Copies share the backing array. |
+| String | An 8-byte header holds an immutable data address and byte length. Indexing reads bytes. Iteration returns byte offsets and runes. |
+| Map | A 4-byte reference points to the length, bucket count, bucket array and iteration list. Copies share a table. |
+| `complex64` and `complex128` | Real and imaginary components in that order, totaling 8 and 16 bytes respectively. |
 | Interface | Two 32-bit addresses point to the payload and a descriptor containing the concrete type ID, representation and method entries. |
 | Function | A 32-bit tagged table handle for a named function, or an environment address for a closure. The environment stores a handle and captures. |
 | Linear memory | The first 256 bytes hold reserved zeros and metadata, followed by static data, a 256 KiB shadow stack and the heap. The instance limit is 256 MiB. |
 
 Programs can allocate with `new` and `make` and manipulate slices with `append`, `copy` and `clear`. Growth copies existing elements. Overlapping copies use `memory.copy`. Nil dereferences, invalid indices and slice bounds, and exhausted memory cause Wasm traps. Discard an externally managed instance after a trap because normal stack cleanup can be interrupted.
+
+Static strings, complex numbers and composite key layouts occupy a passive Wasm data segment. Startup copies it into static storage with `memory.init` and relocates string pointers. Each guest uses its own host-assigned base. When a host retains a guest string, its interior pointer keeps the backing bytes alive after unload.
+
+Hashing and equality share a key layout. They ignore padding and blank fields, treat the two zero signs as equal and keep NaNs unequal to themselves. Writing a nil map or using an unhashable dynamic key traps. There is no `recover` yet. The CLI and JavaScript entry points still accept Wasm scalars. Use strings and maps inside a module or between a host and guest sharing memory.
 
 ### Object lifetime and collection
 
@@ -365,6 +380,19 @@ CGO_ENABLED=0 go test ./...
 CGO_ENABLED=0 go test -v -count=1 -run 'Test(GC|Memory)' . ./examples/memory
 CGO_ENABLED=0 go test -run '^$' -bench . -count=3 ./examples/standalone
 ```
+
+### 6.1 Language checks
+
+The [playground](https://go-wyvern.github.io/go2wasm/play/?example=walk) and CLI use the same file, `examples/language/main.go`. One pass through the path moves 3 units horizontally and 1 vertically. After two passes the squared distance is `6² + 2² = 40`. Three passes give `90`. The test compares five inputs with native Go. The browser test also checks that loading saved Wasm skips compiler downloads.
+
+```sh
+go test ./examples/language
+go run ./cmd/go2wasm run -func Walk ./examples/language 2
+go run ./cmd/go2wasm build -o walk.wasm ./examples/language
+go run ./cmd/go2wasm run -func Walk walk.wasm 3
+```
+
+When upgrading, rebuild the host before using a guest with the new value types. Phase 6.1 extends ABI v2 with imports for strings, maps and interface equality. Older hosts lack the corresponding exports.
 
 ### Phase 5 browser checks
 

@@ -1,0 +1,162 @@
+package runtime
+
+// Strings are immutable byte spans. The first two words of a slice use
+// exactly the same layout, so copying to and from []byte needs one helper.
+func compareString(a, b uint32) int32 {
+	n, m := load(a+4), load(b+4)
+	p, q := load(a), load(b)
+	for i := uint32(0); i < n && i < m; i++ {
+		if x, y := loadByte(p+i), loadByte(q+i); x != y {
+			return int32(x) - int32(y)
+		}
+	}
+	return int32(n) - int32(m)
+}
+
+func concatString(a, b uint32) uint32 {
+	n, m := load(a+4), load(b+4)
+	if n == 0 {
+		return b
+	}
+	if m == 0 {
+		return a
+	}
+	out := makeSlice(n+m, n+m, 1)
+	move(load(out), load(a), n)
+	move(load(out)+n, load(b), m)
+	return out
+}
+
+func cloneBytes(s uint32) uint32 {
+	n := load(s + 4)
+	out := makeSlice(n, n, 1)
+	move(load(out), load(s), n)
+	return out
+}
+
+func subString(s, lo, hi uint32) uint32 {
+	if lo > hi || hi > load(s+4) {
+		trap()
+	}
+	if hi == lo {
+		return 0
+	}
+	out := alloc(8)
+	store(out, load(s)+lo)
+	store(out+4, hi-lo)
+	return out
+}
+
+const runeError = 0xfffd
+
+// A malformed sequence consumes exactly one byte, including overlong
+// encodings, truncated sequences, surrogates and out-of-range code points.
+func decodeRune(p, left uint32) (uint32, uint32) {
+	b := loadByte(p)
+	if b < 0x80 {
+		return b, 1
+	}
+	var n, r, low uint32
+	switch {
+	case b < 0xc2 || b > 0xf4:
+		return runeError, 1
+	case b < 0xe0:
+		n, r, low = 2, b&31, 0x80
+	case b < 0xf0:
+		n, r, low = 3, b&15, 0x800
+	default:
+		n, r, low = 4, b&7, 0x10000
+	}
+	if left < n {
+		return runeError, 1
+	}
+	for i := uint32(1); i < n; i++ {
+		c := loadByte(p + i)
+		if c&0xc0 != 0x80 {
+			return runeError, 1
+		}
+		r = r<<6 | c&63
+	}
+	if r < low || r > 0x10ffff || r >= 0xd800 && r <= 0xdfff {
+		return runeError, 1
+	}
+	return r, n
+}
+
+func stringRange(s uint32) uint32 {
+	it := alloc(12)
+	move(it, s, 8)
+	return it
+}
+
+func stringNext(it uint32) (bool, uint32, uint32) {
+	i, n := load(it+8), load(it+4)
+	if i >= n {
+		return false, 0, 0
+	}
+	r, w := decodeRune(load(it)+i, n-i)
+	store(it+8, i+w)
+	return true, i, r
+}
+
+func runesFromString(s uint32) uint32 {
+	p, n := load(s), load(s+4)
+	var count uint32
+	for i := uint32(0); i < n; count++ {
+		_, w := decodeRune(p+i, n-i)
+		i += w
+	}
+	out := makeSlice(count, count, 4)
+	q := load(out)
+	for i := uint32(0); i < n; {
+		r, w := decodeRune(p+i, n-i)
+		store(q, r)
+		q += 4
+		i += w
+	}
+	return out
+}
+
+func encodeRune(p, r uint32) uint32 {
+	if r > 0x10ffff || r >= 0xd800 && r <= 0xdfff {
+		r = runeError
+	}
+	if r < 0x80 {
+		storeByte(p, r)
+		return 1
+	}
+	if r < 0x800 {
+		storeByte(p, 0xc0|r>>6)
+		storeByte(p+1, 0x80|r&63)
+		return 2
+	}
+	if r < 0x10000 {
+		storeByte(p, 0xe0|r>>12)
+		storeByte(p+1, 0x80|(r>>6)&63)
+		storeByte(p+2, 0x80|r&63)
+		return 3
+	}
+	storeByte(p, 0xf0|r>>18)
+	storeByte(p+1, 0x80|(r>>12)&63)
+	storeByte(p+2, 0x80|(r>>6)&63)
+	storeByte(p+3, 0x80|r&63)
+	return 4
+}
+
+func stringFromRunes(s uint32) uint32 {
+	p, n := load(s), load(s+4)
+	out := makeSlice(0, n, 4)
+	q := load(out)
+	var size uint32
+	for i := uint32(0); i < n; i++ {
+		size += encodeRune(q+size, load(p+4*i))
+	}
+	store(out+4, size)
+	return out
+}
+
+func runeString(r uint32) uint32 {
+	out := makeSlice(0, 4, 1)
+	store(out+4, encodeRune(load(out), r))
+	return out
+}

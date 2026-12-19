@@ -93,14 +93,14 @@ func TestUnsupportedPrograms(t *testing.T) {
 		"func Test(",
 		"func Test() int { return missing }",
 		"func Test() int { return 1<<32 }",
-		"func Test(x string) int { return len(x) }",
 		"func Test() (int, string) { panic(0) }",
-		"func Test(n int) int { return int(float64(n)) }",
-		"func Test(n []string) int { return len(n) }",
+		"func Test() { defer OK() }",
+		"func Test() { _ = recover() }",
+		"func Test() { c:=make(chan int,1); c<-1 }",
+		"func Test(c chan int) { select { case <-c: default: } }",
+		"func hold[T any](x T) { defer OK() }; func Test() { hold(1) }",
 		"func Test() { println(1) }",
-		"func Test[T any]() {}",
 		"func init() { println(1) }",
-		"var x = make(map[int]int)",
 		"import \"fmt\"",
 	} {
 		if m, err := e.Compile("case.go", []byte("package test\n"+src+"\nfunc OK() {}")); err == nil || m != nil {
@@ -147,6 +147,13 @@ func even(n int32) bool { return n == 0 || Odd(n-1) }
 func TestScalarSemantics(t *testing.T) {
 	const src = `package sample
 
+func Trunc(x float64)int32{return int32(x)}
+func ToFloat(x uint64)float32{return float32(x)}
+func Unsigned(x float32)uint64{return uint64(x)}
+func ToDouble(x int32)float64{return float64(x)}
+func Min(x,y float64)float64{return min(x,y)}
+func Max(x,y,z uint64)uint64{return max(x,y,z)}
+func Clip(x int32)int32{return min(max(x,-5),5)}
 func Div(x, y int32) int32 { return x / y }
 func Rem(x, y int32) int32 { return x % y }
 func Div64(x, y int64) int64 { return x / y }
@@ -210,6 +217,13 @@ func Swap(n uint32) uint32 {
 		t.Error("negative shift succeeded")
 	}
 
+	check("Trunc", bits(-5), math.Float64bits(-5.99))
+	check("ToFloat", uint64(math.Float32bits(float32(math.MaxUint64))), math.MaxUint64)
+	check("Unsigned", 1<<40, uint64(math.Float32bits(1<<40)))
+	check("ToDouble", math.Float64bits(-32), bits(-32))
+	check("Min", 1<<63, 0, 1<<63)
+	check("Max", math.MaxUint64, 0, math.MaxUint64, 2)
+	check("Clip", bits(-5), bits(-12))
 	check("Widen", math.MaxUint64, math.MaxUint32)
 	check("Extend", math.MaxUint32, math.MaxUint32)
 	check("Narrow", 42, 1<<40|42)
@@ -490,5 +504,280 @@ func TestCompilePackages(t *testing.T) {
 	got, err := e.Call(t.Context(), prev, "Run")
 	if err != nil || len(got) != 1 || got[0] != 31+1+11 {
 		t.Fatalf("Run = %v, %v", got, err)
+	}
+}
+
+func TestCompileGenerics(t *testing.T) {
+	e := go2wasm.New()
+	e.Packages = map[string]map[string][]byte{
+		"example.org/numbers": {"numbers.go": []byte(`package numbers
+type Box[T any] struct { Value T }
+func (b Box[T]) Read() T {return b.Value}
+func (b *Box[T]) Set(v T) {b.Value = v}
+func Get[T any, B interface{ Read() T }](b B) T {return b.Read()}
+func Sum[T ~int32 | ~int64](values ...T) T {
+    var s T
+    for _, v := range values {s += v}
+    return s
+}
+func Step[T ~int32](v T) func() T {return func() T {v++; return v}}
+func At[K comparable, V any](m map[K]V, key K) (V, bool) {
+    v, ok := m[key]
+    return v, ok
+}
+`)},
+	}
+	const src = `package test
+import "example.org/numbers"
+type Count int32
+type Alias[T any] = numbers.Box[T]
+func Fact[T ~int32 | ~int64](x T) T {
+    if x < 2 {return 1}
+    return x * Fact(x-1)
+}
+func Recursive() int64 {return int64(Fact[int32](5)) + Fact[int64](6)}
+func Callback() Count {
+    next := numbers.Step(Count(20))
+    add := numbers.Sum[Count]
+    return add(next(), next())
+}
+func Methods() Count {
+    var b Alias[Count]
+    b.Set(20)
+    read := b.Read
+    b.Set(22)
+    return read() + numbers.Get(&b)
+}
+func Lookup() int32 {
+    key := numbers.Box[string]{Value:"item"}
+    v, ok := numbers.At(map[numbers.Box[string]]complex128{key:40+2i}, key)
+    if !ok {return -1}
+    return int32(real(v) + imag(v))
+}
+func local[T any]() any {
+    type key struct{ Value int32 }
+    return key{42}
+}
+func Distinct() bool {
+    return local[int32]() == local[int32]() && local[int32]() != local[int64]()
+}
+func Boxed() int32 {
+    var v any = numbers.Box[int32]{Value:42}
+    if _, ok := v.(numbers.Box[Count]); ok {return -1}
+    return v.(interface{Read() int32}).Read()
+}
+`
+	module, err := e.Compile("generics.go", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := e.Compile("generics.go", []byte(src))
+	if err != nil || !bytes.Equal(module, again) {
+		t.Fatalf("non-deterministic specialization: %v", err)
+	}
+	for name, want := range map[string]uint64{"Recursive": 840, "Callback": 43, "Methods": 42, "Lookup": 42, "Distinct": 1, "Boxed": 42} {
+		got, err := e.Call(t.Context(), module, name)
+		if err != nil || len(got) != 1 || got[0] != want {
+			t.Errorf("%s() = %v, %v, want %d", name, got, err, want)
+		}
+	}
+	if _, err := e.Call(t.Context(), module, "Fact"); err == nil {
+		t.Error("uninstantiated generic function was exported")
+	}
+
+	host, err := e.CompileHost(map[string][]byte{"host.go": []byte(`package p
+func twice[T ~int32](v T) T {return v+v}
+func Twice(v int32) int32 {return twice(v)}
+type Item struct { Value int32 }
+func Feed(s interface{ M(any) }, v Item) {s.M(v)}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := e.CompileGuest(map[string][]byte{"guest.go": []byte(`package main
+import ("host";"example.org/numbers")
+func apply[T any](x T, f func(T) T) T {return f(x)}
+type Sink[T any] struct { Last T }
+func (s *Sink[T]) M(value any) { s.Last = value.(T) }
+func Run() int32 {
+    v := apply(numbers.Sum[int32](1,20),host.Twice)
+    var s Sink[host.Item]
+    host.Feed(&s, host.Item{Value:v})
+    return s.Last.Value
+}
+func main(){}`)}, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	h, err := e.NewHost(ctx, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(ctx)
+	g, err := h.Load(ctx, guest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := g.Call(ctx, "Run")
+	if err != nil || len(got) != 1 || got[0] != 42 {
+		t.Fatalf("guest Run() = %v, %v", got, err)
+	}
+}
+
+func TestCompileComplex(t *testing.T) {
+	const src = `package arithmetic
+import "runtime"
+type small complex64
+type pair struct{ z [2]small }
+var offset = complex128(1 + 2i)
+func Values(a,b float32) bool {
+	z := small(complex(a,b))
+	p := pair{[2]small{z, -3i}}
+	s := []pair{p}
+	p.z[0] = 0
+	w := -(complex128(z) + offset) - 1i
+	runtime.GC()
+	return s[0] == (pair{[2]small{3+4i,-3i}}) && s[0] != p &&
+	    w == -4-7i && small(w) != z && small(complex128(z)) == z &&
+	    z / (1+2i) == small(2.2-0.4i)
+}
+func Equal(y float64) bool {
+	z := complex(1.0,y)
+	return z == z && z == 1
+}
+func Product(a,b,c,d float32) (float32,float32) {
+	z := complex(a,b)*complex(c,d)
+	return real(z),imag(z)
+}
+func Divide(a,b,c,d float64) (float64,float64) {
+	z := complex(a,b)/complex(c,d)
+	return real(z),imag(z)
+}`
+	e := go2wasm.New()
+	mod, err := e.Compile("arithmetic.go", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f32 := func(x float32) uint64 { return uint64(math.Float32bits(x)) }
+	if got, err := e.Call(t.Context(), mod, "Values", f32(3), f32(4)); err != nil || !slices.Equal(got, []uint64{1}) {
+		t.Fatalf("values = %v, %v", got, err)
+	}
+	for _, tc := range []struct {
+		y    float64
+		want uint64
+	}{{math.NaN(), 0}, {math.Copysign(0, -1), 1}, {1, 0}} {
+		got, err := e.Call(t.Context(), mod, "Equal", math.Float64bits(tc.y))
+		if err != nil || !slices.Equal(got, []uint64{tc.want}) {
+			t.Errorf("Equal(%g) = %v, %v", tc.y, got, err)
+		}
+	}
+	// Single precision intermediate products would cancel to zero.
+	got, err := e.Call(t.Context(), mod, "Product", f32(1+0x1p-14), f32(1), f32(1-0x1p-14), f32(1))
+	if err != nil || !slices.Equal(got, []uint64{f32(-0x1p-28), f32(2)}) {
+		t.Fatalf("product = %v, %v", got, err)
+	}
+	for _, v := range [][4]float64{
+		{3, 4, 1, 2}, {3, 4, 2, 1}, {1e275, 2e275, 1e275, -1e275},
+		{1e-250, 2e-250, 1e-250, 2e-250}, {1, -3, math.Copysign(0, -1), 0},
+		{math.Inf(1), math.NaN(), 1, 2}, {1, -2, math.Inf(-1), math.Inf(1)},
+	} {
+		want := complex(v[0], v[1]) / complex(v[2], v[3])
+		got, err := e.Call(t.Context(), mod, "Divide", math.Float64bits(v[0]), math.Float64bits(v[1]), math.Float64bits(v[2]), math.Float64bits(v[3]))
+		if err != nil || len(got) != 2 {
+			t.Fatalf("Divide%v = %v, %v", v, got, err)
+		}
+		for i, x := range []float64{real(want), imag(want)} {
+			if got[i] != math.Float64bits(x) && !(math.IsNaN(x) && math.IsNaN(math.Float64frombits(got[i]))) {
+				t.Errorf("Divide%v component %d = %g, want %g", v, i, math.Float64frombits(got[i]), x)
+			}
+		}
+	}
+}
+
+func TestCompileStrings(t *testing.T) {
+	const src = `package test
+import "runtime"
+type Text string
+type row struct { S Text; X complex64; V any }
+var prefix = Text("Go\x00")
+func Check(r int32) bool {
+	s:=prefix+Text(string(r))+"!"
+	runtime.GC()
+	b:=[]byte(s)
+	t:=Text(b)
+	b[0]='x'
+	if t!=s || t[:len(prefix)]!=prefix || s[2]!=0 || t[len(s)-1:]!="!" {return false}
+	buf:=make([]byte,10)
+	n:=copy(buf,s)
+	if Text(buf[:n])!=s||Text(append(buf[:0],s...))!=s{return false}
+	u:=[]rune(s)
+	v:=Text(u)
+	u[0]=0
+	if v!=s||len(u)!=5||u[3]!=r{return false}
+	if !(s>prefix && s<"Hi" && min(s,"Hi",prefix)==prefix && max(s,prefix)==s){return false}
+	a:=row{s,1+2i,string(s)}
+	z:=row{v,1+2i,string(t)}
+	if a!=z || any(a)!=any(z) || any(s)==any(string(s)) || any(v)!=any(s){return false}
+	z.S="!"
+	if a==z || any(a)==any(z){return false}
+	_,ok:=any(r).(string)
+	if ok{return false}
+	empty,ok:=any(s).(string)
+	return !ok && empty=="" && []byte(empty)!=nil && []rune(empty)!=nil
+}
+func Wide(i uint64) bool { return string(i)=="\ufffd" }
+func Invalid() bool {
+	s:=string([]byte{0xff,0xc1,0x81,0xed,0xa0,0x80,0xf4,0x90,0x80,0x80,0xe3})
+	var n int
+	for i,r:=range s {
+		if i!=n || r!='\ufffd'{return false}
+		n++
+	}
+	for range s {n--}
+	return n==0 && len([]rune(s))==len(s) && string([]rune{-1,0xd800,0x110000})=="���"
+}
+func Indices() int {
+	s:="aé世🙂!"
+	score:=0
+	for i,r:=range s {
+		runtime.GC()
+		score+=i*int(r)
+	}
+	for i:=range s {score+=i}
+	return score
+}
+func Bounds(i uint64) byte { return prefix[i] }
+func Slice(i int) int { return len(prefix[i:]) }
+`
+	e := go2wasm.New()
+	m, err := e.Compile("text.go", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(name string, want uint64, args ...uint64) {
+		t.Helper()
+		got, err := e.Call(t.Context(), m, name, args...)
+		if err != nil || len(got) != 1 || got[0] != want {
+			t.Fatalf("%s(%v) = %v, %v, want %v", name, args, got, err, want)
+		}
+	}
+	for _, r := range []rune{0, 'g', 0x7f, 0x80, 0x7ff, 0x800, '字', 0xffff, 0x10000, 0x10ffff} {
+		check("Check", 1, uint64(r))
+	}
+	for _, i := range []uint64{0xd800, 0x110000, 1<<32 + 65, 1<<64 - 1} {
+		check("Wide", 1, i)
+	}
+	var score int
+	for i, r := range "aé世🙂!" {
+		score += i * (int(r) + 1)
+	}
+	check("Invalid", 1)
+	check("Indices", uint64(score))
+	check("Slice", 0, 3)
+	check("Bounds", 'G', 0)
+	for fn, i := range map[string]uint64{"Bounds": 1 << 32, "Slice": 4} {
+		if _, err := e.Call(t.Context(), m, fn, i); err == nil {
+			t.Errorf("%s(%d) should trap", fn, i)
+		}
 	}
 }

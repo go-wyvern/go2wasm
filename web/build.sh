@@ -12,6 +12,7 @@ GOOS=js GOARCH=wasm go build -buildvcs=false -trimpath -ldflags='-s -w' -o "$tmp
 gzip -9n -c "$tmp/compiler.wasm" > "$out/compiler.wasm.gz"
 goroot=$(go env GOROOT)
 cp "$goroot/lib/wasm/wasm_exec.js" "$out/"
+cp examples/language/main.go "$out/walk.go.txt"
 cp web/index.html web/play.css web/play.js docs/assets/mark.svg "$out/"
 cp web/go2wasm.js web/compiler.worker.js web/runtime.worker.js "$out/"
 # Include the notices with the downloadable compiler and Go runtime.

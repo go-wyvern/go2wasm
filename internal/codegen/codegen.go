@@ -33,8 +33,13 @@ type program struct {
 	firstType          int // first extra signature for indirect calls
 	indices            map[*ssa.Function]int
 	globals            map[*ssa.Global]int
+	localTypeIDs       map[*types.TypeName]int
 	helpers            map[string]int
 	intrinsics         bool
+	values             bool // needs string, map or dynamic equality helpers
+	literals           map[string]int
+	literalGlobal      int
+	stringHeaders      []int
 	zeroBase, zeroSize int // shared immutable zero value for aggregate constants
 }
 
@@ -48,6 +53,10 @@ type library struct {
 // across user programs without patching any instruction bytes.
 var runtimeLibrary = sync.OnceValues(func() (*library, error) {
 	return buildRuntime(runtime.Sources())
+})
+
+var valueLibrary = sync.OnceValues(func() (*library, error) {
+	return buildRuntime(runtime.ValueSources())
 })
 
 var hostLibrary = sync.OnceValues(func() (*library, error) {
@@ -126,7 +135,12 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 		}
 	}
 	for _, fn := range funcs {
-		memory = memory || needsMemory(fn)
+		if p.needsMemory(fn) {
+			memory = true
+		}
+		if p.values {
+			break
+		}
 	}
 	if memory {
 		if m.TableSize != 0 {
@@ -134,7 +148,11 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 				return m, err
 			}
 		} else {
-			lib, err := runtimeLibrary()
+			library := runtimeLibrary
+			if p.values {
+				library = valueLibrary
+			}
+			lib, err := library()
 			if err != nil {
 				return m, fmt.Errorf("compile standalone runtime: %w", err)
 			}
@@ -148,6 +166,7 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 	}
 	if memory || len(p.inits) > 0 {
 		end += (p.zeroSize + 7) &^ 7
+		end += len(m.Data)
 		if end > abi.MaxBytes-runtime.ShadowBytes {
 			return wasm.Module{}, fmt.Errorf("static data exceeds linear memory limit")
 		}
@@ -160,32 +179,53 @@ func isExport(fn *ssa.Function) bool {
 	return token.IsExported(fn.Name()) || (fn.Name() == "main" && fn.Pkg.Pkg.Name() == "main")
 }
 
-func needsMemory(fn *ssa.Function) bool {
-	for _, p := range fn.Params {
-		if reference(p.Type()) {
-			return true
+// A map or string operation always has an operand or a result of that
+// type. Comparing an array or struct can also need the contained types.
+func needsValues(t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Map, *types.Interface:
+		return true
+	case *types.Array:
+		return needsValues(u.Elem())
+	case *types.Struct:
+		for i := range u.NumFields() {
+			if needsValues(u.Field(i).Type()) {
+				return true
+			}
 		}
+	}
+	return isString(t)
+}
+
+func (p *program) needsMemory(fn *ssa.Function) bool {
+	memory := false
+	check := func(t types.Type) {
+		if reference(t) {
+			memory = true
+			p.values = p.values || needsValues(t)
+		}
+	}
+	for _, param := range fn.Params {
+		check(param.Type())
 	}
 	results := fn.Signature.Results()
 	for i := 0; i < results.Len(); i++ {
-		if reference(results.At(i).Type()) {
-			return true
-		}
+		check(results.At(i).Type())
 	}
 	for _, b := range fn.Blocks {
 		for _, inst := range b.Instrs {
-			if v, ok := inst.(ssa.Value); ok && reference(v.Type()) {
-				return true
+			if v, ok := inst.(ssa.Value); ok {
+				check(v.Type())
 			}
 			var ops [6]*ssa.Value
 			for _, operand := range inst.Operands(ops[:0]) {
-				if *operand != nil && reference((*operand).Type()) {
-					return true
+				if *operand != nil {
+					check((*operand).Type())
 				}
 			}
 		}
 	}
-	return false
+	return memory
 }
 
 func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {

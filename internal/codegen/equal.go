@@ -32,6 +32,16 @@ func (e *emitter) compareValues(x *ssa.BinOp) error {
 // Each nested array adds an offset local and one loop label. This keeps
 // emitted code size independent of array length.
 func (e *emitter) compareParts(x *ssa.BinOp, t types.Type, off int, offsets []int) error {
+	if isComplex(t) {
+		part := types.Typ[types.Float32]
+		if abi.Size(t) == 16 {
+			part = types.Typ[types.Float64]
+		}
+		if err := e.compareParts(x, part, off, offsets); err != nil {
+			return err
+		}
+		return e.compareParts(x, part, off+abi.Size(part), offsets)
+	}
 	switch u := t.Underlying().(type) {
 	case *types.Struct:
 		for i := range u.NumFields() {
@@ -74,9 +84,23 @@ func (e *emitter) compareParts(x *ssa.BinOp, t types.Type, off int, offsets []in
 				e.local(wasm.LocalGet, idx)
 				e.Code.Op(wasm.I32Add)
 			}
-			e.Code.Mem(op, align, off)
+			if aggregate(t) {
+				e.i32(off)
+				e.Code.Op(wasm.I32Add)
+			} else {
+				e.Code.Mem(op, align, off)
+			}
 		}
-		e.Code.Op(opcode(token.NEQ, kind, false), wasm.BrIf)
+		switch {
+		case isString(t):
+			e.helper("compareString")
+		case aggregate(t): // embedded interface
+			e.helper("interfaceEqual")
+			e.Code.Op(wasm.I32Eqz)
+		default:
+			e.Code.Op(opcode(token.NEQ, kind, false))
+		}
+		e.Code.Op(wasm.BrIf)
 		e.Code.Index(len(offsets))
 	}
 	return nil

@@ -91,7 +91,7 @@ function position() {
 // nodes and fixed token classes, including when the file came from disk.
 function highlight() {
   const code = source.value
-  const tokens = /(?<comment>\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(?<str>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60[^\x60]*\x60)|(?<kw>\b(?:func|package|if|else|for|range|import|type|interface|struct|var|const|return|go|switch|case|break|continue|default)\b)|(?<typ>\b(?:u?int(?:8|16|32|64)?|float32|float64|byte|bool|nil|true|false)\b)|(?<num>\b\d+(?:\.\d+)?\b)|(?<fn>\b\w+(?=\())/g
+  const tokens = /(?<comment>\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(?<str>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60[^\x60]*\x60)|(?<kw>\b(?:func|package|if|else|for|range|map|import|type|interface|struct|var|const|return|go|switch|case|break|continue|default)\b)|(?<typ>\b(?:u?int(?:8|16|32|64)?|float32|float64|complex64|complex128|string|rune|comparable|any|byte|bool|nil|true|false)\b)|(?<num>\b\d+(?:\.\d+)?\b)|(?<fn>\b\w+(?=\())/g
   const fragment = document.createDocumentFragment()
   let offset = 0
   for (const token of code.matchAll(tokens)) {
@@ -142,11 +142,19 @@ function openProject(input, name, wasm) {
 }
 
 async function example(key) {
-  if (key === 'wasm') {
+  if (key === 'wasm' || key === 'walk') {
     busy(true)
     try {
-      const response = await fetch('./calc.wasm')
-      if (!response.ok) throw new Error(`calc.wasm (HTTP ${response.status})`)
+      const file = key === 'walk' ? 'walk.go.txt' : 'calc.wasm'
+      const response = await fetch('./' + file)
+      if (!response.ok) throw new Error(`${file} (HTTP ${response.status})`)
+      if (key === 'walk') {
+        const code = await response.text()
+        $('entry').value = 'Walk'
+        $('args').value = '2'
+        openProject({ 'walk.go': code }, 'walk.go')
+        return
+      }
       const data = new Uint8Array(await response.arrayBuffer())
       $('entry').value = 'SumSquares'
       $('args').value = '10'
@@ -268,5 +276,6 @@ $('execute').onsubmit = async event => {
   }
 }
 
+const initial = new URLSearchParams(location.search).get('example')
 example('squares')
-if (new URLSearchParams(location.search).get('example') === 'wasm') example('wasm')
+if (initial === 'wasm' || initial === 'walk') example(initial)

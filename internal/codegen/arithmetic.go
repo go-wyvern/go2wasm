@@ -96,7 +96,7 @@ func (e *emitter) binary(x *ssa.BinOp) error {
 				if err := e.sliceWord(v, 0); err != nil {
 					return err
 				}
-			case *types.Pointer, *types.Signature:
+			case *types.Pointer, *types.Signature, *types.Map:
 				if err := e.load(v); err != nil {
 					return err
 				}
@@ -209,5 +209,55 @@ func (e *emitter) shift(x *ssa.BinOp, t byte, u bool) error {
 		}
 	}
 	e.Code.Op(opcode(x.Op, t, u), wasm.End)
+	return nil
+}
+
+// Use Wasm's floating-point min/max to preserve NaNs and signed zero.
+// The SSA operands are already evaluated, so selecting an integer winner
+// must only read each operand, never call the original expressions again.
+func (e *emitter) minMax(name string, args []ssa.Value) error {
+	t := args[0].Type()
+	k, err := representation(t)
+	if err != nil {
+		return err
+	}
+	if err := e.load(args[0]); err != nil {
+		return err
+	}
+	if k == wasm.F32 || k == wasm.F64 {
+		op, maximum := wasm.F32Min, wasm.F32Max
+		if k == wasm.F64 {
+			op, maximum = wasm.F64Min, wasm.F64Max
+		}
+		if name == "max" {
+			op = maximum
+		}
+		for _, arg := range args[1:] {
+			if err := e.load(arg); err != nil {
+				return err
+			}
+			e.Code.Op(op)
+		}
+		return nil
+	}
+	cmp := token.LSS
+	if name == "max" {
+		cmp = token.GTR
+	}
+	a, b := e.temp(k), e.temp(k)
+	for _, arg := range args[1:] {
+		e.local(wasm.LocalTee, a)
+		if err := e.load(arg); err != nil {
+			return err
+		}
+		e.local(wasm.LocalTee, b)
+		e.local(wasm.LocalGet, a)
+		e.local(wasm.LocalGet, b)
+		if isString(t) {
+			e.helper("compareString")
+			e.i32(0)
+		}
+		e.Code.Op(opcode(cmp, k, unsigned(t)), wasm.Select)
+	}
 	return nil
 }

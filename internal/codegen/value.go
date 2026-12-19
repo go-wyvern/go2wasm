@@ -51,6 +51,12 @@ func (e *emitter) load(v ssa.Value) error {
 	if !ok {
 		return fmt.Errorf("unsupported operand %s", v)
 	}
+	if isString(c.Type()) {
+		return e.stringConst(c)
+	}
+	if isComplex(c.Type()) {
+		return e.complexConst(c)
+	}
 	if c.IsNil() && (reference(c.Type()) || isFunc(c.Type())) {
 		e.i32(0)
 		return nil
@@ -106,6 +112,12 @@ func (e *emitter) integer(t byte, n int64) {
 }
 
 func (e *emitter) convert(v ssa.Value, target types.Type) error {
+	if isString(v.Type()) || isString(target) {
+		return e.stringConvert(v, target)
+	}
+	if isComplex(v.Type()) || isComplex(target) {
+		return e.complexConvert(v, target)
+	}
 	if err := e.load(v); err != nil {
 		return err
 	}
@@ -127,6 +139,33 @@ func (e *emitter) convert(v ssa.Value, target types.Type) error {
 		} else {
 			e.Code.Op(wasm.I64ExtendI32S)
 		}
+	case src == wasm.I32 || src == wasm.I64:
+		ops := [4]byte{wasm.F32ConvertI32S, wasm.F32ConvertI32U, wasm.F32ConvertI64S, wasm.F32ConvertI64U}
+		if dst == wasm.F64 {
+			ops = [4]byte{wasm.F64ConvertI32S, wasm.F64ConvertI32U, wasm.F64ConvertI64S, wasm.F64ConvertI64U}
+		}
+		index := 0
+		if src == wasm.I64 {
+			index = 2
+		}
+		if unsigned(v.Type()) {
+			index++
+		}
+		e.Code.Op(ops[index])
+	case dst == wasm.I32 || dst == wasm.I64:
+		// Go truncates toward zero. Out-of-range results are implementation
+		// dependent and must not cause a Wasm conversion trap.
+		var sub byte
+		if dst == wasm.I64 {
+			sub += 4
+		}
+		if src == wasm.F64 {
+			sub += 2
+		}
+		if unsigned(target) {
+			sub++
+		}
+		e.Code.Op(wasm.TruncSat, sub)
 	case src == wasm.F64 && dst == wasm.F32:
 		e.Code.Op(wasm.F32DemoteF64)
 	case src == wasm.F32 && dst == wasm.F64:

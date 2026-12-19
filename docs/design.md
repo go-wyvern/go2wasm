@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-**Phase 5 runs Go programs in the browser.** The [playground](https://go-wyvern.github.io/go2wasm/play/) uses the JavaScript SDK to compile in a Web Worker and run the program in a separate Worker. With saved Wasm, even a first visit can skip the compiler download. Linked programs use ABI v2. Rebuild both host and guest when upgrading from v1.
+**Phase 6.1 extends the direct SSA backend.** The [Walk example](https://go-wyvern.github.io/go2wasm/play/?example=walk) combines UTF-8, a generic function, a map and complex arithmetic. Concrete calls are specialized before emission. The compiler uses the same backend in all environments. The [playground](https://go-wyvern.github.io/go2wasm/play/) uses the JavaScript SDK to compile in a Web Worker and run the program in a separate Worker. With saved Wasm, even a first visit can skip the compiler download. Linked programs use ABI v2. Rebuild both host and guest when upgrading from v1.
 
 ## 1. The problem
 
@@ -139,6 +139,6 @@ For a script, supply the host module via `host`. The execution Worker creates th
 
 The target is wasm32 with 32-bit `int`, `uint`, `uintptr` and pointers. Each standalone Go SDK call creates a fresh instance. Prefer fixed-width scalars at that boundary. Linked modules can share pointers, slices and objects captured by closures. Numeric offsets retained by an external caller do not keep objects alive.
 
-Collection runs automatically or via `runtime.GC()`. The compiler handles a subset of Go. Define named types exposed in the host API in the host package itself. Dependencies must be available offline and the full standard library is outside this subset. Event handlers run cooperatively. Preemption, channels, string operations, maps, generic functions, `defer`, panic recovery and incremental builds remain outside this subset.
+Collection runs automatically or via `runtime.GC()`. The compiler handles a subset of Go. Define named types exposed in the host API in the host package itself. Dependencies must be available offline and the full standard library is outside this subset. Event handlers run cooperatively. Host declarations must use concrete signatures. Preemption, channels, `select`, `defer`, panic recovery and incremental builds remain open. Unsupported code produces a build error. No fallback compiler is invoked.
 
 Third-party Wasm requires separate ABI and interoperability checks.

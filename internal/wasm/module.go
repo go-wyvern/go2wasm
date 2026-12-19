@@ -21,6 +21,7 @@ type Module struct {
 	Globals     int        // private mutable i32 globals initialized to zero
 	Start       *int       // absolute function index to call at instantiation
 	Declared    []int      // absolute function indices used by ref.func
+	Data        []byte     // passive literals relocated when attaching a module
 	Contract    []byte
 }
 

@@ -70,7 +70,7 @@ type importer struct {
 func newImporter(packages map[string]map[string][]byte) *importer {
 	// BareInits leaves dependency initialization to the module start function.
 	return &importer{
-		prog:    ssa.NewProgram(token.NewFileSet(), ssa.BareInits),
+		prog:    ssa.NewProgram(token.NewFileSet(), ssa.BareInits|ssa.InstantiateGenerics),
 		sources: packages,
 		checked: make(map[string]*types.Package),
 	}
@@ -134,10 +134,18 @@ func (i *importer) declarations(path, api string) (*types.Package, error) {
 		switch d := decl.(type) {
 		case *ast.GenDecl:
 			if d.Tok == token.TYPE {
+				for _, spec := range d.Specs {
+					if t := spec.(*ast.TypeSpec); t.TypeParams != nil {
+						return nil, fmt.Errorf("unsupported generic host type %s", t.Name)
+					}
+				}
 				continue
 			}
 		case *ast.FuncDecl:
-			if d.Body == nil && d.Name.IsExported() && d.Type.TypeParams == nil {
+			if d.Type.TypeParams != nil {
+				return nil, fmt.Errorf("unsupported generic host function %s", d.Name)
+			}
+			if d.Body == nil && d.Name.IsExported() {
 				continue
 			}
 		}
@@ -165,19 +173,8 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 			return nil, err
 		}
 		for _, decl := range f.Decls {
-			d, ok := decl.(*ast.FuncDecl)
-			if !ok {
-				continue
-			}
-			var feature string
-			switch {
-			case d.Type.TypeParams != nil:
-				feature = "generic functions"
-			case d.Body == nil && !runtime:
-				feature = "external declarations"
-			}
-			if feature != "" {
-				return nil, fmt.Errorf("%s: %s: %s are unsupported", fset.Position(d.Pos()), d.Name, feature)
+			if d, ok := decl.(*ast.FuncDecl); ok && d.Body == nil && !runtime {
+				return nil, fmt.Errorf("%s: %s: external declarations are unsupported", fset.Position(d.Pos()), d.Name)
 			}
 		}
 		files = append(files, f)
@@ -237,7 +234,7 @@ func HostAPIFor(pkg *ssa.Package, hostPath string) (string, error) {
 				}
 			}
 			named, ok := obj.Type().(*types.Named)
-			if !ok {
+			if !ok || named.TypeParams().Len() != 0 {
 				continue
 			}
 			for i := range named.NumMethods() {
@@ -331,20 +328,21 @@ func (d declarations) define(name *types.TypeName, rhs types.Type, prefix string
 }
 
 func (d declarations) expr(t types.Type) (string, error) {
+	// The host contract has declarations but no Go bodies for a guest
+	// to specialize. Private generics are compiled within the host.
+	if g, ok := t.(interface{ TypeParams() *types.TypeParamList }); ok && g.TypeParams().Len() > 0 {
+		return "", fmt.Errorf("unsupported generic host type %s", t)
+	}
 	if abi.Size(t) < 0 {
 		return "", fmt.Errorf("invalid or oversized wasm32 type %s", t)
 	}
 	switch u := t.(type) {
 	case *types.Named:
-		if u.TypeParams().Len() == 0 {
-			return d.define(u.Obj(), u.Underlying(), "")
-		}
+		return d.define(u.Obj(), u.Underlying(), "")
 	case *types.Alias:
-		if u.TypeParams().Len() == 0 {
-			return d.define(u.Obj(), u.Rhs(), "= ")
-		}
+		return d.define(u.Obj(), u.Rhs(), "= ")
 	case *types.Basic:
-		if u.Info()&(types.IsBoolean|types.IsInteger|types.IsFloat|types.IsString) != 0 {
+		if u.Info()&(types.IsBoolean|types.IsNumeric|types.IsString) != 0 {
 			return u.Name(), nil
 		}
 	case *types.Pointer:
@@ -353,6 +351,13 @@ func (d declarations) expr(t types.Type) (string, error) {
 	case *types.Slice:
 		el, err := d.expr(u.Elem())
 		return "[]" + el, err
+	case *types.Map:
+		key, err := d.expr(u.Key())
+		if err != nil {
+			return "", err
+		}
+		el, err := d.expr(u.Elem())
+		return "map[" + key + "]" + el, err
 	case *types.Array:
 		if u.Len() > 1<<31-1 {
 			return "", fmt.Errorf("array length overflows int")

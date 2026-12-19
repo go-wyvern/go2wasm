@@ -15,15 +15,27 @@ import (
 
 // Linked runtime ABI v2 passes wasm32 words. Verify the signatures when
 // building the host so guest builds never need to compile the runtime.
-var sharedHelpers = []struct {
+type runtimeHelper struct {
 	name            string
 	params, results int
-}{
+}
+
+var sharedHelpers = []runtimeHelper{
 	{"alloc", 1, 1}, {"collect", 0, 0}, {"enterFrame", 1, 1}, {"nonnull", 1, 1},
 	{"index", 4, 1}, {"snapshot", 2, 1}, {"makeSlice", 3, 1}, {"subSlice", 6, 1},
 	{"asArray", 2, 1}, {"copySlice", 3, 1}, {"clearSlice", 2, 0}, {"appendSlice", 3, 1},
 	{"enqueue", 2, 1}, {"runTasks", 2, 0}, {"waitEvent", 1, 1}, {"pushFrame", 2, 1}, {"popFrame", 0, 1}, {"target", 1, 1},
 	{"attach", 1, 2}, {"slot", 1, 1}, {"detach", 1, 0},
+}
+
+// Hosts expose all helpers. Older guests still use the original ABI, and
+// guests with only the original value types need no additional imports.
+var valueHelpers = []runtimeHelper{
+	{"compareString", 2, 1}, {"concatString", 2, 1}, {"subString", 3, 1},
+	{"cloneBytes", 1, 1}, {"runesFromString", 1, 1}, {"stringFromRunes", 1, 1},
+	{"runeString", 1, 1}, {"stringRange", 1, 1}, {"stringNext", 1, 3},
+	{"makeMap", 1, 1}, {"mapSlot", 4, 1}, {"clearMap", 1, 0}, {"mapRange", 1, 1}, {"mapNext", 1, 1},
+	{"interfaceEqual", 2, 1},
 }
 
 func (p *program) link(m *wasm.Module, c linker.Contract) error {
@@ -40,7 +52,11 @@ func (p *program) link(m *wasm.Module, c linker.Contract) error {
 		p.helpers = make(map[string]int)
 	}
 	words := func(n int) []byte { return bytes.Repeat([]byte{wasm.I32}, n) }
-	for _, helper := range sharedHelpers {
+	helpers := sharedHelpers
+	if !p.guest || p.values {
+		helpers = slices.Concat(sharedHelpers, valueHelpers)
+	}
+	for _, helper := range helpers {
 		name := helper.name
 		f := wasm.Function{Export: c.Symbol(name), Params: words(helper.params), Results: words(helper.results)}
 		if name == "waitEvent" {
@@ -127,6 +143,24 @@ func (p *program) start(m *wasm.Module, end int, memory bool) {
 			e.helper("initHeap")
 		}
 	}
+	if len(m.Data) > 0 {
+		e.address(end - len(m.Data))
+		e.Code.Op(wasm.GlobalSet)
+		e.Code.Index(p.literalGlobal)
+		e.Code.Op(wasm.GlobalGet)
+		e.Code.Index(p.literalGlobal)
+		e.i32(0)
+		e.i32(len(m.Data))
+		// Keep the passive segment for subsequent guest reattachments.
+		e.Code.Init()
+		for _, off := range p.stringHeaders {
+			e.address(off)
+			e.address(off)
+			e.i32(8)
+			e.Code.Op(wasm.I32Add)
+			e.Code.Mem(wasm.I32Store, 2, 0)
+		}
+	}
 	for i, id := range m.Declared {
 		e.tableIndex(i + 1)
 		e.Code.Op(wasm.RefFunc)
@@ -176,7 +210,16 @@ func (p *program) start(m *wasm.Module, end int, memory bool) {
 	}
 }
 
+// Literals follow the zero region, whose final size is known only after
+// lowering. A negative offset encodes a reference relative to this pool.
 func (e *emitter) address(off int) {
+	if off < 0 {
+		e.Code.Op(wasm.GlobalGet)
+		e.Code.Index(e.literalGlobal)
+		e.i32(^off)
+		e.Code.Op(wasm.I32Add)
+		return
+	}
 	e.i32(off)
 	if e.guest {
 		e.Code.Op(wasm.GlobalGet, dataBase, wasm.I32Add)

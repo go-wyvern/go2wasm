@@ -35,6 +35,9 @@ func (b *Buf) Mem(op byte, align, offset int) {
 	b.Index(offset)
 }
 
+// Init copies bytes from the passive literal segment into memory zero.
+func (b *Buf) Init() { b.Op(0xfc, 8, 0, 0) }
+
 // Copy emits memory.copy, including both memory indices.
 func (b *Buf) Copy() { b.Op(0xfc, 10, 0, 0) }
 
@@ -165,7 +168,16 @@ func Encode(m Module) []byte {
 		}
 		mod.section(9, elements)
 	}
+	if len(m.Data) > 0 {
+		// The data count must precede code containing memory.init.
+		mod.section(12, Buf{1})
+	}
 	mod.section(10, bodies)
+	if len(m.Data) > 0 {
+		data := Buf{1, 1} // one passive segment
+		data.vector(m.Data)
+		mod.section(11, data)
+	}
 	if len(m.Contract) > 0 {
 		var custom Buf
 		custom.vector([]byte(ContractName))

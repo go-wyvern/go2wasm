@@ -22,6 +22,8 @@ The module can now process a slice of records internally. In `examples/memory`, 
 
 Open the [playground](https://go-wyvern.github.io/go2wasm/play/) and select Run. The example evaluates `SumSquares(10)` to `385`. Change the argument to reuse the current module. Edit the Go code to trigger a fresh build on the next run.
 
+Use [Walk](https://go-wyvern.github.io/go2wasm/play/?example=walk) to explore how the same generic counter works with different keys. Replace the arrows in both the path and the lookup keys with `R`, `L`, `U` and `D`, then change `[]rune` to `[]byte`. Both versions should give the same result. A rune represents one code point, while each arrow in this path takes three UTF-8 bytes.
+
 Select Save Wasm, open the editor in a new window and load the file you saved. Running it needs only the execution Worker. You can also start with the [prebuilt example](https://go-wyvern.github.io/go2wasm/play/?example=wasm). Compilation and execution happen locally. The source stays in the browser.
 
 The editor accepts multiple Go files from one package or a standalone module. A custom application can supply packages, hosts and events through the [browser SDK](architecture.md). Plan a separate isolation policy for third-party code.

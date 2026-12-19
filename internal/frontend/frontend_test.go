@@ -83,7 +83,7 @@ func Run() host.Word {
 }
 
 func TestHostDeclarationErrors(t *testing.T) {
-	for _, typ := range []string{"map[int]int", "[]complex64", "func(int) chan bool", "*[99999999]float64"} {
+	for _, typ := range []string{"map[int]chan int", "func(int) chan bool", "*[99999999]float64"} {
 		p, err := Build(map[string][]byte{"api.go": []byte("package p\nfunc Export(x " + typ + ") {}")})
 		if err != nil {
 			t.Fatal(err)
@@ -95,6 +95,45 @@ func TestHostDeclarationErrors(t *testing.T) {
 	for _, decl := range []string{"package wrong", "package host; var X int", "package host; func X() {}", "package host; func X(Missing)"} {
 		if _, err := BuildGuest(map[string][]byte{"guest.go": []byte("package guest")}, decl); err == nil {
 			t.Errorf("accepted %s", decl)
+		}
+	}
+}
+
+func TestHostCollections(t *testing.T) {
+	api := hostAPI(t, "types.go", `package types
+type Index int32
+type Lookup map[Index][]complex64
+func Transform(x Lookup) map[complex128]Lookup { return nil }`)
+	const guest = `package guest
+import "host"
+func Run() complex64 {
+    z:=host.Transform(nil)
+    return z[1+2i][host.Index(3)][4]
+}`
+	if _, err := BuildGuest(source(guest), api); err != nil {
+		t.Fatalf("guest type check: %v\n%s", err, api)
+	}
+}
+
+func TestGenericHostDeclarations(t *testing.T) {
+	for _, decl := range []string{
+		"func Identity[T any](x T) T {return x}",
+		"type Box[T any] struct{ Value T }",
+		"type Slice[T any] = []T",
+		"type box[T any] struct{Value T}; func Set(x box[int32]){}",
+	} {
+		pkg, err := Build(source("package p\n" + decl))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := HostAPI(pkg); err == nil || !strings.Contains(err.Error(), "generic") {
+			t.Errorf("host declaration %q: %v", decl, err)
+		}
+	}
+	for _, decl := range []string{"type Foo[T any] struct{}", "func Export[T any](x T)"} {
+		_, err := BuildGuest(source("package guest"), "package host\n"+decl)
+		if err == nil || !strings.Contains(err.Error(), "generic") {
+			t.Errorf("guest import of %q: %v", decl, err)
 		}
 	}
 }

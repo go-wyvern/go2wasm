@@ -9,19 +9,34 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// Arrays, structs and slice headers have value semantics. Their SSA locals
-// hold addresses of immutable snapshots. Pointers refer to mutable storage.
+func isString(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsString != 0
+}
+
+func isComplex(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsComplex != 0
+}
+
+func isMap(t types.Type) bool {
+	_, ok := t.Underlying().(*types.Map)
+	return ok
+}
+
+// Aggregate SSA locals hold addresses of immutable snapshots.
+// Pointers and map references denote shared mutable storage.
 func aggregate(t types.Type) bool {
 	switch t.Underlying().(type) {
 	case *types.Struct, *types.Array, *types.Slice, *types.Interface:
 		return true
 	}
-	return false
+	return isString(t) || isComplex(t)
 }
 
 func reference(t types.Type) bool {
 	_, ptr := t.Underlying().(*types.Pointer)
-	return ptr || aggregate(t)
+	return ptr || isMap(t) || aggregate(t)
 }
 
 func isFunc(t types.Type) bool {
@@ -38,7 +53,7 @@ func representation(t types.Type) (byte, error) {
 }
 
 // Reject unsupported element types even in an otherwise unused zero value.
-// Recursive types are valid through pointers and slices.
+// Recursive types are valid through pointers, slices and maps.
 func storageSize(t types.Type) (int, error) {
 	if err := checkStorage(t, make(map[types.Type]bool)); err != nil {
 		return 0, err
@@ -55,6 +70,11 @@ func checkStorage(t types.Type, seen map[types.Type]bool) error {
 		return fmt.Errorf("invalid or oversized wasm32 type %s", t)
 	}
 	switch u := t.Underlying().(type) {
+	case *types.Map:
+		if err := checkStorage(u.Key(), seen); err != nil {
+			return err
+		}
+		return checkStorage(u.Elem(), seen)
 	case *types.Array:
 		if u.Len() > 1<<31-1 {
 			return fmt.Errorf("array length overflows int")
@@ -83,6 +103,9 @@ func checkStorage(t types.Type, seen map[types.Type]bool) error {
 		}
 		return nil
 	default:
+		if isString(t) || isComplex(t) {
+			return nil
+		}
 		_, err := scalar(t)
 		return err
 	}
@@ -209,8 +232,14 @@ func (e *emitter) index(v, i ssa.Value, addr bool) error {
 	case *types.Array:
 		elem = a.Elem()
 		e.i32(int(a.Len()))
-	case *types.Slice:
-		elem = a.Elem()
+	case *types.Slice, *types.Basic:
+		if s, ok := a.(*types.Slice); ok {
+			elem = s.Elem()
+		} else if isString(v.Type()) {
+			elem = types.Typ[types.Byte]
+		} else {
+			return fmt.Errorf("unsupported index of %s", v.Type())
+		}
 		e.Code.Mem(wasm.I32Load, 2, 0)
 		if err := e.sliceWord(v, 4); err != nil {
 			return err

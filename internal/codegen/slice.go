@@ -31,6 +31,9 @@ func (e *emitter) makeSlice(x *ssa.MakeSlice) error {
 }
 
 func (e *emitter) slice(x *ssa.Slice) error {
+	if isString(x.X.Type()) {
+		return e.subString(x)
+	}
 	var array *types.Array
 	switch u := x.X.Type().Underlying().(type) {
 	case *types.Pointer:
@@ -73,6 +76,18 @@ func (e *emitter) slice(x *ssa.Slice) error {
 func (e *emitter) builtin(name string, args []ssa.Value) error {
 	if len(args) == 0 {
 		return fmt.Errorf("unsupported builtin %s", name)
+	}
+	if name == "complex" || name == "real" || name == "imag" {
+		return e.complexBuiltin(name, args)
+	}
+	if isMap(args[0].Type()) {
+		return e.mapBuiltin(name, args)
+	}
+	if name == "len" && isString(args[0].Type()) {
+		return e.sliceWord(args[0], 4)
+	}
+	if name == "min" || name == "max" {
+		return e.minMax(name, args)
 	}
 	t, ok := args[0].Type().Underlying().(*types.Slice)
 	if !ok {

@@ -123,3 +123,182 @@ func Churn() int32 {
 		t.Fatal("automatic GC did not reclaim and reuse enough memory")
 	}
 }
+
+func TestMap(t *testing.T) {
+	const src = `package maps
+type Table map[int]int
+func Empty() int {
+	var m Table
+	delete(m, 1)
+	clear(m)
+	for range m { return 1 }
+	if x, ok := m[1]; ok || x != 0 || m != nil { return 2 }
+	return len(m)
+}
+func NilWrite() {
+	var m Table
+	m[0] = 1
+}
+func Change() int {
+	m := Table{2:21, 3:22}
+	alias := m
+	alias[2]++
+	delete(m, 3)
+	delete(m, 99)
+	if n,ok := alias[2]; !ok || n != 22 || len(alias) != 1 { return 1 }
+	clear(alias)
+	if m == nil || len(m) != 0 { return 2 }
+	m[2] = 42
+	return alias[2]
+}
+func Iterate() int {
+	m := make(Table, int64(8))
+	for i:=0; i<8; i++ { m[i] = i }
+	n, sum := 0, 0
+	for k,v := range m {
+		if k<8 { n++; sum += v }
+		if n==1 {
+			for i:=8; i<100; i++ { m[i] = i }
+		}
+	}
+	if n!=8 || sum!=28 { return -1 }
+	n = 0
+	for k := range m {
+		for j := range m { if k!=j { delete(m,j) } }
+		n++
+	}
+	if n!=1 || len(m)!=1 { return -2 }
+	m[42] = 4
+	m[43] = 5
+	n = 0
+	for range m { clear(m); n++ }
+	return n + len(m)
+}
+func WideKeys() int {
+	type key uint64
+	m := make(map[key]int64)
+	for i:=1; i<=128; i++ { m[key(i)<<32] = int64(i)<<40 }
+	for k := range m {
+		if k>>32 % 2 == 0 { delete(m, k) }
+	}
+	sum := 0
+	for i:=1; i<=128; i++ {
+		v, ok := m[key(i)<<32]
+		if ok != (i%2 == 1) || ok && v != int64(i)<<40 { return -1 }
+		sum += int(v>>40)
+	}
+	return sum
+}
+func FloatKeys() int {
+	z := 0.0
+	nan := z/z
+	m := map[float64]int{-z: 1, nan: 1}
+	m[z] = 42
+	m[nan]++
+	if _,ok := m[nan]; ok || len(m)!=3 { return 1 }
+	return m[-z]
+}
+func Composite() int {
+	type part struct { b int8; name string; f float32 }
+	type key [2]part
+	type val struct { a [64]int; b []int }
+	f := float32(0)
+	s := "xy"
+	k := key{{-2, s[1:], -f}}
+	v := val{b: []int{40}}
+	v.a[63] = 2
+	m := map[key]val{k: v}
+	k[0].b = -1
+	v.a[63] = 0
+	if x,ok := m[k]; ok || x.a[63] != 0 || x.b != nil { return 1 }
+	got,ok := m[key{{-2, "y", f}}]
+	if !ok { return 2 }
+	return got.a[63] + got.b[0]
+}
+`
+	m := gcModule(t, src)
+	gcCheck(t, m, "Empty", 0)
+	gcCheck(t, m, "Change", 42)
+	gcCheck(t, m, "Iterate", 1)
+	gcCheck(t, m, "WideKeys", 4096)
+	gcCheck(t, m, "FloatKeys", 42)
+	gcCheck(t, m, "Composite", 42)
+	if _, err := m.ExportedFunction("NilWrite").Call(t.Context()); err == nil {
+		t.Fatal("write to nil map succeeded")
+	}
+}
+
+func TestMapInterfaces(t *testing.T) {
+	const src = `package maps
+type item struct { x [2]string; y any }
+func Lookup() int {
+	s := "xy"
+	a := item{[2]string{s[:1], "y"}, 2}
+	b := item{[2]string{"x", s[1:]}, 2}
+	m := map[any]int{a:20, nil:1, "x":4, int32(1):5, int(1):6, 2+3i:6}
+	if any(a) != any(b) || len(m)!=6 { return 1 }
+	return m[b] + m[nil] + m[s[:1]] + m[int32(1)] + m[1] + m[2+3i]
+}
+func ComplexKeys() bool {
+	type small complex64
+	f := float64(0)
+	x := complex(-f, 2)
+	z := small(complex(3, -float32(f)))
+	nan := complex(f/f, 0)
+	m := map[small]complex128{z:x}
+	n := map[any]int{z:1, x:2, nan:3}
+	n[nan] = 4
+	return m[3] == 2i && n[small(3)] == 1 && n[2i] == 2 &&
+		len(n) == 4 && n[nan] == 0 && any(nan) != any(nan)
+}
+func BadKey() int {
+	var m map[any]int
+	return m[[]int{}]
+}
+`
+	m := gcModule(t, src)
+	gcCheck(t, m, "Lookup", 42)
+	gcCheck(t, m, "ComplexKeys", 1)
+	if _, err := m.ExportedFunction("BadKey").Call(t.Context()); err == nil {
+		t.Fatal("lookup using an unhashable dynamic key succeeded")
+	}
+}
+
+func TestMapGC(t *testing.T) {
+	const src = `package maps
+import "runtime"
+var m = make(map[*int]*int)
+func Fill() int {
+	for i:=0; i<2000; i++ {
+		k,v := new(int),new(int)
+		*k,*v = i, i+1
+		m[k] = v
+	}
+	return len(m)
+}
+func Check() int {
+	runtime.GC()
+	total := 0
+	for k,v := range m {
+		if *v != *k+1 || m[k] != v { return 1 }
+		total += *v
+	}
+	return total
+}
+func Clear() int { clear(m); return len(m) }
+func Release() int { m=nil; return len(m) }
+`
+	m := gcModule(t, src)
+	gcCheck(t, m, "Fill", 2000)
+	gcCheck(t, m, "Check", 2001000)
+	gcCheck(t, m, "Clear", 0)
+	gcCheck(t, m, "Check", 0)
+	if live, _ := m.Memory().ReadUint32Le(memrt.LiveBlocks); live > 2 {
+		t.Fatalf("cleared map retained dead entries: %d live allocations", live)
+	}
+	gcCheck(t, m, "Release", 0)
+	gcCheck(t, m, "Check", 0)
+	if live, _ := m.Memory().ReadUint32Le(memrt.LiveBlocks); live != 0 {
+		t.Fatalf("released map retained %d live allocations", live)
+	}
+}

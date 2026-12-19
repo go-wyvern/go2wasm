@@ -95,6 +95,10 @@ func (e *emitter) intrinsic(name string, args []ssa.Value) error {
 		e.Code.Op(wasm.CallIndirect)
 		e.Code.Index(e.indices[e.root.Func("collect")])
 		e.Code.Index(0)
+	case "loadByte":
+		e.Code.Mem(wasm.I32Load8U, 0, 0)
+	case "storeByte":
+		e.Code.Mem(wasm.I32Store8, 0, 0)
 	case "load":
 		e.Code.Mem(wasm.I32Load, 2, 0)
 	case "store":
