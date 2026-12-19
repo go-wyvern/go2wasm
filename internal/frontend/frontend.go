@@ -1,4 +1,4 @@
-// Package frontend builds Go SSA from an in-memory, single-package source set.
+// Package frontend type checks in-memory Go packages and builds their SSA.
 package frontend
 
 import (
@@ -15,26 +15,120 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
+// EventPath names the event intrinsics shared by type checking and lowering.
+const EventPath = "github.com/go-wyvern/go2wasm/event"
+
+const eventAPI = `package event
+func Wait(id uint32) float64
+func Once(id uint32, fn func())
+func On(id uint32, fn func())
+`
+
 // Build uses the wasm32 data model throughout type checking and code generation.
 func Build(sources map[string][]byte) (*ssa.Package, error) {
-	return build(sources, false, nil)
+	return BuildPackage(sources, nil, "", "")
 }
 
 // BuildRuntime accepts body-less declarations for the private Wasm intrinsics.
 func BuildRuntime(sources map[string][]byte) (*ssa.Package, error) {
-	return build(sources, true, nil)
+	return newImporter(nil).root(sources, true)
 }
 
-// BuildGuest exposes the host's declarations to go/types without loading its
-// source or compiling a second copy of the host package.
+// BuildGuest exposes a saved host's declarations without compiling its source.
 func BuildGuest(sources map[string][]byte, api string) (*ssa.Package, error) {
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "host.go", api, parser.SkipObjectResolution)
-	if err != nil {
-		return nil, fmt.Errorf("invalid host declarations: %w", err)
+	if api == "" {
+		return nil, fmt.Errorf("missing host declarations")
 	}
-	if file.Name.Name != "host" {
-		return nil, fmt.Errorf("expected package host in host declarations")
+	return BuildPackage(sources, nil, "host", api)
+}
+
+// BuildPackage resolves only the selected sources and compiler-supplied APIs.
+// One import path corresponds to one types.Package and one SSA package per build.
+func BuildPackage(files map[string][]byte, packages map[string]map[string][]byte, hostPath, hostAPI string) (*ssa.Package, error) {
+	i := newImporter(packages)
+	if hostAPI != "" {
+		if hostPath == "" {
+			hostPath = "host"
+		}
+		if _, exists := packages[hostPath]; exists || hostPath == "runtime" || hostPath == EventPath {
+			return nil, fmt.Errorf("conflicting host import path %q", hostPath)
+		}
+		if _, err := i.declarations(hostPath, hostAPI); err != nil {
+			return nil, fmt.Errorf("invalid host declarations: %w", err)
+		}
+	}
+	return i.root(files, false)
+}
+
+type importer struct {
+	prog    *ssa.Program
+	sources map[string]map[string][]byte
+	checked map[string]*types.Package // nil entry marks an import in progress
+	order   []*ssa.Package
+}
+
+func newImporter(packages map[string]map[string][]byte) *importer {
+	// BareInits leaves dependency initialization to the module start function.
+	return &importer{
+		prog:    ssa.NewProgram(token.NewFileSet(), ssa.BareInits),
+		sources: packages,
+		checked: make(map[string]*types.Package),
+	}
+}
+
+func (i *importer) root(files map[string][]byte, runtime bool) (*ssa.Package, error) {
+	path := "go2wasm.root"
+	for {
+		_, exists := i.sources[path]
+		if !exists && i.checked[path] == nil {
+			break
+		}
+		path += "_"
+	}
+	root, err := i.source(path, files, runtime, false)
+	if err != nil {
+		return nil, err
+	}
+	for _, pkg := range i.order {
+		pkg.Build()
+	}
+	return root, nil
+}
+
+func (i *importer) Import(path string) (*types.Package, error) {
+	if pkg, ok := i.checked[path]; ok {
+		if pkg == nil {
+			return nil, fmt.Errorf("import cycle involving %q", path)
+		}
+		return pkg, nil
+	}
+	switch path {
+	case "runtime":
+		return i.declarations(path, "package runtime\nfunc GC()")
+	case EventPath:
+		return i.declarations(path, eventAPI)
+	}
+	files, ok := i.sources[path]
+	if !ok {
+		return nil, fmt.Errorf("no source for import %q", path)
+	}
+	i.checked[path] = nil
+	pkg, err := i.source(path, files, false, true)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	i.checked[path] = pkg.Pkg
+	return pkg.Pkg, nil
+}
+
+func (i *importer) declarations(path, api string) (*types.Package, error) {
+	fset := i.prog.Fset
+	file, err := parser.ParseFile(fset, path+".go", api, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	if path == "host" && file.Name.Name != "host" {
+		return nil, fmt.Errorf("expected package host")
 	}
 	for _, decl := range file.Decls {
 		switch d := decl.(type) {
@@ -43,25 +137,27 @@ func BuildGuest(sources map[string][]byte, api string) (*ssa.Package, error) {
 				continue
 			}
 		case *ast.FuncDecl:
-			if d.Recv == nil && d.Body == nil && d.Name.IsExported() {
+			if d.Body == nil && d.Name.IsExported() && d.Type.TypeParams == nil {
 				continue
 			}
 		}
-		return nil, fmt.Errorf("invalid host declaration at %v", fset.Position(decl.Pos()))
+		return nil, fmt.Errorf("invalid declaration at %v", fset.Position(decl.Pos()))
 	}
 	conf := types.Config{Sizes: abi.Sizes}
-	host, err := conf.Check("host", fset, []*ast.File{file}, nil)
+	pkg, err := conf.Check(path, fset, []*ast.File{file}, nil)
 	if err != nil {
-		return nil, fmt.Errorf("invalid host declarations: %w", err)
+		return nil, err
 	}
-	return build(sources, false, host)
+	i.prog.CreatePackage(pkg, nil, nil, true)
+	i.checked[path] = pkg
+	return pkg, nil
 }
 
-func build(sources map[string][]byte, runtime bool, host *types.Package) (*ssa.Package, error) {
+func (i *importer) source(path string, sources map[string][]byte, runtime, importable bool) (*ssa.Package, error) {
 	if len(sources) == 0 {
 		return nil, fmt.Errorf("no Go source files")
 	}
-	fset := token.NewFileSet()
+	fset := i.prog.Fset
 	var files []*ast.File
 	for _, name := range slices.Sorted(maps.Keys(sources)) {
 		f, err := parser.ParseFile(fset, name, sources[name], parser.SkipObjectResolution)
@@ -69,20 +165,19 @@ func build(sources map[string][]byte, runtime bool, host *types.Package) (*ssa.P
 			return nil, err
 		}
 		for _, decl := range f.Decls {
-			switch d := decl.(type) {
-			case *ast.FuncDecl:
-				var feature string
-				switch {
-				case d.Recv != nil:
-					feature = "methods"
-				case d.Type.TypeParams != nil:
-					feature = "generic functions"
-				case d.Body == nil && !runtime:
-					feature = "external declarations"
-				}
-				if feature != "" {
-					return nil, fmt.Errorf("%s: %s: %s are unsupported", fset.Position(d.Pos()), d.Name, feature)
-				}
+			d, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			var feature string
+			switch {
+			case d.Type.TypeParams != nil:
+				feature = "generic functions"
+			case d.Body == nil && !runtime:
+				feature = "external declarations"
+			}
+			if feature != "" {
+				return nil, fmt.Errorf("%s: %s: %s are unsupported", fset.Position(d.Pos()), d.Name, feature)
 			}
 		}
 		files = append(files, f)
@@ -97,73 +192,89 @@ func build(sources map[string][]byte, runtime bool, host *types.Package) (*ssa.P
 		Selections:   make(map[*ast.SelectorExpr]*types.Selection),
 		FileVersions: make(map[*ast.File]string),
 	}
-	conf := types.Config{Sizes: abi.Sizes, Importer: &importer{host: host}}
-	path := files[0].Name.Name
-	if host != nil {
-		path = "guest"
-	}
+
+	conf := types.Config{Sizes: abi.Sizes, Importer: i}
 	pkg, err := conf.Check(path, fset, files, info)
 	if err != nil {
 		return nil, err
 	}
-	// The host has already been initialized by its own Wasm start function.
-	// BareInits keeps the guest initializer local to the guest package.
-	prog := ssa.NewProgram(fset, ssa.BareInits)
-	for _, dep := range pkg.Imports() {
-		prog.CreatePackage(dep, nil, nil, true)
-	}
-	p := prog.CreatePackage(pkg, files, info, false)
-	p.Build()
-	return p, nil
+	result := i.prog.CreatePackage(pkg, files, info, importable)
+	i.order = append(i.order, result)
+	return result, nil
 }
 
-// Import only synthetic declarations, never local Go export data.
-type importer struct{ host, runtime *types.Package }
-
-func (i *importer) Import(path string) (*types.Package, error) {
-	if path == "host" && i.host != nil {
-		return i.host, nil
-	}
-	if path != "runtime" {
-		return nil, fmt.Errorf("unsupported import %q", path)
-	}
-	if i.runtime == nil {
-		i.runtime = types.NewPackage(path, path)
-		sig := types.NewSignatureType(nil, nil, nil, nil, nil, false)
-		i.runtime.Scope().Insert(types.NewFunc(token.NoPos, i.runtime, "GC", sig))
-		i.runtime.MarkComplete()
-	}
-	return i.runtime, nil
-}
-
-// HostAPI describes the exported functions and the types needed to call them.
-// Names of parameters and results, source locations, and private implementation
-// details are deliberately absent so body-only changes preserve the contract.
+// HostAPI exposes the default synthetic package named "host".
 func HostAPI(pkg *ssa.Package) (string, error) {
-	decls := make(declarations)
+	return HostAPIFor(pkg, "host")
+}
+
+// HostAPIFor describes the host's public API. Parameter names, function
+// bodies and source locations do not participate in ABI compatibility.
+func HostAPIFor(pkg *ssa.Package, hostPath string) (string, error) {
+	name := pkg.Pkg.Name()
+	if hostPath == "" || hostPath == "host" {
+		name = "host"
+	}
+	decls := declarations{pkg: pkg.Pkg, types: make(map[string]string)}
 	scope := pkg.Pkg.Scope()
 	var funcs strings.Builder
-	for _, name := range scope.Names() {
-		fn, ok := scope.Lookup(name).(*types.Func)
-		if !ok || !fn.Exported() {
-			continue
+	var methods []string
+	for _, n := range scope.Names() {
+		switch obj := scope.Lookup(n).(type) {
+		case *types.Func:
+			if !obj.Exported() {
+				continue
+			}
+			sig, err := decls.signature(obj.Signature())
+			if err != nil {
+				return "", fmt.Errorf("%s.%s: %w", name, n, err)
+			}
+			fmt.Fprintf(&funcs, "func %s%s\n", n, sig)
+		case *types.TypeName:
+			if obj.Exported() {
+				if _, err := decls.expr(obj.Type()); err != nil {
+					return "", fmt.Errorf("%s.%s: %w", name, n, err)
+				}
+			}
+			named, ok := obj.Type().(*types.Named)
+			if !ok {
+				continue
+			}
+			for i := range named.NumMethods() {
+				method := named.Method(i)
+				if !method.Exported() {
+					continue
+				}
+				fn := method.Signature()
+				recv, err := decls.expr(fn.Recv().Type())
+				if err != nil {
+					return "", fmt.Errorf("%s.%s.%s: %w", name, n, method.Name(), err)
+				}
+				sig, err := decls.signature(fn)
+				if err != nil {
+					return "", fmt.Errorf("%s.%s.%s: %w", name, n, method.Name(), err)
+				}
+				methods = append(methods, "func ("+recv+") "+method.Name()+sig+"\n")
+			}
 		}
-		sig, err := decls.signature(fn.Signature())
-		if err != nil {
-			return "", fmt.Errorf("host.%s: %w", name, err)
-		}
-		fmt.Fprintf(&funcs, "func %s%s\n", name, sig)
 	}
 	var api strings.Builder
-	api.WriteString("package host\n")
-	for _, name := range slices.Sorted(maps.Keys(decls)) {
-		fmt.Fprintf(&api, "type %s %s\n", name, decls[name])
+	fmt.Fprintf(&api, "package %s\n", name)
+	for _, n := range slices.Sorted(maps.Keys(decls.types)) {
+		fmt.Fprintf(&api, "type %s %s\n", n, decls.types[n])
 	}
 	api.WriteString(funcs.String())
+	slices.Sort(methods)
+	for _, method := range methods {
+		api.WriteString(method)
+	}
 	return api.String(), nil
 }
 
-type declarations map[string]string
+type declarations struct {
+	pkg   *types.Package
+	types map[string]string
+}
 
 func (d declarations) signature(sig *types.Signature) (string, error) {
 	if sig.TypeParams().Len() != 0 {
@@ -202,13 +313,19 @@ func (d declarations) signature(sig *types.Signature) (string, error) {
 // pointers, slices and callbacks can then refer back to a pending type.
 func (d declarations) define(name *types.TypeName, rhs types.Type, prefix string) (string, error) {
 	n := name.Name()
-	if _, ok := d[n]; !ok {
-		d[n] = ""
+	if name.Pkg() == nil { // predeclared any or error
+		return n, nil
+	}
+	if name.Pkg() != d.pkg {
+		return "", fmt.Errorf("host API cannot expose type %s from %q", n, name.Pkg().Path())
+	}
+	if _, ok := d.types[n]; !ok {
+		d.types[n] = ""
 		value, err := d.expr(rhs)
 		if err != nil {
 			return "", err
 		}
-		d[n] = prefix + value
+		d.types[n] = prefix + value
 	}
 	return n, nil
 }
@@ -227,7 +344,7 @@ func (d declarations) expr(t types.Type) (string, error) {
 			return d.define(u.Obj(), u.Rhs(), "= ")
 		}
 	case *types.Basic:
-		if u.Info()&(types.IsBoolean|types.IsInteger|types.IsFloat) != 0 {
+		if u.Info()&(types.IsBoolean|types.IsInteger|types.IsFloat|types.IsString) != 0 {
 			return u.Name(), nil
 		}
 	case *types.Pointer:
@@ -259,6 +376,28 @@ func (d declarations) expr(t types.Type) (string, error) {
 			fields[i] = field
 		}
 		return "struct{" + strings.Join(fields, "; ") + "}", nil
+	case *types.Interface:
+		if !u.IsMethodSet() {
+			return "", fmt.Errorf("unsupported type constraint %s", u)
+		}
+		var members []string
+		for i := range u.NumEmbeddeds() {
+			embedded, err := d.expr(u.EmbeddedType(i))
+			if err != nil {
+				return "", err
+			}
+			members = append(members, embedded)
+		}
+		for i := range u.NumExplicitMethods() {
+			method := u.ExplicitMethod(i)
+			sig, err := d.signature(method.Signature())
+			if err != nil {
+				return "", err
+			}
+			members = append(members, method.Name()+sig)
+		}
+		slices.Sort(members)
+		return "interface{" + strings.Join(members, "; ") + "}", nil
 	case *types.Signature:
 		sig, err := d.signature(u)
 		return "func" + sig, err

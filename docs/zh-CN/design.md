@@ -2,11 +2,11 @@
 ---
 # go2wasm 技术设计
 
-[项目首页](../../readme_zh.md) · [应用场景](use-cases.md) · [架构设计](architecture.md) · [开发路线](roadmap.md) · [English](../design.md)
+[项目首页](../../README_ZH.md) · [应用场景](use-cases.md) · [架构设计](architecture.md) · [开发路线](roadmap.md) · [English](../design.md)
 
 <!-- guide-body -->
 
-**第三阶段支持独立运行和 Host / Guest 动态链接。** 浏览器内编译与执行已经过验证，打包为 Worker 和增量编译仍在规划中。
+**第四阶段支持多包编译、宿主方法、接口和可挂起的事件回调。** 脚本可以导入宿主包、调用其方法，并在指定事件到达时恢复执行。使用旧链接产物时，请先用当前编译器重新构建宿主和脚本，升级到 ABI v2。
 
 ## 一、要解决的问题
 
@@ -37,7 +37,7 @@ flowchart TD
 
 <!-- flow-end -->
 
-**前端**使用 `go/parser`、`go/types` 与 `golang.org/x/tools/go/ssa`。一个输入集合表示一个已选好文件的包。后续由包解析器提供依赖的类型信息和可用符号。SDK 无需访问本地 Go 模块缓存。
+**前端**使用 `go/parser`、`go/types` 与 `golang.org/x/tools/go/ssa`。CLI 离线查找本地 Go 包。SDK 从 `engine.Packages` 读取调用方按导入路径和文件名提供的源码。两条路径都只处理入口包实际导入的依赖。多个包引用同一依赖时，一次编译只检查该依赖一次，实例启动时也只初始化一次。
 
 **后端**把 SSA 的值映射到 Wasm 参数、局部变量和操作数栈。当前使用 `loop`、`block`、`br_table` 分派基本块，在前驱边上并行赋值给 Phi 变量。直线函数直接输出指令。后续依据测量决定哪些控制流需要进一步结构化。
 
@@ -57,11 +57,23 @@ flowchart TD
 
 ### 宿主契约
 
-构建 Host 时，编译器把公开函数签名、关联类型声明、ABI 版本和指纹写进 `go2wasm.link` 自定义段。构建 Guest 时，前端读取这个段并为 `import "host"` 提供类型信息。只需要 `host.wasm`，不需要提供宿主源码，也无需再次编译分配器和 GC。
+Host 的 `go2wasm.link` 自定义段保存 Go 导入路径、公开函数、方法和类型声明，以及 ABI 版本和指纹。默认路径是 `"host"`。用 `-hostpath example.org/stage` 或 `engine.HostPath = "example.org/stage"` 构建宿主后，脚本可直接 `import "example.org/stage"`，使用宿主声明的包名 `stage`。浏览器中 Wasm 的导入模块名始终为 `host`。
 
-同一契约下可以独立更新函数实现。签名、字段布局和 ABI 版本必须相容。SDK 在运行脚本初始化之前验证契约与实际导入。浏览器直接实例化时，带契约指纹的导入名也会阻止错误的组合。
+构建 Guest 时，前端从宿主二进制读取类型契约。宿主源码、分配器和回收器无需重新编译。仅修改函数体时契约保持稳定。导入路径、公开声明、字段布局或 ABI 版本变化时，应重新编译依赖此契约的脚本。SDK 在脚本初始化前校验契约和导入。浏览器也会按带指纹的 Wasm 导入名解析宿主。
 
-在模块之间传递指针和切片时，双方引用同一片线性内存。脚本可以把包级函数传给宿主，宿主通过函数表发起同步回调。释放脚本时先清理表项和全局根，再触发一次回收。共享写权限只适合互信的模块。
+### 事件由应用定义
+
+编译器为虚拟包 `github.com/go-wyvern/go2wasm/event` 提供声明和运行时支持。应用自行约定事件编号 `uint32` 和有限的 `float64` 值的含义。例如，事件可以表示计时器到期、队列收到数据或新一帧到达。
+
+- `event.Once(id, f)` 注册一次性回调。首次收到指定事件时调用 `f`。
+- `event.On(id, f)` 注册持续回调。每次收到指定事件时调用 `f`。已挂起的调用在恢复前不会重入。
+- `event.Wait(id)` 挂起执行，直到收到指定事件，再将派发时传入的值返回给调用者。应用在相应实例上调用 `Dispatch(ctx, id, value)` 推进执行。
+
+`go f(args)` 会立即求出函数、接收者和实参的值，再将任务加入队列。下次对该实例调用 `Dispatch` 时，任务开始执行。任务可用 `event.Wait` 主动挂起。每次只有一个任务在运行，长时间计算会阻塞同一组实例。
+
+在 `examples/events` 中，宿主把事件 `0` 约定为启动，事件 `1` 约定为一帧。`Stage.OnStart` 调用 `event.Once(0, f)`，`Stage.WaitNextFrame` 调用 `event.Wait(1)`。这两个方法以及时间单位都由示例宿主定义。
+
+`guest.Close(ctx)` 取消该脚本的订阅，清除函数表项与全局根并触发回收。宿主或其他脚本仍引用的对象会保留。共享写权限只适合互信的模块。
 
 ## 四、CLI 与 SDK
 
@@ -78,9 +90,13 @@ CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
 ./go2wasm build -buildmode=host -o host.wasm ./examples/link/host
 ./go2wasm build -buildmode=guest -host host.wasm -o guest.wasm ./examples/link/guest
 ./go2wasm run -host host.wasm -func Step guest.wasm 5  # 11
+
+./go2wasm build -buildmode=host -hostpath example.org/stage -o stage.wasm ./examples/events/host
+./go2wasm build -buildmode=guest -host stage.wasm -o script.wasm ./examples/events/guest
+./go2wasm run -host stage.wasm -func Setup -event 0 -event 1=0.016 -event 1=0.012 script.wasm 5  # 15
 ```
 
-默认模式是 `standalone`。编译时的 `-host` 提供契约，运行时的 `-host` 指定要实例化的宿主。CLI 负责文件读取和参数处理，编译与执行走同一套根包 API。
+默认构建模式为 `standalone`。构建脚本时，`-host` 指定类型契约来源。运行时，它指定要实例化的宿主。最后一条命令先调用 `Setup(5)`，再按顺序派发三个事件。`-event 0` 的值默认为零，随后两次 `-event 1` 的值分别为 0.016 和 0.012。CLI 输出的是 `Setup` 返回的预期分数。架构文档中的 SDK 与浏览器示例会在每次派发后读取实际分数。
 
 | 当前 Go SDK 接口 | 职责 |
 |---|---|
@@ -89,16 +105,23 @@ CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
 | `engine.CompileFiles(files)` | 将 `map[string][]byte` 作为一个包编译，返回相同格式的字节和错误。 |
 | `engine.Run(module)` | 调用独立模块导出的 `main`。 |
 | `engine.Call(ctx, module, name, args...)` | 调用指定导出函数，返回结果或错误，允许取消。 |
+| `engine.Packages` | 用 `map[string]map[string][]byte` 指定各依赖包的 Go 文件。 |
+| `engine.HostPath` | 在编译宿主前设置对外 Go 导入路径。 |
+| `go2wasm.HostImportPath(hostBytes)` | 读取已保存宿主的 Go 导入路径。 |
 | `engine.CompileHost(files)` | 构建宿主并写入契约。 |
 | `engine.CompileGuest(files, hostBytes)` | 按保存的宿主契约编译脚本。 |
 | `engine.NewHost(ctx, hostBytes)` | 启动一个持久宿主。 |
 | `host.Load(ctx, guestBytes)` | 加载一份脚本，返回独立的 Guest 句柄。 |
 | `host.Call` 和 `guest.Call` | 通过 `ctx, name, args...` 调用导出函数，保留状态。 |
+| `host.Dispatch(ctx, id, value)` | 向宿主派发事件，执行匹配的回调和等待任务。 |
+| `guest.Dispatch(ctx, id, value)` | 向指定脚本派发事件，其他脚本的队列保持独立。 |
 | `guest.Close(ctx)` 和 `host.Close(ctx)` | 分别卸载单个脚本或关闭整组实例。 |
 
 发布时保存编译返回的 Wasm 字节。独立模块使用 `Run` 或 `Call`。链接模式从 `NewHost` 和 `Load` 开始，替换某个脚本时保留原宿主。
 
 ## 五、浏览器与缓存
+
+下面的 Worker 部署方案由应用负责组织，go2wasm 当前提供编译和运行接口。
 
 | 输入 | 编译端 | 执行端 |
 |---|---|---|
@@ -110,8 +133,8 @@ CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
 
 ## 六、当前边界与待定事项
 
-目标为 wasm32。`int`、`uint`、`uintptr` 和指针占 32 位。可在单个包中使用全局变量、`init`、静态调用、多返回值、数组、结构体、指针和切片。模块导出 Go 公开函数以及主包的 `main`。独立模式下 SDK 每次调用都会创建新实例，对外参数和返回值建议使用固定位宽的标量。
+目标为 wasm32。`int`、`uint`、`uintptr` 和指针占 32 位。独立模式的 SDK 调用每次创建新实例，对外参数和返回值建议使用固定位宽的标量。链接模式下，宿主和脚本可共享指针、切片以及闭包捕获的对象。外部程序单独保存的地址不会自动成为 GC 根。
 
-支持 `runtime.GC()` 和脚本中的 `import "host"`。自动回收无需导入。当前只支持同步的包级函数回调。通用包解析、方法、闭包、并发、可挂起回调和增量编译仍待实现。
+支持 `runtime.GC()` 和自动回收。当前只支持 Go 语言子集。宿主公开接口中的命名类型需要在宿主包内定义。编译器不会联网下载包，也不保证兼容完整标准库。事件按调用顺序协作执行。当前不支持抢占式调度、channel、字符串运算、map、泛型函数、`defer`、panic/recover 或增量编译。
 
-已有的第三方 Wasm 需要单独做契约和互操作验证。
+使用第三方 Wasm 产物时，需要单独验证契约与互操作性。

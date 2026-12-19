@@ -13,7 +13,7 @@ import (
 // hold addresses of immutable snapshots. Pointers refer to mutable storage.
 func aggregate(t types.Type) bool {
 	switch t.Underlying().(type) {
-	case *types.Struct, *types.Array, *types.Slice:
+	case *types.Struct, *types.Array, *types.Slice, *types.Interface:
 		return true
 	}
 	return false
@@ -64,6 +64,8 @@ func checkStorage(t types.Type, seen map[types.Type]bool) error {
 		return checkStorage(u.Elem(), seen)
 	case *types.Pointer:
 		return checkStorage(u.Elem(), seen)
+	case *types.Interface:
+		return nil
 	case *types.Signature:
 		for _, tuple := range []*types.Tuple{u.Params(), u.Results()} {
 			for i := range tuple.Len() {

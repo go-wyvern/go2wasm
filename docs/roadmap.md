@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-The first three milestones have working prototypes. Milestones 4 through 6 describe planned work and its acceptance criteria.
+The first four milestones have working prototypes. Milestones 5 and 6 describe planned work and its acceptance criteria.
 
 ## 1. Go SSA to standalone WebAssembly
 
@@ -32,9 +32,11 @@ The first three milestones have working prototypes. Milestones 4 through 6 descr
 
 ## 4. Imports and scripting semantics
 
-Extend the synthetic host import to general package resolution. Cache unchanged dependency information. Expand support for strings, maps, interfaces, methods, closures, deferred calls, panic recovery, scheduling and suspended callbacks.
+**Verified.** The CLI resolves source packages offline. The SDK accepts a map of import paths to files. One build shares type and SSA information for each dependency. Scripts can import the host package and use methods, interfaces, closures and cooperative `go` tasks.
 
-**Acceptance** — A script imports a host package, calls an object method, suspends and resumes on later events. Unloading the instance releases subscriptions and retained objects.
+**Acceptance results** come from `examples/events`. Chrome reported 0 after setup and 5 after startup. A collection and an unrelated event left the score at 5. The first frame raised it to 15, and a second frame left it at 15. Reloading a script while it was waiting did not resume its old task. `TestLinkGoTasks` also exercises two independent tasks waiting for different events.
+
+**Remaining work** includes cross-build caching, strings, maps, channels, `defer` and panic recovery. Tasks yield explicitly through `event.Wait`. The scheduler cannot preempt a busy loop.
 
 ## 5. Browser editing and distribution
 

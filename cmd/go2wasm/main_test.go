@@ -3,12 +3,16 @@ package main
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func writeFile(t *testing.T, path, src string) {
 	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -80,6 +84,106 @@ func main(){ Answer(40) }
 	}
 }
 
+func TestSourceImports(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("PATH", "")
+	writeFile(t, "app/go.mod", `module example.org/app
+require example.org/helper v1.0.0
+replace example.org/helper => ../lib
+`)
+	writeFile(t, "app/cmd/run/main.go", `package main
+import "example.org/app/calc"
+func Answer() int32 {return calc.Add(40)}
+`)
+	writeFile(t, "app/calc/add_js_wasm.go", `package calc
+import "example.org/helper/math"
+func Add(x int32) int32 {return math.Plus(x)}
+`)
+	writeFile(t, "app/calc/other_linux.go", `package calc
+import "example.invalid/not-needed"
+`)
+	writeFile(t, "app/calc/add_test.go", "package calc\nvar broken = missing")
+	writeFile(t, "lib/math/plus.go", `package math
+import "example.org/constants"
+func Plus(x int32) int32 { return x+constants.Extra }
+`)
+	writeFile(t, "app/vendor/example.org/constants/c.go", `package constants
+const Extra int32 = 2
+`)
+	checkCLI(t, "42\n", "run", "-func", "Answer", "app/cmd/run")
+	checkCLI(t, "42\n", "run", "-func", "Answer", "app/cmd/run/main.go")
+}
+
+func TestOfflineImports(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("GOPATH", filepath.Join(dir, "gopath"))
+	writeFile(t, "gopath/src/example.org/dep/dep.go", "package dep\nfunc Value() int { return 7 }")
+	writeFile(t, "main.go", `package main
+import "example.org/dep"
+func Get() int {return dep.Value()}
+`)
+	checkCLI(t, "7\n", "run", "-func", "Get", "main.go")
+	for _, name := range []string{"example.invalid/missing", "../private"} {
+		writeFile(t, "bad.go", `package main
+import _ "`+name+`"
+func main(){}
+`)
+		if _, _, err := readSources("bad.go", ""); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("import %q got %v", name, err)
+		}
+	}
+}
+
+func TestGuestHostPathAndEvents(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeFile(t, "host.go", `package counter
+func Add(x int32) int32 {return x+1}
+`)
+	writeFile(t, "guest.go", `package main
+import (
+    api "example.org/counter"
+    "github.com/go-wyvern/go2wasm/event"
+)
+var calls int32
+func Setup() int32 {
+    event.Once(12,func() {
+        value := event.Wait(27)
+        if value == -1.25 { calls = api.Add(calls) }
+    })
+    event.On(77,func() {
+        calls = api.Add(calls)
+        if calls == 3 {var p *int; *p=1}
+    })
+    return api.Add(40)
+}
+`)
+	checkCLI(t, "", "build", "-buildmode=host", "-hostpath", "example.org/counter", "-o", "host.wasm", "host.go")
+	checkCLI(t, "41\n", "run", "-host", "host.wasm", "-event", "12", "-event", "27", "-event", "77", "-event", "77", "-func", "Setup", "guest.go")
+	checkCLI(t, "", "build", "-buildmode=guest", "-host", "host.wasm", "-o", "guest.wasm", "guest.go")
+	// The first signal arrives too early to resume the one-shot listener.
+	checkCLI(t, "41\n", "run", "-host", "host.wasm", "-event", "27=-1.25", "-event", "12", "-event", "77", "-event", "77", "-func", "Setup", "guest.wasm")
+	// Sending it after registration increments calls once. The second 77 traps.
+	var out bytes.Buffer
+	args := []string{"run", "-host", "host.wasm", "-event", "12", "-event", "27=-1.25", "-event", "77", "-event", "77", "-func", "Setup", "guest.wasm"}
+	if err := cli(args, &out); err == nil || !strings.Contains(err.Error(), "event 77") {
+		t.Fatalf("expected trap on event 77, got %v", err)
+	}
+}
+
+func TestParseEvent(t *testing.T) {
+	for arg, want := range map[string]event{"0": {}, "1=0.016": {1, 0.016}, "4294967295=-4": {4294967295, -4}} {
+		if got, err := parseEvent(arg); err != nil || got != want {
+			t.Errorf("parseEvent(%q) = %v, %v, want %v", arg, got, err, want)
+		}
+	}
+	for _, arg := range []string{"", "-1", "4294967296", "1=", "=1", "1=two", "1=2=3", "2=NaN", "0=+Inf"} {
+		if _, err := parseEvent(arg); err == nil {
+			t.Errorf("accepted invalid event %q", arg)
+		}
+	}
+}
+
 func TestErrors(t *testing.T) {
 	t.Chdir(t.TempDir())
 	const src = "package main\nfunc main() {}"
@@ -87,6 +191,8 @@ func TestErrors(t *testing.T) {
 	for _, args := range [][]string{
 		{"build", "-buildmode=guest"},
 		{"build", "-buildmode=unknown"},
+		{"build", "-hostpath", "example.org/counter"},
+		{"run", "-event", "1", "main.go"},
 		{"build", "-host", "main.go"},
 		{"build", "-buildmode=host", "-host", "main.go"},
 		{"run", "-host", "missing.wasm", "main.go"},

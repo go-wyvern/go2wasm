@@ -1,7 +1,7 @@
 <section class="hero">
   <div class="wrap hero-grid">
     <div class="intro">
-      <span class="status">{% if zh %}第三阶段原型{% else %}Phase 3 prototype{% endif %}</span>
+      <span class="status">{% if zh %}第四阶段原型{% else %}Phase 4 prototype{% endif %}</span>
       {% if zh %}
       <h1>从 Go 到<br><span>WebAssembly</span></h1>
       <p>用 CLI 或 SDK 从 Go SSA 直接生成 Wasm。可以独立运行，也可以让多个脚本共享一个宿主。</p>
@@ -39,7 +39,7 @@
   <div class="model" id="paired">
     <div>
       <h3>{% if zh %}宿主与插件{% else %}Host and plugins{% endif %}</h3>
-      <p>{% if zh %}宿主提供稳定的服务。只要接口契约保持兼容，就可以单独重新编译和分发可信的脚本模块。{% else %}Keep common services in a host. Rebuild and distribute a trusted guest independently while its contract stays compatible.{% endif %}</p>
+      <p>{% if zh %}脚本直接导入宿主包，调用对象方法。任务可以挂起，等宿主派发匹配的事件后继续执行。{% else %}Import a host package and call its methods from a script. A task can pause and resume when the host delivers a matching event.{% endif %}</p>
     </div>
     <div class="model-diagram" aria-label="{% if zh %}插件导入宿主服务{% else %}The plugin imports services from its host{% endif %}">
       <span><svg class="icon" aria-hidden="true"><use href="#cube"/></svg>guest.wasm</span>

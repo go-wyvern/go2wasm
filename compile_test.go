@@ -383,3 +383,112 @@ func Cast(n int) int { p:=(*[2]int)(make([]int,n)); return p[1] }
 	trap("Make", 1, 1<<30)
 	trap("Cast", 1)
 }
+
+func TestCompileInterfaces(t *testing.T) {
+	const src = `package sample
+import "runtime"
+type Reader interface{ Read() int32 }
+type Counter interface{ Read() int32; Add(int32) }
+type Other interface{ Read() int64 }
+type Cell struct { N int32 }
+func (c Cell) Read() int32 {return c.N}
+func (c *Cell) Add(delta int32) {c.N+=delta}
+type Holder struct { Cell }
+type Number int64
+func (n Number) Read() int32 {return int32(n)}
+type Weight float64
+func (w Weight) Scale(x float64) (float64,int) {return float64(w)*x,7}
+func narrow(c Counter) Reader {return c}
+func read(r Reader) int32 {runtime.GC();return r.Read()}
+func Step() int32 {
+    var x any=&Holder{Cell{40}}
+    c,ok:=x.(Counter)
+    if !ok{return 0}
+    c.Add(2)
+    return read(narrow(c))
+}
+func Value() bool {
+    var x any=Cell{42}
+    v,ok:=x.(Cell)
+    _,wrong:=x.(Other)
+    z,missing:=x.(Holder)
+    return ok && !missing && z.N==0 && !wrong && read(x.(Reader))==v.N
+}
+func Nil() bool {
+    var p *Cell
+    var x any=p
+    v,ok:=x.(*Cell)
+    var y any
+    _,present:=y.(any)
+    return x!=nil && ok && v==nil && y==nil && !present && x!=y
+}
+func Numeric() bool {
+    var w interface{Scale(float64)(float64,int)}=Weight(21)
+    a,b:=w.Scale(2)
+    var x,y,z any=int32(23),int32(23),uint32(23)
+    return a==42 && b==7 && x==y && x!=z && read(Number(42))==42
+}
+func Bad() int32 {var x any=Cell{};return x.(int32)}
+`
+	e := go2wasm.New()
+	module, err := e.Compile("iface.go", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]uint64{"Step": 42, "Value": 1, "Nil": 1, "Numeric": 1} {
+		got, err := e.Call(t.Context(), module, name)
+		if err != nil || len(got) != 1 || got[0] != want {
+			t.Errorf("%s() = %v, %v, want %d", name, got, err, want)
+		}
+	}
+	if _, err := e.Call(t.Context(), module, "Bad"); err == nil {
+		t.Error("failed type assertion did not trap")
+	}
+}
+
+func TestCompilePackages(t *testing.T) {
+	e := go2wasm.New()
+	e.Packages = map[string]map[string][]byte{
+		"sample/base": {"value.go": []byte(`package base
+     var N int32
+     func init(){ N++ }
+     func Counter() (func(int32),func()int32) {
+        n:=N
+        return func(x int32){ n+=x },func()int32{return n}
+     }`)},
+		"sample/left": {"value.go": []byte(`package left
+     import "sample/base"
+     var N=base.N
+     func init(){ base.N+=10 }`)},
+		"sample/right": {"value.go": []byte(`package right
+     import "sample/base"
+     var N=base.N
+     func init(){ base.N+=20 }`)},
+	}
+	src := []byte(`package root
+    import ("sample/right"; "sample/left"; "sample/base";"runtime")
+    func Run() int32 {
+       add,read:=base.Counter()
+       runtime.GC()
+       add(left.N)
+       runtime.GC()
+       add(right.N)
+       return read()
+    }`)
+	var prev []byte
+	for range 3 {
+		mod, err := e.Compile("main.go", src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prev != nil && !bytes.Equal(prev, mod) {
+			t.Fatal("package traversal changed generated module")
+		}
+		prev = mod
+	}
+	// base.init once, then left and right in import path order.
+	got, err := e.Call(t.Context(), prev, "Run")
+	if err != nil || len(got) != 1 || got[0] != 31+1+11 {
+		t.Fatalf("Run = %v, %v", got, err)
+	}
+}

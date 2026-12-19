@@ -3,6 +3,8 @@ package codegen
 import (
 	"fmt"
 
+	"github.com/go-wyvern/go2wasm/internal/frontend"
+	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
 )
@@ -19,10 +21,16 @@ func (e *emitter) helper(name string) {
 func (e *emitter) call(x *ssa.Call) error {
 	c := x.Common()
 	if b, ok := c.Value.(*ssa.Builtin); ok {
+		if b.Name() == "ssa:wrapnilchk" {
+			return e.checkedPointer(c.Args[0])
+		}
 		return e.builtin(b.Name(), c.Args)
 	}
-	fn := c.StaticCallee()
-	if fn == nil {
+	if c.IsInvoke() {
+		return e.invoke(c)
+	}
+	fn, static := c.Value.(*ssa.Function)
+	if !static {
 		return e.indirect(c)
 	}
 	if e.intrinsics && fn.Blocks == nil {
@@ -30,6 +38,30 @@ func (e *emitter) call(x *ssa.Call) error {
 	}
 	id, ok := e.indices[fn]
 	if !ok {
+		if fn.Pkg != nil && fn.Pkg.Pkg.Path() == frontend.EventPath {
+			if err := e.load(c.Args[0]); err != nil {
+				return err
+			}
+			switch fn.Name() {
+			case "Wait":
+				e.helper("waitEvent")
+			case "Once", "On":
+				if fn.Name() == "On" {
+					e.i32(runtime.Repeat)
+				} else {
+					e.i32(runtime.Once)
+				}
+				e.helper("enqueue")
+				if err := e.load(c.Args[1]); err != nil {
+					return err
+				}
+				e.helper("nonnull")
+				e.Code.Mem(wasm.I32Store, 2, 0)
+			default:
+				return fmt.Errorf("unsupported event operation %s", fn)
+			}
+			return nil
+		}
 		if fn.Pkg != nil && fn.Pkg.Pkg.Path() == "runtime" && fn.Name() == "GC" {
 			e.helper("collect")
 			return nil
@@ -57,6 +89,12 @@ func (e *emitter) intrinsic(name string, args []ssa.Value) error {
 		}
 	}
 	switch name {
+	case "loadFloat":
+		e.Code.Mem(wasm.F64Load, 3, 0)
+	case "invokeEvent":
+		e.Code.Op(wasm.CallIndirect)
+		e.Code.Index(e.indices[e.root.Func("collect")])
+		e.Code.Index(0)
 	case "load":
 		e.Code.Mem(wasm.I32Load, 2, 0)
 	case "store":

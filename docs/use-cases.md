@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-The first and third workflows have runnable examples. The [roadmap](roadmap.md) tracks the capabilities each one requires.
+Workflows 1, 3 and 4 have runnable examples. The [roadmap](roadmap.md) tracks the capabilities each one requires.
 
 ## 1. A calculation shared between a service and a web page
 
@@ -52,6 +52,8 @@ A game editor has stable rendering, input, audio and scheduling services. Design
 | Open a project containing a compatible prebuilt guest | Validate and run that module directly. Skip compiler initialization. |
 | Change an image or sound | Refresh the resource through the application. Recompile only when a compilation input changes. |
 | Stop a running script | Release subscriptions, suspended callbacks and references before unloading the guest. |
+
+In `examples/events` the host defines `Stage.WaitNextFrame()` as a call to `event.Wait(1)`. The script pauses there. On the next frame the application calls `guest.Dispatch(ctx, 1, seconds)` and the method returns the elapsed seconds. Other IDs could represent input or timers. See the [architecture guide](architecture.md) for a runnable example.
 
 An SPX integration could use `ispx.wasm` as the host and `game.wasm` as the guest. XGo conversion, project archives, assets and frame monitoring belong in the adapter or editor. Existing host binaries need a compatibility check before they can participate.
 

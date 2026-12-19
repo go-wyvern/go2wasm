@@ -19,6 +19,15 @@ import (
 )
 
 type program struct {
+	root               *ssa.Package
+	hostPath           string
+	table              bool
+	exports            map[*ssa.Function]string
+	extern             map[string]*ssa.Function
+	inits              []*ssa.Function
+	suspends           map[*ssa.Function]bool
+	spawns             []*ssa.Go
+	tasks              map[*ssa.Go]int
 	module             *wasm.Module
 	guest              bool
 	firstType          int // first extra signature for indirect calls
@@ -50,7 +59,7 @@ func buildRuntime(sources map[string][]byte) (*library, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := program{intrinsics: true}
+	p := program{intrinsics: true, root: pkg}
 	var funcs []*ssa.Function
 	names := make(map[string]int)
 	for _, name := range slices.Sorted(maps.Keys(pkg.Members)) {
@@ -69,7 +78,7 @@ func buildRuntime(sources map[string][]byte) (*library, error) {
 // Lower shares the same emitter across all three build modes.
 func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 	var m wasm.Module
-	p := program{indices: make(map[*ssa.Function]int), globals: make(map[*ssa.Global]int), guest: contract.Kind == linker.Guest}
+	p := program{root: pkg, hostPath: contract.Path, table: contract.Kind != "", indices: make(map[*ssa.Function]int), globals: make(map[*ssa.Global]int), guest: contract.Kind == linker.Guest}
 	if contract.Kind != "" {
 		var err error
 		m.Contract, err = json.Marshal(contract)
@@ -78,20 +87,33 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 		}
 		m.TableSize = runtime.TableSize
 	}
-	var funcs []*ssa.Function
-	end := runtime.StaticBase // nil guard and heap metadata
-	hasExport := false
-	memory := m.TableSize != 0 || len(pkg.Pkg.Imports()) > 0
-	if p.guest {
-		end = 0 // offsets relative to the block allocated during guest start
-	} else if m.TableSize != 0 {
-		end += runtime.RegistryBytes
+	packages := p.packages()
+	funcs := p.functions(packages)
+	if len(p.exports) == 0 && contract.Kind != linker.Host {
+		return m, fmt.Errorf("package has no exported function or main entry point")
 	}
-	for _, name := range slices.Sorted(maps.Keys(pkg.Members)) {
-		switch v := pkg.Members[name].(type) {
-		case *ssa.Global:
-			t := v.Type().Underlying().(*types.Pointer).Elem()
-			size, err := storageSize(t)
+	end := runtime.StaticBase
+	if p.table {
+		m.TableSize = runtime.TableSize
+		end += runtime.RegistryBytes
+		p.findSuspensions(funcs)
+	}
+	if p.guest {
+		end = runtime.QueueBytes
+	}
+	memory := p.table
+	for _, unit := range packages {
+		for _, dep := range unit.Pkg.Imports() {
+			if dep.Path() == "runtime" {
+				memory = true
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(unit.Members)) {
+			v, ok := unit.Members[name].(*ssa.Global)
+			if !ok {
+				continue
+			}
+			size, err := storageSize(v.Type().Underlying().(*types.Pointer).Elem())
 			if err != nil {
 				return m, fmt.Errorf("%s: %s: %w", pkg.Prog.Fset.Position(v.Pos()), name, err)
 			}
@@ -101,29 +123,14 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 			p.globals[v] = end
 			end += (max(1, size) + 7) &^ 7
 			memory = true
-		case *ssa.Function:
-			if name == "init" {
-				continue
-			}
-			if isExport(v) {
-				hasExport = true
-			}
-			memory = memory || needsMemory(v)
-			funcs = append(funcs, v)
 		}
 	}
-	if !hasExport && contract.Kind != linker.Host {
-		return m, fmt.Errorf("package has no exported function or main entry point")
-	}
-	init := pkg.Func("init")
-	hasInit := len(init.Blocks) > 1 || len(init.Blocks[0].Instrs) > 1
-	if hasInit {
-		funcs = append(funcs, init)
-		memory = memory || needsMemory(init)
+	for _, fn := range funcs {
+		memory = memory || needsMemory(fn)
 	}
 	if memory {
 		if m.TableSize != 0 {
-			if err := p.link(&m, funcs, contract); err != nil {
+			if err := p.link(&m, contract); err != nil {
 				return m, err
 			}
 		} else {
@@ -139,12 +146,12 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 	if err := p.emit(&m, funcs); err != nil {
 		return wasm.Module{}, err
 	}
-	if memory || hasInit {
+	if memory || len(p.inits) > 0 {
 		end += (p.zeroSize + 7) &^ 7
 		if end > abi.MaxBytes-runtime.ShadowBytes {
 			return wasm.Module{}, fmt.Errorf("static data exceeds linear memory limit")
 		}
-		p.start(&m, end, memory, init)
+		p.start(&m, end, memory)
 	}
 	return m, nil
 }
@@ -188,28 +195,48 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 	}
 	first := len(m.Imports) + len(m.Functions)
 	// Linked modules append a start function, guests also append close.
-	p.firstType = first + len(funcs) + 1
+	p.firstType = first + len(funcs) + len(p.spawns) + 1
+	if m.TableSize != 0 {
+		p.firstType++ // event dispatch
+	}
 	if p.guest {
 		p.firstType++
 	}
 	for i, fn := range funcs {
 		p.indices[fn] = first + i
-		// Reserve host-owned callback slots in declaration-name order.
-		// A guest can pass a host export back to the host as a function value.
-		if m.TableSize != 0 && !p.guest && token.IsExported(fn.Name()) {
+	}
+	p.tasks = make(map[*ssa.Go]int, len(p.spawns))
+	for i, call := range p.spawns {
+		p.tasks[call] = first + len(funcs) + i
+	}
+	if p.hostPath != "" && !p.guest {
+		byName := make(map[string]int)
+		for fn, n := range p.exports {
+			byName[n] = p.indices[fn]
+		}
+		for _, name := range publicSymbols(p.root.Pkg) {
 			if len(m.Declared) >= runtime.GroupSize-1 {
 				return fmt.Errorf("host exports exceed %d function slots", runtime.GroupSize-1)
 			}
-			m.Declared = append(m.Declared, first+i)
+			idx, ok := byName[name]
+			if !ok {
+				return fmt.Errorf("missing host method %s", name)
+			}
+			m.Declared = append(m.Declared, idx)
 		}
 	}
 	for _, fn := range funcs {
 		e := emitter{program: p, locals: make(map[ssa.Value]int), tuples: make(map[ssa.Value][]int), roots: make(map[int]int)}
-		if !p.intrinsics && isExport(fn) {
-			e.Export = fn.Name()
-		}
+		e.Export = p.exports[fn]
 		if err := e.function(fn); err != nil {
 			return fmt.Errorf("%s: %s: %w", fn.Prog.Fset.Position(fn.Pos()), fn.Name(), err)
+		}
+		m.Functions = append(m.Functions, e.Function)
+	}
+	for _, call := range p.spawns {
+		e := emitter{program: p, locals: make(map[ssa.Value]int)}
+		if err := e.taskEntry(call); err != nil {
+			return fmt.Errorf("%s: go: %w", call.Parent().Prog.Fset.Position(call.Pos()), err)
 		}
 		m.Functions = append(m.Functions, e.Function)
 	}

@@ -13,7 +13,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// Linked runtime ABI v1 passes wasm32 words. Verify the signatures when
+// Linked runtime ABI v2 passes wasm32 words. Verify the signatures when
 // building the host so guest builds never need to compile the runtime.
 var sharedHelpers = []struct {
 	name            string
@@ -22,10 +22,11 @@ var sharedHelpers = []struct {
 	{"alloc", 1, 1}, {"collect", 0, 0}, {"enterFrame", 1, 1}, {"nonnull", 1, 1},
 	{"index", 4, 1}, {"snapshot", 2, 1}, {"makeSlice", 3, 1}, {"subSlice", 6, 1},
 	{"asArray", 2, 1}, {"copySlice", 3, 1}, {"clearSlice", 2, 0}, {"appendSlice", 3, 1},
+	{"enqueue", 2, 1}, {"runTasks", 2, 0}, {"waitEvent", 1, 1}, {"pushFrame", 2, 1}, {"popFrame", 0, 1}, {"target", 1, 1},
 	{"attach", 1, 2}, {"slot", 1, 1}, {"detach", 1, 0},
 }
 
-func (p *program) link(m *wasm.Module, funcs []*ssa.Function, c linker.Contract) error {
+func (p *program) link(m *wasm.Module, c linker.Contract) error {
 	if !p.guest {
 		lib, err := hostLibrary()
 		if err != nil {
@@ -42,6 +43,9 @@ func (p *program) link(m *wasm.Module, funcs []*ssa.Function, c linker.Contract)
 	for _, helper := range sharedHelpers {
 		name := helper.name
 		f := wasm.Function{Export: c.Symbol(name), Params: words(helper.params), Results: words(helper.results)}
+		if name == "waitEvent" {
+			f.Results = []byte{wasm.F64}
+		}
 		if p.guest {
 			p.helpers[name] = len(m.Imports)
 			m.Imports = append(m.Imports, f)
@@ -59,25 +63,19 @@ func (p *program) link(m *wasm.Module, funcs []*ssa.Function, c linker.Contract)
 
 	// Only reference host functions used by this guest. Include functions
 	// taken as values as well as direct call targets.
-	used := make(map[string]*ssa.Function)
-	for _, fn := range funcs {
-		for _, b := range fn.Blocks {
-			for _, i := range b.Instrs {
-				var ops [6]*ssa.Value
-				for _, op := range i.Operands(ops[:0]) {
-					f, ok := (*op).(*ssa.Function)
-					if ok && f.Pkg != nil && f.Pkg.Pkg.Path() == linker.Host {
-						used[f.Name()] = f
-					}
-				}
-			}
-		}
-	}
+	used := p.extern
 	for _, name := range slices.Sorted(maps.Keys(used)) {
 		fn := used[name]
 		f, err := signature(fn.Signature)
 		if err != nil {
 			return fmt.Errorf("import host.%s: %w", name, err)
+		}
+		if r := fn.Signature.Recv(); r != nil {
+			k, err := representation(r.Type())
+			if err != nil {
+				return err
+			}
+			f.Params = append([]byte{k}, f.Params...)
 		}
 		f.Export = name
 		p.indices[fn] = len(m.Imports)
@@ -111,7 +109,7 @@ const (
 
 // start installs callbacks before init can pass them across modules. The
 // host's attach operation publishes the static root before any guest code.
-func (p *program) start(m *wasm.Module, end int, memory bool, init *ssa.Function) {
+func (p *program) start(m *wasm.Module, end int, memory bool) {
 	e := emitter{program: p}
 	if p.guest {
 		// Browsers use this as the automatic start. The Go loader can
@@ -135,7 +133,8 @@ func (p *program) start(m *wasm.Module, end int, memory bool, init *ssa.Function
 		e.Code.Index(id)
 		e.Code.Op(wasm.TableSet, 0)
 	}
-	if id, ok := p.indices[init]; ok {
+	for _, init := range p.inits {
+		id := p.indices[init]
 		e.Code.Op(wasm.Call)
 		e.Code.Index(id)
 	}
@@ -158,6 +157,23 @@ func (p *program) start(m *wasm.Module, end int, memory bool, init *ssa.Function
 		close.Code.Op(wasm.End)
 		m.Functions = append(m.Functions, close.Function)
 	}
+	if m.TableSize != 0 {
+		d := emitter{program: p}
+		d.Export = linker.Dispatch
+		d.Params = []byte{wasm.I32, wasm.F64}
+		d.i32(runtime.Payload)
+		d.local(wasm.LocalGet, 1)
+		d.Code.Mem(wasm.F64Store, 3, 0)
+		if p.guest {
+			d.Code.Op(wasm.GlobalGet, dataBase)
+		} else {
+			d.i32(runtime.StaticBase)
+		}
+		d.local(wasm.LocalGet, 0)
+		d.helper("runTasks")
+		d.Code.Op(wasm.End)
+		m.Functions = append(m.Functions, d.Function)
+	}
 }
 
 func (e *emitter) address(off int) {
@@ -176,6 +192,15 @@ func (e *emitter) tableIndex(n int) {
 }
 
 func (e *emitter) callback(fn *ssa.Function) error {
+	if err := e.rawCallback(fn); err != nil {
+		return err
+	}
+	e.integer(wasm.I32, runtime.Named)
+	e.Code.Op(wasm.I32Or)
+	return nil
+}
+
+func (e *emitter) rawCallback(fn *ssa.Function) error {
 	id, ok := e.indices[fn]
 	if !ok || e.module.TableSize == 0 {
 		return fmt.Errorf("function value %s requires a linked package function", fn)
@@ -183,19 +208,17 @@ func (e *emitter) callback(fn *ssa.Function) error {
 	if e.guest && id < len(e.module.Imports) {
 		// The synthetic package contains the same sorted public functions
 		// as the host. Their handles remain valid across guest unloads.
-		scope := fn.Pkg.Pkg.Scope()
-		n := 0
-		for _, name := range scope.Names() {
-			if f, ok := scope.Lookup(name).(*types.Func); ok && f.Exported() {
-				n++
-				if name == fn.Name() {
-					e.i32(n)
-					return nil
-				}
-			}
+		name := symbol(fn.Object().(*types.Func))
+		if i := slices.Index(publicSymbols(fn.Pkg.Pkg), name); i >= 0 {
+			e.i32(i + 1)
+			return nil
 		}
 		return fmt.Errorf("unknown host callback %s", fn)
 	}
+	return e.tableHandle(id)
+}
+
+func (e *emitter) tableHandle(id int) error {
 	i := slices.Index(e.module.Declared, id)
 	if i < 0 {
 		i = len(e.module.Declared)
@@ -227,7 +250,7 @@ func (e *emitter) indirect(c *ssa.CallCommon) error {
 	if err := e.load(c.Value); err != nil {
 		return err
 	}
-	e.helper("slot")
+	e.helper("target")
 	e.Code.Op(wasm.CallIndirect)
 	e.Code.Index(e.firstType + len(e.module.Types))
 	e.Code.Index(0)

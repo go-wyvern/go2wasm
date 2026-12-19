@@ -1,10 +1,13 @@
 package go2wasm
 
 import (
+	"fmt"
+
 	"github.com/go-wyvern/go2wasm/internal/codegen"
 	"github.com/go-wyvern/go2wasm/internal/frontend"
 	"github.com/go-wyvern/go2wasm/internal/linker"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
+	"golang.org/x/mod/module"
 	"golang.org/x/tools/go/ssa"
 )
 
@@ -15,8 +18,8 @@ func (e *Engine) Compile(filename string, src []byte) ([]byte, error) {
 
 // CompileFiles builds all supplied Go files as one package. Callers are
 // responsible for selecting files, including any build constraints.
-func (*Engine) CompileFiles(files map[string][]byte) ([]byte, error) {
-	pkg, err := frontend.Build(files)
+func (e *Engine) CompileFiles(files map[string][]byte) ([]byte, error) {
+	pkg, err := frontend.BuildPackage(files, e.Packages, "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -24,30 +27,46 @@ func (*Engine) CompileFiles(files map[string][]byte) ([]byte, error) {
 }
 
 // CompileHost builds an independent host with a versioned public API.
-func (*Engine) CompileHost(files map[string][]byte) ([]byte, error) {
-	pkg, err := frontend.Build(files)
+func (e *Engine) CompileHost(files map[string][]byte) ([]byte, error) {
+	pkg, err := frontend.BuildPackage(files, e.Packages, "", "")
 	if err != nil {
 		return nil, err
 	}
-	api, err := frontend.HostAPI(pkg)
+	path := e.HostPath
+	if path == "" {
+		path = linker.Host
+	}
+	if err := module.CheckImportPath(path); err != nil {
+		return nil, err
+	}
+	if path == "runtime" || path == frontend.EventPath {
+		return nil, fmt.Errorf("reserved host path %q", path)
+	}
+	api, err := frontend.HostAPIFor(pkg, path)
 	if err != nil {
 		return nil, err
 	}
-	return emit(pkg, linker.NewHost(api))
+	return emit(pkg, linker.NewHost(path, api))
 }
 
-// CompileGuest type checks import "host" against a saved host binary.
+// CompileGuest checks imports of the Go package declared by the saved host.
 // The result imports the host's memory, function table and runtime.
-func (*Engine) CompileGuest(files map[string][]byte, host []byte) ([]byte, error) {
+func (e *Engine) CompileGuest(files map[string][]byte, host []byte) ([]byte, error) {
 	c, err := linker.Read(host, linker.Host)
 	if err != nil {
 		return nil, err
 	}
-	pkg, err := frontend.BuildGuest(files, c.API)
+	pkg, err := frontend.BuildPackage(files, e.Packages, c.Path, c.API)
 	if err != nil {
 		return nil, err
 	}
 	return emit(pkg, c.Guest())
+}
+
+// HostImportPath returns the Go import path embedded in a saved host.
+func HostImportPath(host []byte) (string, error) {
+	c, err := linker.Read(host, linker.Host)
+	return c.Path, err
 }
 
 func emit(pkg *ssa.Package, c linker.Contract) ([]byte, error) {

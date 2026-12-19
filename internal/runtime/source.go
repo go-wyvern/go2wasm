@@ -48,5 +48,10 @@ var registry []byte
 func HostSources() map[string][]byte {
 	files := Sources()
 	files["registry.go"] = registry
+	files["events.go"] = events
+	files["eventintrinsics.go"] = []byte("package runtime\nfunc loadFloat(p uint32) float64\nfunc invokeEvent(index uint32)")
 	return files
 }
+
+//go:embed events.go
+var events []byte

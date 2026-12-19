@@ -7,23 +7,32 @@ import (
 	"flag"
 	"fmt"
 	"go/build"
+	"go/parser"
+	"go/token"
 	"io"
+	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/go-wyvern/go2wasm"
+	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
 )
 
 const usage = `Usage:
   go2wasm build [-buildmode=standalone] [-o main.wasm] [file.go | directory]
-  go2wasm build -buildmode=host -o host.wasm [file.go | directory]
+  go2wasm build -buildmode=host [-hostpath import/path] -o host.wasm [file.go | directory]
   go2wasm build -buildmode=guest -host host.wasm -o guest.wasm [file.go | directory]
-  go2wasm run [-host host.wasm] [-func main] [file.go | directory | file.wasm] [args...]
+  go2wasm run [-host host.wasm [-event id[=value]]...] [-func main] [file.go | directory | file.wasm] [args...]
 
 The input defaults to the current directory. Directory builds target js/wasm.
 The default output is main.wasm. Use -host to link a guest against a compiled host.
+The host import path defaults to "host". Source imports resolve offline.
+Repeat -event to dispatch events to the guest in order after the export returns.
+Each event has a decimal uint32 ID and an optional finite float64 value (default 0).
 Arguments are decimal unless prefixed with 0x, 0o or 0b.
 Results are printed as unsigned integers representing raw Wasm bits.`
 
@@ -41,13 +50,23 @@ func cli(args []string, out io.Writer) error {
 	cmd := args[0]
 	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	var output, mode, name, hostPath string
+	var output, mode, name, hostPath, hostImport string
+	var events []event
 	flags.StringVar(&hostPath, "host", "", "compiled host module")
 	switch cmd {
 	case "build":
+		flags.StringVar(&hostImport, "hostpath", "", "Go import path exposed to guests")
 		flags.StringVar(&output, "o", "main.wasm", "output file")
 		flags.StringVar(&mode, "buildmode", "standalone", "module kind")
 	case "run":
+		flags.Func("event", "dispatch id[=value] to guest", func(arg string) error {
+			ev, err := parseEvent(arg)
+			if err != nil {
+				return err
+			}
+			events = append(events, ev)
+			return nil
+		})
 		flags.StringVar(&name, "func", "main", "export to call")
 	case "help", "-h", "--help":
 		_, err := fmt.Fprintln(out, usage)
@@ -70,9 +89,16 @@ func cli(args []string, out io.Writer) error {
 		if len(rest) != 0 {
 			return errors.New("build expects one file or directory")
 		}
+		if hostImport != "" && mode != "host" {
+			return errors.New("-hostpath requires -buildmode=host")
+		}
 		if err := checkBuild(mode, hostPath, output); err != nil {
 			return err
 		}
+	}
+
+	if len(events) > 0 && hostPath == "" {
+		return errors.New("-event requires -host host.wasm")
 	}
 
 	var host, module []byte
@@ -85,6 +111,7 @@ func cli(args []string, out io.Writer) error {
 	}
 
 	engine := go2wasm.New()
+	engine.HostPath = hostImport
 	if cmd == "run" && filepath.Ext(input) == ".wasm" {
 		module, err = os.ReadFile(input)
 	} else {
@@ -96,7 +123,7 @@ func cli(args []string, out io.Writer) error {
 	if cmd == "build" {
 		return writeModule(output, module)
 	}
-	return run(engine, host, module, name, rest, out)
+	return run(engine, host, module, name, rest, events, out)
 }
 
 func checkBuild(mode, hostPath, output string) error {
@@ -123,6 +150,27 @@ func checkBuild(mode, hostPath, output string) error {
 	return nil
 }
 
+type event struct {
+	id    uint32
+	value float64
+}
+
+func parseEvent(arg string) (event, error) {
+	key, val, hasValue := strings.Cut(arg, "=")
+	id, err := strconv.ParseUint(key, 10, 32)
+	if err != nil {
+		return event{}, fmt.Errorf("expected a uint32 event ID, got %q", key)
+	}
+	ev := event{id: uint32(id)}
+	if hasValue {
+		ev.value, err = strconv.ParseFloat(val, 64)
+		if err != nil || math.IsNaN(ev.value) || math.IsInf(ev.value, 0) {
+			return event{}, fmt.Errorf("expected a finite floating-point event value, got %q", val)
+		}
+	}
+	return ev, nil
+}
+
 func integerBits(arg string) (uint64, error) {
 	// Only request base detection for explicit prefixes. ParseUint with
 	// base 0 would otherwise interpret a plain leading zero as octal.
@@ -138,7 +186,7 @@ func integerBits(arg string) (uint64, error) {
 	return strconv.ParseUint(strings.TrimPrefix(arg, "+"), base, 64)
 }
 
-func run(engine *go2wasm.Engine, host, module []byte, name string, args []string, out io.Writer) error {
+func run(engine *go2wasm.Engine, host, module []byte, name string, args []string, events []event, out io.Writer) error {
 	params := make([]uint64, len(args))
 	for i, arg := range args {
 		n, err := integerBits(arg)
@@ -163,6 +211,14 @@ func run(engine *go2wasm.Engine, host, module []byte, name string, args []string
 			return loadErr
 		}
 		results, err = guest.Call(ctx, name, params...)
+		if err != nil {
+			return err
+		}
+		for _, ev := range events {
+			if err := guest.Dispatch(ctx, ev.id, ev.value); err != nil {
+				return fmt.Errorf("event %d: %w", ev.id, err)
+			}
+		}
 	}
 	if err != nil || len(results) == 0 {
 		return err
@@ -176,10 +232,19 @@ func run(engine *go2wasm.Engine, host, module []byte, name string, args []string
 }
 
 func compile(engine *go2wasm.Engine, path, mode string, host []byte) ([]byte, error) {
-	files, err := readSources(path)
+	var hostImport string
+	var err error
+	if host != nil {
+		hostImport, err = go2wasm.HostImportPath(host)
+		if err != nil {
+			return nil, err
+		}
+	}
+	files, packages, err := readSources(path, hostImport)
 	if err != nil {
 		return nil, err
 	}
+	engine.Packages = packages
 	switch {
 	case host != nil:
 		return engine.CompileGuest(files, host)
@@ -190,37 +255,170 @@ func compile(engine *go2wasm.Engine, path, mode string, host []byte) ([]byte, er
 	}
 }
 
-func readSources(path string) (map[string][]byte, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() {
-		if filepath.Ext(path) != ".go" {
-			return nil, fmt.Errorf("expected a .go file or directory, got %q", path)
-		}
-		src, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		return map[string][]byte{path: src}, nil
-	}
-
+// Resolve only packages reachable from the selected entry point. Synthetic
+// declarations are supplied by the SDK, even if a local package has that path.
+func readSources(input, hostImport string) (map[string][]byte, map[string]map[string][]byte, error) {
 	target := build.Default
 	target.GOOS, target.GOARCH, target.CgoEnabled = "js", "wasm", false
-	target.ToolTags = nil // Do not inherit host CPU feature tags.
-	pkg, err := target.ImportDir(path, 0)
+	target.ToolTags = nil
+	if gopath := os.Getenv("GOPATH"); gopath != "" {
+		target.GOPATH = gopath
+	}
+	info, err := os.Stat(input)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	dir := input
+	var files map[string][]byte
+	var pending []string
+	if info.IsDir() {
+		files, pending, err = readDir(&target, dir)
+	} else {
+		dir = filepath.Dir(input)
+		files, pending, err = readFile(input)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	var modules map[string]string
+	var roots []string
+	packages := make(map[string]map[string][]byte)
+	for len(pending) > 0 {
+		name := pending[0]
+		pending = pending[1:]
+		if packages[name] != nil || name == "runtime" || name == "github.com/go-wyvern/go2wasm/event" || (hostImport != "" && name == hostImport) {
+			continue
+		}
+		if modules == nil {
+			var vendor string
+			modules, vendor, err = moduleRoots(dir)
+			if err != nil {
+				return nil, nil, err
+			}
+			roots = append([]string{vendor}, target.SrcDirs()...)
+		}
+		dep, err := packageDir(name, modules, roots)
+		if err != nil {
+			return nil, nil, err
+		}
+		sources, imports, err := readDir(&target, dep)
+		if err != nil {
+			return nil, nil, fmt.Errorf("import %q: %w", name, err)
+		}
+		packages[name] = sources
+		pending = append(pending, imports...)
+	}
+	return files, packages, nil
+}
+
+func readFile(filename string) (map[string][]byte, []string, error) {
+	if filepath.Ext(filename) != ".go" {
+		return nil, nil, fmt.Errorf("expected a .go file or directory, got %q", filename)
+	}
+	src, err := os.ReadFile(filename)
+	if err != nil {
+		return nil, nil, err
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), filename, src, parser.ImportsOnly)
+	if err != nil {
+		return nil, nil, err
+	}
+	imports := make([]string, 0, len(f.Imports))
+	for _, spec := range f.Imports {
+		name, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			return nil, nil, err
+		}
+		imports = append(imports, name)
+	}
+	return map[string][]byte{filename: src}, imports, nil
+}
+
+// ImportDir selects files locally. Named imports go through packageDir so
+// go/build never needs to shell out to go list or download dependencies.
+func readDir(target *build.Context, dir string) (map[string][]byte, []string, error) {
+	pkg, err := target.ImportDir(dir, 0)
+	if err != nil {
+		return nil, nil, err
 	}
 	files := make(map[string][]byte, len(pkg.GoFiles))
 	for _, name := range pkg.GoFiles {
-		files[name], err = os.ReadFile(filepath.Join(path, name))
+		files[name], err = os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return files, nil
+	return files, pkg.Imports, nil
+}
+
+// The nearest go.mod controls local replacements for the entire build.
+func moduleRoots(dir string) (map[string]string, string, error) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, "", err
+	}
+	roots := make(map[string]string)
+	vendor := filepath.Join(dir, "vendor")
+	for {
+		filename := filepath.Join(dir, "go.mod")
+		src, err := os.ReadFile(filename)
+		if errors.Is(err, os.ErrNotExist) {
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				return roots, vendor, nil
+			}
+			dir = parent
+			continue
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		mod, err := modfile.Parse(filename, src, nil)
+		if err != nil {
+			return nil, "", err
+		}
+		if mod.Module == nil {
+			return nil, "", fmt.Errorf("%s has no module declaration", filename)
+		}
+		roots[mod.Module.Mod.Path] = dir
+		versions := make(map[string]string)
+		for _, r := range mod.Require {
+			versions[r.Mod.Path] = r.Mod.Version
+		}
+		for _, r := range mod.Replace {
+			if r.New.Version != "" || r.Old.Version != "" && r.Old.Version != versions[r.Old.Path] {
+				continue
+			}
+			local := r.New.Path
+			if !filepath.IsAbs(local) {
+				local = filepath.Join(dir, local)
+			}
+			if roots[r.Old.Path] == "" || r.Old.Version != "" {
+				roots[r.Old.Path] = local
+			}
+		}
+		return roots, filepath.Join(dir, "vendor"), nil
+	}
+}
+
+func packageDir(name string, modules map[string]string, roots []string) (string, error) {
+	if err := module.CheckImportPath(name); err != nil {
+		return "", err
+	}
+	// Match full path components, most specific module first.
+	for prefix := name; prefix != "."; prefix = path.Dir(prefix) {
+		if root := modules[prefix]; root != "" {
+			rel := strings.TrimPrefix(name, prefix)
+			return filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(rel, "/"))), nil
+		}
+	}
+	for _, root := range roots {
+		dir := filepath.Join(root, filepath.FromSlash(name))
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			return dir, nil
+		}
+	}
+	return "", fmt.Errorf("cannot resolve import %q offline (check go.mod, local replacements, vendor, GOROOT or GOPATH)", name)
 }
 
 // Replace the output atomically, without following a link into a source file.

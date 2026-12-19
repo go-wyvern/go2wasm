@@ -16,18 +16,20 @@ Seven internal packages support standalone modules and dynamic linking.
 go2wasm/
 ├── go2wasm.go          Engine and New
 ├── compile.go          Compile, CompileFiles, CompileHost, CompileGuest
-├── link.go             host and guest instance lifecycle
+├── link.go             host and guest lifecycle and event delivery
 ├── run.go              Run and Call
 ├── cmd/go2wasm/        CLI entry point, file selection and output
+├── event/              Scheduler API declarations for Go tooling
 ├── internal/
 │   ├── abi/            wasm32 sizes, alignment and field offsets
 │   ├── linker/         versioned contracts and compatibility checks
-│   ├── runtime/        allocator, GC and slice operations compiled to Wasm
+│   ├── runtime/        allocator, GC, slice operations and event queues
 │   ├── frontend/       Go sources → typed Go SSA
 │   ├── codegen/        SSA functions → Wasm functions
 │   ├── wasm/           module model, opcodes and binary encoding
 │   └── engine/         execution of existing Wasm bytes
 ├── examples/
+│   ├── events/         host methods, interfaces and event suspension
 │   ├── link/           shared counter and script callbacks
 │   ├── memory/         interior pointers, slices, GC and bounds checks
 │   └── standalone/     native Go and Wasm comparison
@@ -41,23 +43,28 @@ Tests live beside the code they exercise. As the project grows, shared input pro
 | Boundary | Input | Output |
 |---|---|---|
 | CLI or caller | File, directory or virtual files | Selected Go source bytes |
-| `frontend.Build` | One package keyed by filename | An SSA package or diagnostics |
+| `frontend.BuildPackage` | Entry files, sources by import path and an optional host contract | Root SSA package and its dependency graph, or diagnostics |
 | `codegen.Lower` | Go SSA | Wasm functions, memory declaration and start entry |
 | `wasm.Encode` | Wasm module model | A Wasm binary |
 
-The CLI selects directory inputs using js/wasm build constraints with cgo disabled. SDK callers select files themselves. Sorting filenames makes compilation independent of map iteration order.
+Directory inputs use `js/wasm` build constraints with cgo disabled. A file input selects that file alone. The CLI finds the nearest `go.mod`, resolves the current module and local `replace` directives, then searches `vendor`, `GOROOT` and `GOPATH` source directories. Resolution is offline. A package found on disk still needs to fit the supported Go subset.
+
+SDK callers select files explicitly. Place dependency sources in `engine.Packages[importPath][filename]` and pass entry package files directly to `CompileFiles`, `CompileHost` or `CompileGuest`. Within a compilation, the importer caches checked packages by path and reports missing sources or cycles. The compiler supplies declarations for `runtime.GC`, the virtual event package and the linked host.
 
 The frontend uses `go/parser`, `go/types` and `golang.org/x/tools/go/ssa` in memory. The target uses 32-bit `int` and `uint`, including during constant checking. File selection and the target data model are separate decisions. Prefer explicit widths at module boundaries.
 
 ## 3. From SSA to bytes
 
-The backend first assigns stable function indices so a call may refer to a later function or recurse. It then lowers each function separately. The current pipeline rebuilds the entire package on each compilation.
+The backend visits dependencies before their importers, gathers functions and globals, then assigns stable function indices. A diamond dependency gets one set of globals and one initializer per module. Each build compiles all reachable source packages. A guest links against the compiled host through its contract.
 
 | File | Responsibility |
 |---|---|
-| `codegen/codegen.go` | Discover functions, assign indices and select exports. |
+| `codegen/codegen.go` and `package.go` | Discover dependencies, methods, closures and wrappers and assign indices. |
 | `codegen/function.go` | Lower signatures, allocate locals and maintain GC roots. |
-| `codegen/call.go` | Resolve static calls and runtime intrinsics. |
+| `codegen/call.go` and `link.go` | Emit direct and indirect calls, imports and event entry points. |
+| `codegen/interface.go` | Box values, look up methods and check type assertions. |
+| `codegen/closure.go` | Store and restore captured values. |
+| `codegen/suspend.go` and `runtime/events.go` | Identify calls that may suspend, save their call chain and resume tasks on events. |
 | `codegen/memory.go` and `slice.go` | Compute addresses, check bounds, load, store and slice values. |
 | `codegen/equal.go` | Compare typed fields and elements, skipping padding. |
 | `codegen/controlflow.go` | Lower branches, loops and Phi nodes. |
@@ -87,6 +94,8 @@ Standalone modules export public Go functions and the main package entry point. 
 | Pointer, `int`, `uint` and `uintptr` | Four bytes. Address zero denotes a nil pointer. |
 | Arrays and structs | The element size is the array stride. Structs include field alignment and trailing padding with a maximum alignment of eight bytes. Assignment copies values. |
 | Slice | A 12-byte header holds the data address, length and capacity. Copies share the backing array. |
+| Interface | Two 32-bit addresses point to the payload and a descriptor containing the concrete type ID, representation and method entries. |
+| Function | A 32-bit tagged table handle for a named function, or an environment address for a closure. The environment stores a handle and captures. |
 | Linear memory | The first 256 bytes hold reserved zeros and metadata, followed by static data, a 256 KiB shadow stack and the heap. The instance limit is 256 MiB. |
 
 Programs can allocate with `new` and `make` and manipulate slices with `append`, `copy` and `clear`. Growth copies existing elements. Overlapping copies use `memory.copy`. Nil dereferences, invalid indices and slice bounds, and exhausted memory cause Wasm traps. Discard an externally managed instance after a trap because normal stack cleanup can be interrupted.
@@ -112,17 +121,99 @@ The host and every guest have separate Wasm instances. All instances refer to on
 
 | Stage | Implementation |
 |---|---|
-| Build the host | `internal/frontend` extracts public functions and associated types. `internal/linker` defines ABI v1. A `go2wasm.link` custom section carries the version, declarations and fingerprint. |
-| Build the guest | Read the contract from `host.wasm` to type check `import "host"`. Code generation imports the host functions and runtime directly. The host sources are unnecessary. |
-| Load | Verify the ABI and resolve imports. Each guest receives a heap block for globals and a group of table slots. Guest global addresses are offsets from its own base. |
-| Call back | Guests can pass package functions. The host checks the handle generation and slot, then invokes the typed function with `call_indirect`. Host-owned handles survive the guest that passed them. |
-| Unload | Clear the guest slots and global root, then collect. Other guests and the host can keep objects alive. Stale guest callbacks trap even after their slots have been reused. |
+| Build the host | The `go2wasm.link` custom section holds ABI v2, the Go import path, public function, method and type declarations, and a contract fingerprint. |
+| Build the guest | Type check against the saved contract. The Go import path defaults to `host` and can be set with `-hostpath` or `engine.HostPath`. The Wasm import namespace remains `host`. |
+| Load | Check the contract and resolve imports. Each guest receives its own globals, event queue and table slots. Global addresses are relative to that guest's base. |
+| Call | A direct method call passes the receiver first. Interface calls look up a method handle by ID, validate the slot and instance generation and use `call_indirect`. |
+| Unload | Clear the guest's queue, table entries and static root, then collect. Objects still reachable from the host or another guest survive. Stale callbacks trap after slot reuse. |
 
-The registry lives in the host’s static GC roots. All instances use the same shadow stack. A single interior pointer to a detached guest’s global variable keeps the containing block alive.
+**Rebuild both host and guest when upgrading from ABI v1.** Body-only changes preserve the ABI v2 contract. Named types exposed in public host declarations must be defined in the host package. Direct references to named types in other source packages are unsupported.
 
-### Run directly in the browser
+### How a callback waits for an event
 
-Build both files using section 6 and serve them from the same HTTP directory. Run this in a browser console or a module script.
+1. The application assigns each event a `uint32` ID and a `float64` value. The built-in package `github.com/go-wyvern/go2wasm/event` provides `Once(id, f)` for one-shot subscriptions, `On(id, f)` for recurring subscriptions and `Wait(id)` for suspension. The host and each guest have separate queues.
+2. `Dispatch(ctx, id, value)` advances the chosen instance. Matching callbacks execute serially. Registrations made during dispatch take effect on subsequent events.
+3. The compiler splits basic blocks before calls that can suspend. At `Wait`, the runtime saves a resume position and local values at each depth and returns control to the caller. The queue keeps saved frames, closures and captures reachable through the heap.
+4. A matching event restores the call chain. `Wait` returns the dispatched value without repeating earlier side effects. Completed one-shot handlers leave the queue. Unloading the guest cancels its pending tasks.
+
+### Cooperative scheduling of `go` statements
+
+`go worker.Run(n)` evaluates the receiver and arguments at launch. The compiler generates a table entry for that call site and saves the function and arguments on the heap. The task begins on the next `Dispatch` for its instance, regardless of event ID. If it calls `event.Wait(42)`, only ID `42` can resume it. A dispatch processes a snapshot of the queue. Tasks launched inside a handler first run on a later dispatch.
+
+A host method called by a guest registers work on that guest's queue. `host.Dispatch` advances the host's own queue. Calling `event.Wait` outside a scheduled task or handler traps. The scheduler has no preemption or channels. The SDK accepts any finite `float64` event value, including negative numbers.
+
+The Go tooling declarations in `event/event.go` describe the scheduler API. go2wasm lowers these calls to the shared runtime. Direct calls in a program built by the standard Go compiler will panic.
+
+### Read the score over two frames with the SDK
+
+Build the CLI from the repository root as shown in section 6, then compile `examples/events`. Its host package `example.org/stage` assigns ID `0` to startup and ID `1` to frames, with elapsed seconds as the value. `Stage.OnStart` wraps `event.Once(0, f)`. `Stage.WaitNextFrame` wraps `event.Wait(1)`. The guest calls both host methods directly.
+
+```sh
+./go2wasm build -buildmode=host -hostpath example.org/stage -o stage.wasm ./examples/events/host
+./go2wasm build -buildmode=guest -host stage.wasm -o script.wasm ./examples/events/guest
+./go2wasm run -host stage.wasm -func Setup -event 0 -event 1=0.016 -event 1=0.012 script.wasm 5
+```
+
+`Setup(5)` registers a closure and returns the predicted score of `15`, which the CLI prints. To observe the actual score, keep the instance alive and read `Value` between events. A fresh host starts at `0`. The startup handler calls `Stage.Add` through the `scorer` interface, scores 5 points and waits for ID `1`. On the first frame it adds a 10-point bonus computed by the local package `example.org/script/rules` and returns. The score stays at `15` on the second frame because the one-shot handler has finished.
+
+Import `context`, `fmt` and `github.com/go-wyvern/go2wasm` in Go. Pass the contents of `stage.wasm` and `script.wasm` to `play` in that order.
+
+```go
+func play(ctx context.Context, stage, script []byte) error {
+    host, err := go2wasm.New().NewHost(ctx, stage)
+    if err != nil {
+        return err
+    }
+    defer host.Close(ctx)
+    guest, err := host.Load(ctx, script)
+    if err != nil {
+        return err
+    }
+    defer guest.Close(ctx)
+    if _, err := guest.Call(ctx, "Setup", 5); err != nil {
+        return err
+    }
+    steps := []struct {
+        id    uint32
+        value float64
+    }{{0, 0}, {1, 0.016}, {1, 0.012}}
+    for _, step := range steps {
+        if err := guest.Dispatch(ctx, step.id, step.value); err != nil {
+            return err
+        }
+        score, err := guest.Call(ctx, "Value")
+        if err != nil {
+            return err
+        }
+        fmt.Println(score[0]) // 5, 15, 15
+    }
+    return nil
+}
+```
+
+### Run the same script directly in the browser
+
+Serve the two files over HTTP and run this in a browser console or module script. Each `__go2wasm_dispatch` corresponds to one `guest.Dispatch` above. An application can dispatch from a timer, an input event or a browser frame callback.
+
+```js
+async function openModule(file, imports = {}) {
+  const bytes = await (await fetch(file)).arrayBuffer()
+  const {instance} = await WebAssembly.instantiate(bytes, imports)
+  return instance.exports
+}
+const stage = await openModule("stage.wasm")
+const script = await openModule("script.wasm", {host: stage})
+script.Setup(5)
+for (const [id, value] of [[0, 0], [1, 0.016], [1, 0.012]]) {
+  script.__go2wasm_dispatch(id, value)
+  console.log(script.Value()) // 5, 15, 15
+}
+script.__go2wasm_close()
+```
+
+### Replace one of two scripts
+
+The separate `examples/link` example uses two guests and one host. Build `host.wasm` and `guest.wasm` with the linking commands in section 6. Run this in a fresh page.
 
 ```js
 const load = async file => WebAssembly.compile(
@@ -146,7 +237,7 @@ b.__go2wasm_close()
 
 ### Limits and lifecycle
 
-- The group shares a 256 MiB linear memory limit. Up to 63 guests can run at once. Each module has 255 usable function slots, including public functions on the host. Callbacks support synchronous package functions.
+- The group shares a 256 MiB linear memory limit. Up to 63 guests can run at once. Each module has 255 usable function slots, including public host functions and methods.
 - The SDK serializes calls, loading and unloading. Incompatible imports leave the existing host usable. A trap or interruption during execution closes the group. In a browser, discard the group after a trap.
 - The SDK reuses the last detached VM for identical bytes, allocates fresh globals and repeats initialization. wazero 1.10.1 retains references to table participants. Reloading different binaries can increase Go process memory until the host closes. Linear memory figures exclude engine overhead.
 
@@ -173,6 +264,15 @@ CGO_ENABLED=0 go test -v -count=1 -run 'Test(GC|Memory)' . ./examples/memory
 CGO_ENABLED=0 go test -run '^$' -bench . -count=3 ./examples/standalone
 ```
 
+### Phase 4 suspension and resumption tests
+
+Section 5 walks through a visible score change. `TestLinkSuspend` exercises nested cross-module calls, GC between two waits, unloading while suspended and reloading. `TestLinkGoTasks` covers interface methods, closures, nested launches and waits for distinct event IDs. With Node.js installed, the second command exercises the JavaScript WebAssembly engine.
+
+```sh
+CGO_ENABLED=0 go test -count=1 -v -run '^TestLink(Suspend|GoTasks)$' .
+GOOS=js GOARCH=wasm go test -count=1 -v -run '^TestLinkWebAssemblyEvents' -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" .
+```
+
 ### Phase 3 linking example
 
 In `examples/link`, one host owns the shared counter and each guest counts its own calls. The two `go.mod` files allow native Go checks. The guest compiler needs only the guest sources and host binary.
@@ -185,7 +285,7 @@ CGO_ENABLED=0 go test -count=1 -v -run '^TestLink' .
 GOOS=js GOARCH=wasm go test -count=1 -v -run '^TestLink' -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" .
 ```
 
-This build produced a 5,912-byte host and a 1,159-byte guest. Chrome 159 assigned slots 257 and 513 to the two scripts. The second still called back after the first unloaded. Only the host slots remained after both unloaded. Linear memory stayed at 320 KiB through another 100 load, run and unload cycles.
+The original phase 3 build with ABI v1 produced a 5,912-byte host and a 1,159-byte guest. Chrome 159 assigned slots 257 and 513 to the two scripts. The second still called back after the first unloaded. Only the host slots remained after both unloaded. Linear memory stayed at 320 KiB through another 100 load, run and unload cycles.
 
 A separate SDK test triggered 300 collections over 100 reloads and left zero live heap blocks. Other cases cover layout mismatches, missing imports, stale callbacks and the lifetime of cross-module pointers.
 

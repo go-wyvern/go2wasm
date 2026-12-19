@@ -33,6 +33,7 @@ func Read(x *Node, cb func(n Word) Word) (result Word) { return cb(x.Data[0][0])
 	api := hostAPI(t, "a.go", src)
 	const want = `package host
 type Node struct{mark bool; Next *Node; Data [2][]Word}
+type Unused struct{}
 type Word = uint16
 func Read(*Node, func(Word) (Word)) (Word)
 `
@@ -82,7 +83,7 @@ func Run() host.Word {
 }
 
 func TestHostDeclarationErrors(t *testing.T) {
-	for _, typ := range []string{"map[int]int", "[]string", "func(int) chan bool", "*[99999999]float64"} {
+	for _, typ := range []string{"map[int]int", "[]complex64", "func(int) chan bool", "*[99999999]float64"} {
 		p, err := Build(map[string][]byte{"api.go": []byte("package p\nfunc Export(x " + typ + ") {}")})
 		if err != nil {
 			t.Fatal(err)
@@ -95,5 +96,136 @@ func TestHostDeclarationErrors(t *testing.T) {
 		if _, err := BuildGuest(map[string][]byte{"guest.go": []byte("package guest")}, decl); err == nil {
 			t.Errorf("accepted %s", decl)
 		}
+	}
+}
+
+func source(src string) map[string][]byte {
+	return map[string][]byte{"main.go": []byte(src)}
+}
+
+func TestBuildPackage(t *testing.T) {
+	// Both sides of a diamond must see the very same named type and global.
+	packages := map[string]map[string][]byte{
+		"go2wasm.root": source(`package shared
+type ID int32
+var Counter ID
+func init(){Counter++}
+`),
+		"a": source(`package a
+import "go2wasm.root"
+func Get() shared.ID { return shared.Counter }
+`),
+		"b": source(`package b
+import "go2wasm.root"
+func Set(id shared.ID) { shared.Counter = id }
+`),
+		"unused": source("invalid source"),
+	}
+	pkg, err := BuildPackage(source(`package main
+import ("a";"b")
+func main(){ b.Set(a.Get()) }`), packages, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pkg.Pkg.Path() == "go2wasm.root" || len(pkg.Prog.AllPackages()) != 4 {
+		t.Fatalf("unexpected package graph %v", pkg.Prog.AllPackages())
+	}
+	shared := pkg.Prog.ImportedPackage("go2wasm.root")
+	if shared == nil || len(shared.Func("init").Blocks) == 0 {
+		t.Fatal("missing transitive dependency initializer")
+	}
+	for _, dep := range pkg.Pkg.Imports() {
+		if pkg.Prog.Package(dep) == nil || len(dep.Imports()) != 1 || dep.Imports()[0] != shared.Pkg {
+			t.Fatalf("%s doesn't share resolved dependency", dep.Path())
+		}
+	}
+	files := source(`package main; import _ "x"`)
+	for want, deps := range map[string]map[string]map[string][]byte{
+		"no source":    nil,
+		"import cycle": {"x": source(`package x; import _ "y"`), "y": source(`package y; import _ "x"`)},
+	} {
+		if _, err := BuildPackage(files, deps, "", ""); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("expected %q, got %v", want, err)
+		}
+	}
+}
+
+func TestHostMethods(t *testing.T) {
+	const path = "example.com/app/runtime"
+	const host = `package objects
+type Body struct{V int32}
+type point struct{ X int32 }
+type Reader interface {Label() string}
+type Object interface {Reader; Move(int32)}
+func (b *Body) Move(x int32) {b.V+=x}
+func (Body) Label() string {return "body"}
+func (b Body) Location() point {return point{b.V}}
+func (Body) hidden(){}
+`
+	h, err := Build(source(host))
+	if err != nil {
+		t.Fatal(err)
+	}
+	api, err := HostAPIFor(h, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(api, "hidden") || !strings.Contains(api, "type point struct") {
+		t.Fatalf("unexpected host API:\n%s", api)
+	}
+	const client = `package main
+import "example.com/app/runtime"
+import "github.com/go-wyvern/go2wasm/event"
+import "runtime"
+func start(){}
+func frame(){ var dt float64 = event.Wait(1); if dt>0 { runtime.GC() } }
+func Run() string {
+    event.Once(0,start)
+    event.On(1,frame)
+    b:=&objects.Body{}
+    var o objects.Object = b
+    o.Move(2)
+    b.Move(b.Location().X)
+    return b.Label()
+}
+`
+	g, err := BuildPackage(source(client), nil, path, api)
+	if err != nil {
+		t.Fatalf("guest compile: %v\n%s", err, api)
+	}
+	var direct, invoke int
+	for _, block := range g.Func("Run").Blocks {
+		for _, inst := range block.Instrs {
+			c, ok := inst.(*ssa.Call)
+			if !ok {
+				continue
+			}
+			if c.Call.IsInvoke() {
+				invoke++
+				continue
+			}
+			if fn := c.Call.StaticCallee(); fn != nil && fn.Signature.Recv() != nil {
+				if fn.Pkg == nil || fn.Pkg.Pkg.Path() != path || fn.Blocks != nil {
+					t.Fatalf("bad external method: %s", fn)
+				}
+				direct++
+			}
+		}
+	}
+	if direct != 3 || invoke != 1 {
+		t.Fatalf("got %d direct methods, %d interface calls", direct, invoke)
+	}
+	if _, err := BuildPackage(source(client), map[string]map[string][]byte{path: source(host)}, path, api); err == nil {
+		t.Fatal("allowed a source package to override host declarations")
+	}
+}
+
+func TestHostExternalType(t *testing.T) {
+	h, err := BuildPackage(source(`package objs; import "dep"; func Use(dep.External){}`), map[string]map[string][]byte{"dep": source("package dep; type External int")}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := HostAPI(h); err == nil || !strings.Contains(err.Error(), "External") {
+		t.Fatalf("expected external type diagnostic, got %v", err)
 	}
 }

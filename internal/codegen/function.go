@@ -13,10 +13,13 @@ import (
 type emitter struct {
 	wasm.Function
 	*program
-	locals    map[ssa.Value]int
-	tuples    map[ssa.Value][]int
-	roots     map[int]int // Wasm local index → byte offset in this shadow frame
-	frame, pc int
+	locals            map[ssa.Value]int
+	tuples            map[ssa.Value][]int
+	roots             map[int]int // Wasm local index → byte offset in this shadow frame
+	frame, pc, caller int
+	live              []byte // SSA registers saved at suspension (excludes compiler scratch)
+	starts            []int
+	cases, current    int
 }
 
 func (e *emitter) function(fn *ssa.Function) error {
@@ -44,6 +47,13 @@ func (e *emitter) function(fn *ssa.Function) error {
 		}
 		e.Results = append(e.Results, t)
 	}
+	for _, v := range fn.FreeVars {
+		id, err := e.addLocal(v.Type())
+		if err != nil {
+			return err
+		}
+		e.locals[v] = id
+	}
 	// Allocate up front because a Phi can refer to a later block's result.
 	for _, block := range fn.Blocks {
 		for _, inst := range block.Instrs {
@@ -68,6 +78,20 @@ func (e *emitter) function(fn *ssa.Function) error {
 			e.locals[v] = id
 		}
 	}
+	if e.suspends[fn] {
+		e.live = append(append([]byte{}, e.Params...), e.Locals...)
+	}
+	if e.guest {
+		// A host may wrap a script callback in its own closure. Associate
+		// registrations with the calling guest, independent of code ownership.
+		e.caller = e.scratch()
+		e.i32(runtime.Owner)
+		e.Code.Mem(wasm.I32Load, 2, 0)
+		e.local(wasm.LocalSet, e.caller)
+		e.i32(runtime.Owner)
+		e.Code.Op(wasm.GlobalGet, dataBase)
+		e.Code.Mem(wasm.I32Store, 2, 0)
+	}
 	if len(e.roots) > 0 {
 		e.frame = len(e.Params) + len(e.Locals)
 		e.Locals = append(e.Locals, wasm.I32)
@@ -76,12 +100,13 @@ func (e *emitter) function(fn *ssa.Function) error {
 		e.local(wasm.LocalSet, e.frame)
 	}
 	for i, p := range fn.Params {
-		if reference(p.Type()) || narrow(p.Type()) {
+		if reference(p.Type()) || isFunc(p.Type()) || narrow(p.Type()) {
 			e.local(wasm.LocalGet, i)
 			e.normalize(p.Type())
 			e.set(i)
 		}
 	}
+	e.captures(fn)
 	return e.blocks(fn)
 }
 
@@ -97,7 +122,7 @@ func (e *emitter) addLocal(t types.Type) (int, error) {
 }
 
 func (e *emitter) addRoot(id int, t types.Type) {
-	if reference(t) {
+	if reference(t) || isFunc(t) {
 		e.roots[id] = len(e.roots) * 4
 	}
 }
@@ -120,6 +145,8 @@ func (e *emitter) set(id int) {
 
 func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error {
 	switch x := inst.(type) {
+	case *ssa.Go:
+		return e.spawn(x)
 	case *ssa.Phi:
 		return nil
 	case *ssa.Return:
@@ -128,11 +155,7 @@ func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error
 				return err
 			}
 		}
-		if len(e.roots) > 0 {
-			e.i32(runtime.ShadowTop)
-			e.local(wasm.LocalGet, e.frame)
-			e.Code.Mem(wasm.I32Store, 2, 0)
-		}
+		e.leaveFrame()
 		e.Code.Op(wasm.Return)
 		return nil
 	case *ssa.If:
@@ -162,7 +185,18 @@ func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error
 
 func (e *emitter) value(v ssa.Value) error {
 	switch x := v.(type) {
+	case *ssa.MakeInterface:
+		return e.makeInterface(x)
+	case *ssa.ChangeInterface:
+		return e.changeInterface(x)
+	case *ssa.TypeAssert:
+		return e.typeAssert(x)
+	case *ssa.MakeClosure:
+		return e.makeClosure(x)
 	case *ssa.BinOp:
+		if _, ok := x.X.Type().Underlying().(*types.Interface); ok {
+			return e.interfaceCompare(x)
+		}
 		return e.binary(x)
 	case *ssa.UnOp:
 		if x.Op == token.MUL {

@@ -6,7 +6,7 @@
 
 <!-- guide-body -->
 
-**Phase 3 supports standalone execution and dynamic host/guest linking.** The compiler and generated code run in browsers. Worker packaging and incremental builds remain planned.
+**Phase 4 supports multiple Go packages, host methods, interfaces and suspendable event handlers.** A script can import the host package, call an object method and resume when a chosen event arrives. Rebuild both sides of older linked programs with the current compiler for ABI v2.
 
 ## 1. The problem
 
@@ -37,7 +37,7 @@ flowchart TD
 
 <!-- flow-end -->
 
-The **frontend** uses `go/parser`, `go/types` and `golang.org/x/tools/go/ssa`. A set of files represents a single package after file selection. A future package resolver supplies dependency types and available symbols. The SDK should work without access to a local Go module cache.
+The **frontend** uses `go/parser`, `go/types` and `golang.org/x/tools/go/ssa`. The CLI resolves local imports offline. SDK callers supply selected sources through `engine.Packages`, keyed first by import path and then by filename. Both paths follow imports from the entry package. A shared dependency is checked once per compilation and initialized once per instance.
 
 The **backend** maps SSA values to Wasm parameters, locals and the operand stack. The compiler dispatches basic blocks using `loop`, `block` and `br_table`, with parallel Phi assignments on incoming edges. Straight-line functions can emit instructions directly. Measurements will guide further control flow restructuring.
 
@@ -57,11 +57,23 @@ The host and guest are separate Wasm instances. The guest imports the host's mem
 
 ### The host contract
 
-A host carries a `go2wasm.link` custom section containing exported signatures, reachable type declarations, an ABI version and a fingerprint. The guest frontend reads this section to type check `import "host"`. It needs only `host.wasm` and skips compilation of the host, allocator and collector.
+The host's `go2wasm.link` custom section carries its Go import path, public functions, methods and type declarations, ABI version and fingerprint. The default path is `"host"`. Build the host with `-hostpath example.org/stage` or `engine.HostPath = "example.org/stage"` to let scripts `import "example.org/stage"` using the declared package name `stage`. The browser's Wasm import namespace remains `host`.
 
-Changing function bodies preserves the contract. Signatures, field layouts and the ABI version must agree. The SDK checks the contract and resolves imports before guest initialization. A fingerprint in the actual import name enforces the same pairing in browser engines.
+Guest compilation reads the declarations from the host binary and reuses its allocator and collector. Body-only changes preserve the contract. Changes to the path, public declarations, field layout or ABI version require rebuilding dependent scripts. The SDK checks compatibility and resolves imports before guest initialization. The browser also resolves a Wasm import named with the contract fingerprint.
 
-Pointers and slices refer to the same linear memory on both sides. Guests may pass named package functions for synchronous callbacks through the shared table. Detachment removes table entries and static roots before collecting. Shared write access requires mutually trusted modules.
+### The application drives events
+
+The compiler provides declarations and runtime support for the virtual package `github.com/go-wyvern/go2wasm/event`. Applications choose what each `uint32` event ID and finite `float64` value mean. For example, an event can represent a timer, a queue notification or a new frame.
+
+- `event.Once(id, f)` registers a handler for the first matching event.
+- `event.On(id, f)` registers a recurring handler. A suspended invocation cannot be entered a second time.
+- `event.Wait(id)` suspends execution until the matching event arrives, then returns the dispatched value. The application advances the selected instance with `Dispatch(ctx, id, value)`.
+
+A `go f(args)` statement evaluates the function, receiver and arguments immediately and queues the call for the next `Dispatch` on that instance. The task can yield with `event.Wait`. Only one task runs at a time. A long computation can block the entire group.
+
+In `examples/events` the host chooses ID `0` for startup and ID `1` for a frame. `Stage.OnStart` wraps `event.Once(0, f)` and `Stage.WaitNextFrame` wraps `event.Wait(1)`. These methods and the choice of seconds as the unit belong to the example host.
+
+`guest.Close(ctx)` removes that script's subscriptions, table entries and global root before collection. Objects still reachable from the host or another guest survive. Shared write access requires mutually trusted modules.
 
 ## 4. CLI and SDK
 
@@ -78,9 +90,13 @@ CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
 ./go2wasm build -buildmode=host -o host.wasm ./examples/link/host
 ./go2wasm build -buildmode=guest -host host.wasm -o guest.wasm ./examples/link/guest
 ./go2wasm run -host host.wasm -func Step guest.wasm 5  # 11
+
+./go2wasm build -buildmode=host -hostpath example.org/stage -o stage.wasm ./examples/events/host
+./go2wasm build -buildmode=guest -host stage.wasm -o script.wasm ./examples/events/guest
+./go2wasm run -host stage.wasm -func Setup -event 0 -event 1=0.016 -event 1=0.012 script.wasm 5  # 15
 ```
 
-The default build mode is `standalone`. At build time, `-host` identifies the contract. At run time, it identifies the host to instantiate. The CLI handles file selection and arguments, then delegates to the root Go package.
+The default build mode is `standalone`. At build time `-host` supplies the contract. At run time it selects the host to instantiate. The last command calls `Setup(5)` and then dispatches three events in argument order. The bare `-event 0` supplies zero. The two ID `1` events carry 0.016 and 0.012. The CLI prints the predicted score returned by `Setup`. The SDK and browser examples in the architecture guide read the actual score after each dispatch.
 
 | Current SDK API | Responsibility |
 |---|---|
@@ -89,16 +105,23 @@ The default build mode is `standalone`. At build time, `-host` identifies the co
 | `engine.CompileFiles(files)` | Compile a `map[string][]byte` of Go files as one package with the same output format. |
 | `engine.Run(module)` | Invoke the standalone module’s exported `main`. |
 | `engine.Call(ctx, module, name, args...)` | Call a named export, allow cancellation and return results or an error. |
+| `engine.Packages` | Supply dependency sources as a `map[string]map[string][]byte`. |
+| `engine.HostPath` | Set the Go import path before compiling a host. |
+| `go2wasm.HostImportPath(hostBytes)` | Read the Go import path from a saved host. |
 | `engine.CompileHost(files)` | Build a host with an embedded contract. |
 | `engine.CompileGuest(files, hostBytes)` | Compile a script against a saved host. |
 | `engine.NewHost(ctx, hostBytes)` | Start a persistent host. |
 | `host.Load(ctx, guestBytes)` | Attach one script and return a separate guest handle. |
 | `host.Call` and `guest.Call` | Invoke an export with `ctx, name, args...` and retain state. |
+| `host.Dispatch(ctx, id, value)` | Deliver an event to the host's handlers and waiting tasks. |
+| `guest.Dispatch(ctx, id, value)` | Deliver an event to one guest independently of other guests. |
 | `guest.Close(ctx)` and `host.Close(ctx)` | Unload one script or close the entire group. |
 
 Persist the bytes returned by compilation. Use `Run` or `Call` for standalone modules. Linked programs start at `NewHost` and `Load`. Keep the host alive while replacing a guest.
 
 ## 5. Browser execution and caching
+
+The application supplies the Worker orchestration in this deployment plan. The SDK provides compilation and execution.
 
 | Input | Compilation | Execution |
 |---|---|---|
@@ -110,8 +133,8 @@ Applications that cache compiled output should include selected sources, compile
 
 ## 6. Current limits and open questions
 
-The target is wasm32 with 32-bit `int`, `uint`, `uintptr` and pointers. One package can use globals, `init`, static calls, multiple results, arrays, structs, pointers and slices. The module exports public functions and the `main` entry point. Each standalone SDK call creates a fresh instance. Prefer fixed-width scalars at the boundary.
+The target is wasm32 with 32-bit `int`, `uint`, `uintptr` and pointers. Each standalone SDK call creates a fresh instance. Prefer fixed-width scalars at that boundary. Linked modules can share pointers, slices and objects captured by closures. Numeric offsets retained by an external caller do not keep objects alive.
 
-All modes support `runtime.GC()`. Guests also support `import "host"`. Collection runs automatically. Callbacks currently support synchronous package functions. General imports, methods, closures, concurrency, suspension and incremental builds remain future work.
+Collection runs automatically or via `runtime.GC()`. The compiler handles a subset of Go. Define named types exposed in the host API in the host package itself. Dependencies must be available offline and the full standard library is outside this subset. Event handlers run cooperatively. Preemption, channels, string operations, maps, generic functions, `defer`, panic recovery and incremental builds remain outside this subset.
 
 Third-party Wasm requires separate ABI and interoperability checks.

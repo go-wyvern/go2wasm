@@ -12,30 +12,32 @@ import (
 // Bump Version for incompatible runtime layouts, calling conventions,
 // or changes to the set of imported runtime helpers.
 const (
-	Version = 1
-	Host    = "host"
-	Guest   = "guest"
-	Prefix  = "__go2wasm_"
-	Open    = Prefix + "open"
-	Close   = Prefix + "close"
+	Version  = 2
+	Host     = "host"
+	Guest    = "guest"
+	Prefix   = "__go2wasm_"
+	Dispatch = Prefix + "dispatch"
+	Open     = Prefix + "open"
+	Close    = Prefix + "close"
 )
 
 // Contract is the go2wasm.link custom section. Only hosts carry Go source
 // declarations. Guests need only the version and a fingerprint of the ABI.
 type Contract struct {
 	Version int    `json:"version"`
+	Path    string `json:"path"`
 	Kind    string `json:"kind"`
 	ID      string `json:"id"`
 	API     string `json:"api,omitempty"`
 }
 
-func NewHost(api string) Contract {
-	id := sha256.Sum256([]byte(fmt.Sprintf("go2wasm/wasm32/v%d\n%s", Version, api)))
-	return Contract{Version: Version, Kind: Host, ID: fmt.Sprintf("%x", id), API: api}
+func NewHost(path, api string) Contract {
+	id := sha256.Sum256([]byte(fmt.Sprintf("go2wasm/wasm32/v%d\n%s\n%s", Version, path, api)))
+	return Contract{Version: Version, Kind: Host, Path: path, ID: fmt.Sprintf("%x", id), API: api}
 }
 
 func (h Contract) Guest() Contract {
-	return Contract{Version: h.Version, Kind: Guest, ID: h.ID}
+	return Contract{Version: h.Version, Kind: Guest, Path: h.Path, ID: h.ID}
 }
 
 // Naming an actual Wasm import after the contract also enforces compatibility
@@ -56,10 +58,10 @@ func Read(module []byte, kind string) (Contract, error) {
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return Contract{}, fmt.Errorf("invalid %s contract: %w", kind, err)
 	}
-	if c.Kind != kind || c.Version != Version || c.ID == "" {
+	if c.Kind != kind || c.Version != Version || c.Path == "" || c.ID == "" {
 		return Contract{}, fmt.Errorf("expected %s ABI v%d, found %q v%d", kind, Version, c.Kind, c.Version)
 	}
-	if kind == Host && (c.API == "" || c.ID != NewHost(c.API).ID) {
+	if kind == Host && (c.API == "" || c.ID != NewHost(c.Path, c.API).ID) {
 		return Contract{}, fmt.Errorf("invalid host API fingerprint")
 	}
 	return c, nil

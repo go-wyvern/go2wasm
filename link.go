@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -100,7 +101,7 @@ func (h *Host) instantiate(ctx context.Context, module []byte) (instance, error)
 	if err != nil {
 		return instance{}, err
 	}
-	if c.ID != h.contract.ID {
+	if c.ID != h.contract.ID || c.Path != h.contract.Path {
 		return instance{}, fmt.Errorf("guest ABI mismatch: rebuild against this host")
 	}
 	deferred, err := wasm.DeferStart(module)
@@ -266,5 +267,39 @@ func (h *Host) close(ctx context.Context) error {
 	h.idle = instance{}
 	h.rt = nil
 	h.mod = nil
+	return err
+}
+
+// Dispatch delivers an application-defined event to the guest. Each runnable
+// task executes once, until it returns or waits for another event.
+func (g *Guest) Dispatch(ctx context.Context, id uint32, value float64) error {
+	h := g.host
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.dispatch(ctx, g.mod, id, value)
+}
+
+// Dispatch delivers an event to tasks registered by the host itself.
+func (h *Host) Dispatch(ctx context.Context, id uint32, value float64) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.dispatch(ctx, h.mod, id, value)
+}
+
+func (h *Host) dispatch(ctx context.Context, mod api.Module, id uint32, value float64) error {
+	if h.rt == nil || mod == nil {
+		return fmt.Errorf("module is closed")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return fmt.Errorf("invalid event value %g", value)
+	}
+	fn, params, err := engine.Prepare(mod, linker.Dispatch, []uint64{uint64(id), math.Float64bits(value)})
+	if err != nil {
+		return err
+	}
+	_, err = h.invoke(ctx, fn, params)
 	return err
 }

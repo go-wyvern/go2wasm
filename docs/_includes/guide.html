@@ -1,11 +1,11 @@
-{% assign body = content | split: '<!-- guide-body -->' | last | replace: 'href="roadmap.md"', 'href="roadmap.html"' %}
+{% assign body = content | split: '<!-- guide-body -->' | last | replace: 'href="roadmap.md"', 'href="roadmap.html"' | replace: 'href="architecture.md"', 'href="architecture.html"' %}
 <div class="wrap doc-grid">
   <aside class="toc" hidden>
     <strong>{% if zh %}本页目录{% else %}On this page{% endif %}</strong>
     <nav aria-label="{% if zh %}章节{% else %}Sections{% endif %}"></nav>
   </aside>
   <article class="prose">
-    <span class="status">{% if zh %}第三阶段原型{% else %}Phase 3 prototype{% endif %}</span>
+    <span class="status">{% if zh %}第四阶段原型{% else %}Phase 4 prototype{% endif %}</span>
     <h1>{{ title }}</h1>
     {% if body contains '<!-- flow-start -->' %}
       {{ body | split: '<!-- flow-start -->' | first }}

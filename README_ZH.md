@@ -1,0 +1,156 @@
+# go2wasm
+
+[English](README.md) · [中文文档](https://go-wyvern.github.io/go2wasm/zh-CN/)
+
+go2wasm 是一个纯 Go 编译器，提供命令行工具和 SDK，能从 Go SSA 直接生成 WebAssembly。同一份 Wasm 文件可以在 Go 应用和浏览器中运行。编译过程只使用 Go 库，无需 LLVM、LLD、Binaryen、cgo 或外部编译进程。
+
+**第四阶段原型。** 可以将独立计算编译成自包含模块，也可以在长期运行的宿主（Host）中加载可信脚本（Guest，客体）。客体可以导入本地 Go 源码包，调用宿主对象的方法，并将回调挂起，等待指定事件。宿主和所有客体共享线性内存、函数表与垃圾回收器。
+
+**从第三阶段升级时，请使用同一版编译器重新构建宿主和所有客体。** 动态链接的 ABI 已升级至 v2，宿主导入路径也属于接口契约的一部分。加载器会拒绝 v1 模块。
+
+## 运行独立模块
+
+使用 Go 1.26 或更高版本。在仓库根目录构建命令行工具，再分别尝试运行源码和预编译模块。
+
+```sh
+CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
+./go2wasm run -func SumSquares ./examples/standalone 10   # 385
+./go2wasm build -o calc.wasm ./examples/standalone
+./go2wasm run -func Fib calc.wasm 10                      # 55
+./go2wasm build -o memory.wasm ./examples/memory
+./go2wasm run -func Simulate memory.wasm 10               # 102256
+```
+
+[标量示例](examples/standalone/main.go)导出 `SumSquares`、`Fib` 和 `main`。[内存示例](examples/memory/main.go)通过结构体切片保存指向数组元素的指针，每轮更新都调用 `runtime.GC()`。独立模块按需内置分配器和垃圾回收器。
+
+命令行支持单个 Go 源文件或目录，默认入口为 `main`。参数按整数位模式传入，结果以无符号十进制输出。
+
+## 动态链接宿主与客体
+
+先构建一次[宿主](examples/link/host)。[客体](examples/link/guest)通过 `import "host"` 调用宿主的导出函数。编译客体时直接从宿主二进制读取接口信息。只要接口契约保持兼容，后续就可以单独编译和分发客体。
+
+```sh
+./go2wasm build -buildmode=host -o host.wasm ./examples/link/host
+./go2wasm build -buildmode=guest -host host.wasm -o guest.wasm ./examples/link/guest
+./go2wasm run -host host.wasm -func Step guest.wasm 5              # 11
+./go2wasm run -host host.wasm -func Step ./examples/link/guest 5   # 11
+```
+
+命令行每次运行都会创建新的宿主。要在多次调用间保留宿主状态，或同时加载多个客体，可以使用 SDK。宿主通过共享函数表调用客体的回调。
+
+## 运行事件回调
+
+[舞台宿主](examples/events/host)以 `example.org/stage` 为导入路径提供 Go 包。[脚本](examples/events/guest/main.go)导入这个包，通过接口调用计分方法，并用闭包捕获[本地规则包](examples/events/guest/rules)算出的奖励分。舞台把事件 0 定义为启动，把事件 1 定义为新的一帧，事件值为经过的秒数。宿主把这些约定封装在 [`OnStart` 和 `WaitNextFrame` 两个方法](examples/events/host/events_js_wasm.go)中。
+
+```sh
+./go2wasm build -buildmode=host -hostpath example.org/stage -o stage.wasm ./examples/events/host
+./go2wasm build -buildmode=guest -host stage.wasm -o script.wasm ./examples/events/guest
+./go2wasm run -host stage.wasm -event 0 -event 1=0.016 -func Setup script.wasm 5               # 15
+./go2wasm run -host stage.wasm -event 0 -event 1=0.016 -func Setup ./examples/events/guest 5   # 15
+```
+
+命令行打印的是 **`Setup(5)` 的返回值**，即预期总分 15。每次运行都会创建新舞台。要观察实际得分，可以在 SDK 中分步执行，每一步之后调用客体的 `Value` 或宿主的 `Total`。
+
+| SDK 调用 | 执行过程 | 实际得分 |
+|---|---|---:|
+| `guest.Call(ctx, "Setup", 5)` | 注册回调，返回预期总分。 | 0 |
+| `guest.Dispatch(ctx, 0, 0)` | 加 5 分，挂起回调。 | 5 |
+| `guest.Dispatch(ctx, 1, 0.016)` | 恢复回调，加 10 分奖励。 | 15 |
+
+命令行先调用入口函数，再按命令行中的顺序将每个 `-event id[=value]` 派发给客体。事件 ID 是十进制 `uint32`，事件值须为有限的 `float64`，默认值为零。省略该选项时只调用入口函数。
+
+## 用事件驱动任务
+
+应用自行决定事件 ID、含义和派发时机。脚本导入 `github.com/go-wyvern/go2wasm/event` 后可使用以下三个接口。
+
+| 接口 | 行为 |
+|---|---|
+| `event.On(id, f)` | 注册可重复触发的回调。 |
+| `event.Once(id, f)` | 注册一次性回调。 |
+| `event.Wait(id)` | 挂起正在运行的回调，等到匹配的事件后恢复执行，并返回该事件携带的值。 |
+
+在 SDK 中，用 `guest.Dispatch(ctx, id, value)` 或 `host.Dispatch(ctx, id, value)` 向指定实例派发事件。JavaScript 可以直接调用模块导出的 `__go2wasm_dispatch(id, value)`。
+
+`go f(args)` 会立即求值参数，等到下一次派发事件时再执行。各任务协作运行。任务挂起时不会响应无关事件，也不会重复启动。示例宿主里的 `WaitNextFrame` 是一个普通方法，内部调用 `event.Wait(1)`。宿主决定何时发送事件 1，并传入经过的秒数。请只在调度中的任务里调用 `event.Wait`。[事件声明](event/event.go) 供 Go 工具识别。用标准 Go 编译器构建的程序如果调用这些函数，会触发 panic。
+
+## 离线解析导入包
+
+命令行从入口递归查找依赖，依次使用最近的 `go.mod`、指向本地目录的 `replace`、`vendor`、GOROOT 和 GOPATH。目录输入按 js/wasm 的构建条件筛选文件，并关闭 cgo。解析器不会下载依赖，也不执行完整的 Go 模块版本选择。可用的标准库和其他依赖都受当前 Go 语法子集限制。
+
+编译器直接提供事件接口和 `runtime.GC()`。编译客体时，从保存的宿主二进制读取宿主的声明。
+
+## 使用 SDK
+
+每个包用一个映射表示，键为文件名，值为 Go 源码字节。下面的函数使用[动态链接示例](examples/link)，第一次执行 `Step(5)` 会返回 `11`。
+
+```go
+import (
+    "context"
+
+    "github.com/go-wyvern/go2wasm"
+)
+
+func step(ctx context.Context, hostFiles, guestFiles map[string][]byte) (uint64, error) {
+    e := go2wasm.New()
+    hostWasm, err := e.CompileHost(hostFiles)
+    if err != nil {
+        return 0, err
+    }
+    guestWasm, err := e.CompileGuest(guestFiles, hostWasm)
+    if err != nil {
+        return 0, err
+    }
+
+    host, err := e.NewHost(ctx, hostWasm)
+    if err != nil {
+        return 0, err
+    }
+    defer host.Close(context.Background())
+
+    guest, err := host.Load(ctx, guestWasm)
+    if err != nil {
+        return 0, err
+    }
+    result, err := guest.Call(ctx, "Step", 5)
+    if err != nil {
+        return 0, err
+    }
+    return result[0], nil
+}
+```
+
+- **提供源码依赖时**，将 `e.Packages` 设为 `map[string]map[string][]byte`，外层键为导入路径，内层键为文件名。调用方负责筛选符合目标平台的文件。在 `CompileHost` 前设置 `e.HostPath` 可以覆盖默认导入路径 `host`。`CompileGuest` 会从宿主二进制读取该路径。
+- **运行预编译模块时**，先将 `CompileHost` 和 `CompileGuest` 返回的字节保存下来。再次运行时直接从 `NewHost` 和 `host.Load` 开始。
+- **管理实例时**，用 `host.Call(ctx, name, args...)` 调用宿主导出函数。用 `guest.Close(ctx)` 卸载单个脚本，再加载新版本。`host.Close(ctx)` 释放宿主及其全部客体。
+- **共享内存时**，请只在同一宿主中加载可信脚本。组内调用串行执行。遇到 Wasm 陷阱后应丢弃整组实例。SDK 的参数和返回值建议使用标量。裸地址仅在原内存中且对象仍存活时有效，保存地址无法阻止对象被回收。
+- **使用独立模块时**，调用 `e.Compile(filename, src)` 或 `e.CompileFiles(files)` 生成字节，再用 `e.Run(module)` 或 `e.Call(ctx, module, name, args...)` 执行。每次调用都会创建新实例。
+
+同一 Host 最多同时加载 63 个 Guest，每个模块可使用 255 个函数表槽。SDK 会复用最近卸载的相同脚本实例并重新执行初始化。wazero 可能一直保留不同脚本的实例引用，长时间编辑后应在会话结束时调用 `host.Close(ctx)`。
+
+## 支持的 Go 语法
+
+- 可以编译入口包及其源码依赖，支持全局变量、`init`、直接调用、递归、分支、循环和多返回值。
+- 支持布尔值、32 位的 `int`、`uint` 和 `uintptr`，各标准位宽的有符号与无符号整数，以及 32 位和 64 位浮点数。暂不支持整数与浮点数互转。
+- 支持指针、数组、结构体、切片和 `new`、`make`、`len`、`cap`、`append`、`copy`、`clear`。下标越界和空指针解引用会触发 Wasm 陷阱。
+- 客体可使用宿主导出的类型、函数和方法。事件示例覆盖接口调用、闭包与协作式挂起，宿主公开接口中的命名类型须在宿主包内定义。比较两个装有相同数组或结构体类型的接口值会触发陷阱。
+- 所有模式都支持 `runtime.GC()`，自动回收无需导入。非移动式保守回收器可能额外保留部分对象。
+- 当前原型尚不支持字符串、映射、泛型函数、通道、抢占式调度、`defer`、panic 恢复和增量编译。
+
+## 验证
+
+```sh
+CGO_ENABLED=0 go test ./...
+CGO_ENABLED=0 go test -run '^$' -bench . -benchmem ./examples/standalone
+```
+
+安装 Node.js 后，还可以在 JavaScript 环境中运行 SDK、命令行工具和示例的测试。
+
+```sh
+GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" -v . ./cmd/go2wasm ./examples/...
+```
+
+## 相关文档
+
+[应用场景](docs/zh-CN/use-cases.md) · [技术设计](docs/zh-CN/design.md) · [架构设计](docs/zh-CN/architecture.md) · [开发路线](docs/zh-CN/roadmap.md)
+
+反馈问题时，建议附上最小 Go 示例、运行环境和脚本依赖的宿主接口。

@@ -55,3 +55,28 @@ func TestLinkWebAssembly(t *testing.T) {
 	}()
 	a.Call("Step", 1)
 }
+
+func TestLinkWebAssemblyEvents(t *testing.T) {
+	host, guest := buildEvents(t)
+	api := js.Global().Get("WebAssembly")
+	instantiate := func(b []byte, imports map[string]any) js.Value {
+		data := js.Global().Get("Uint8Array").New(len(b))
+		js.CopyBytesToJS(data, b)
+		return api.Get("Instance").New(api.Get("Module").New(data), imports).Get("exports")
+	}
+	h := instantiate(host, map[string]any{})
+	g := instantiate(guest, map[string]any{"host": h})
+	g.Call("Setup", 5)
+	g.Call(linker.Dispatch, 0, 0)
+	for i, want := range []int{10, 20, 36, 36} {
+		if got := h.Call("Total").Int(); got != want {
+			t.Fatalf("frame %d total = %d, want %d", i, got, want)
+		}
+		h.Call("Collect")
+		g.Call(linker.Dispatch, 1, 0.125)
+	}
+	if g.Call("Elapsed").Float() != 0.25 || g.Call("Count").Int() != 1 {
+		t.Fatal("unexpected replay or delta")
+	}
+	g.Call(linker.Close)
+}

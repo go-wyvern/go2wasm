@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"math"
 	stdruntime "runtime"
 	"strings"
 	"testing"
@@ -49,6 +50,52 @@ func Pin(n int32) { own.Value=n; host.Hold(&own) }
 func Wide(n int64) int64 {f:=host.Transform(); return f(n)}
 func main() {}
 `
+
+// The dynamic value belongs to the host even if a guest constructed the
+// interface. Its pointer-to-value and promoted method wrappers must too.
+func TestLinkHostInterfaceAfterUnload(t *testing.T) {
+	const service = `package service
+import "runtime"
+type Item struct { Value int32 }
+func (i Item) Read() int32 { return i.Value }
+type Holder struct { Item }
+type Reader interface { Read() int32 }
+var saved Reader
+func New() any { return &Item{40} }
+func Hold(v Reader) { saved=v }
+func Read() int32 { runtime.GC(); return saved.Read() }
+`
+	const script = `package main
+import "host"
+func Pin() {
+    v:=host.New().(*host.Item)
+    host.Hold(v)
+    v.Value+=2
+}
+func Promote() { host.Hold(&host.Holder{Item:host.Item{Value:43}}) }
+`
+	e := New()
+	host, err := e.CompileHost(files(service))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := e.CompileGuest(files(script), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, host)
+	for name, want := range map[string]uint64{"Pin": 42, "Promote": 43} {
+		g := loadGuest(t, h, guest)
+		if _, err := g.Call(t.Context(), name); err != nil {
+			t.Fatal(err)
+		}
+		checkCall(t, h, "Read", want)
+		if err := g.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		checkCall(t, h, "Read", want)
+	}
+}
 
 func files(src string) map[string][]byte { return map[string][]byte{"main.go": []byte(src)} }
 
@@ -368,4 +415,242 @@ func TestLinkCapacity(t *testing.T) {
 	}
 	checkCall(t, loadGuest(t, h, guest), "Next", 1)
 	checkCall(t, active[1], "Next", 2)
+}
+
+// Exercise the real call chain across modules, including the code before
+// and after a wait inside a host method.
+func buildEvents(t *testing.T) ([]byte, []byte) {
+	t.Helper()
+	e := New()
+	e.HostPath = "example.org/stage"
+	e.Packages = map[string]map[string][]byte{
+		"example.org/game/rules": files(`package rules
+     var Factor int32
+     func init(){Factor=2}
+     func Double(n int32)int32{return n*Factor}`),
+	}
+	host, err := e.CompileHost(files(`package stage
+ import ("runtime"; "github.com/go-wyvern/go2wasm/event")
+ type Stage struct{ Score int32 }
+ var current Stage
+ var calls, returns int32
+ func Current()*Stage {return &current}
+ func (s *Stage) OnStart(f func()) {event.Once(0,func(){ f() })}
+ func (s *Stage) Add(n int32) {s.Score+=n}
+ func (s *Stage) WaitNextFrame()float64 {
+     calls++
+     dt := event.Wait(1)
+     returns++
+     return dt
+ }
+ func Status()int32 {return calls*100+returns}
+ func Total()int32 {return current.Score}
+ func Collect(){runtime.GC()}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := e.CompileGuest(files(`package main
+ import ("example.org/stage";"example.org/game/rules"; "github.com/go-wyvern/go2wasm/event"; "runtime")
+ type screen interface { WaitNextFrame()float64; Add(int32) }
+ func wait(s screen, depth int32)float64{
+     if depth>0 {return wait(s,depth-1)}
+     return s.WaitNextFrame()
+ }
+ var elapsed float64
+ var count int32
+ func run(s screen,n int32) {
+    temp:=new([256]int32)
+    temp[100]=n
+    s.Add(n)
+    for i:=int32(0);i<2;i++ {
+        elapsed+=wait(s,2)
+        runtime.GC()
+        s.Add(temp[100]+i)
+    }
+ }
+ func Setup(n int32)int32{
+     s:=stage.Current()
+     add:=s.Add
+     v:=rules.Double(n)
+     s.OnStart(func(){
+         run(s,v)
+         add(n)
+         count++
+     })
+     return v
+ }
+ func Elapsed()float64{return elapsed}
+ func Count()int32{return count}
+ func Listen() {
+    event.On(1,func(){
+        count++
+        event.Wait(1)
+        count+=10
+    })
+    event.Once(0,func(){
+        event.On(1,func(){count+=100})
+    })
+ }
+ func Bad(){event.Wait(1)}
+ func main(){}`), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return host, guest
+}
+
+func TestLinkSuspend(t *testing.T) {
+	ctx := t.Context()
+	host, guest := buildEvents(t)
+	h := openHost(t, host)
+	g := loadGuest(t, h, guest)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	collect := func() { t.Helper(); _, err := h.Call(ctx, "Collect"); must(err) }
+	checkCall(t, g, "Setup", 10, 5)
+	collect()
+	must(g.Dispatch(ctx, 0, 0))
+	must(g.Dispatch(ctx, 0, 0))
+	checkCall(t, h, "Total", 10)
+	checkCall(t, h, "Status", 100)
+	for _, dt := range []float64{math.Inf(1), math.NaN()} {
+		if g.Dispatch(ctx, 1, dt) == nil {
+			t.Fatal("invalid event payload accepted")
+		}
+	}
+	collect()
+	must(g.Dispatch(ctx, 1, 0.25))
+	checkCall(t, h, "Total", 20)
+	checkCall(t, h, "Status", 201)
+	checkCall(t, g, "Elapsed", math.Float64bits(.25))
+	checkCall(t, g, "Count", 0)
+	collect()
+	must(g.Dispatch(ctx, 1, 0.125))
+	must(g.Dispatch(ctx, 1, 1))
+	checkCall(t, h, "Total", 36)
+	checkCall(t, h, "Status", 202)
+	checkCall(t, g, "Elapsed", math.Float64bits(.375))
+	checkCall(t, g, "Count", 1)
+	// Drop the guest with a live continuation. Its replacement cannot
+	// inherit that continuation even when the VM reuses a table group.
+	checkCall(t, g, "Setup", 6, 3)
+	must(g.Dispatch(ctx, 0, 0))
+	must(g.Close(ctx))
+	collect()
+	if n, _ := h.mod.Memory().ReadUint32Le(runtime.LiveBlocks); n != 0 {
+		t.Fatalf("%d live blocks after unload", n)
+	}
+	other := loadGuest(t, h, guest)
+	if g.Dispatch(ctx, 1, 1) == nil {
+		t.Fatal("detached guest resumed")
+	}
+	must(other.Dispatch(ctx, 1, 1))
+	checkCall(t, h, "Total", 42)
+	checkCall(t, other, "Count", 0)
+}
+
+func TestLinkFrameListeners(t *testing.T) {
+	ctx := t.Context()
+	host, guest := buildEvents(t)
+	h := openHost(t, host)
+	a, b := loadGuest(t, h, guest), loadGuest(t, h, guest)
+	for _, g := range []*Guest{a, b} {
+		if _, err := g.Call(ctx, "Listen"); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Dispatch(ctx, 0, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []uint64{101, 211, 312, 422} {
+		if err := a.Dispatch(ctx, 1, 0); err != nil {
+			t.Fatal(err)
+		}
+		checkCall(t, a, "Count", want)
+	}
+	checkCall(t, b, "Count", 0)
+	if err := b.Dispatch(ctx, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	checkCall(t, b, "Count", 101)
+	if _, err := b.Call(ctx, "Bad"); err == nil {
+		t.Fatal("wait outside callback must trap")
+	}
+}
+
+func TestLinkGoTasks(t *testing.T) {
+	e := New()
+	host, err := e.CompileHost(files(`package host
+ import ("runtime"; "github.com/go-wyvern/go2wasm/event")
+ var hits int32
+ func Init(){ event.On(9,func(){hits++}) }
+ func Hits()int32 { return hits }
+ func Collect(){ runtime.GC() }
+ func Wait(id uint32)float64{return event.Wait(id)}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := e.CompileGuest(files(`package main
+ import ("host";"github.com/go-wyvern/go2wasm/event")
+ type worker interface { Run(int32) int32 }
+ type W struct { n int32 }
+ var total int32
+ func(w *W)Run(n int32)int32{
+    total+=n
+    delta:=host.Wait(42)
+    if delta == -7.5 { total+=w.n }
+    return total
+ }
+ func launch(w worker,n int32){go w.Run(n)}
+ func after(n int32){total+=n}
+ func Setup(){
+   v:=int32(2)
+   launch(&W{n:100},v)
+   go func(x int32){
+      total+=x
+      event.Wait(7)
+      total+=v
+      go after(1000)
+   }(v)
+   v=10
+ }
+ func Total()int32{return total}
+ func main(){}`), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	h := openHost(t, host)
+	g := loadGuest(t, h, script)
+	if _, err := h.Call(ctx, "Init"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Call(ctx, "Setup"); err != nil {
+		t.Fatal(err)
+	}
+	checkCall(t, g, "Total", 0)
+	for _, step := range []struct {
+		id    uint32
+		value float64
+		want  uint64
+	}{
+		{9, 0, 4}, {8, 1, 4}, {42, -7.5, 104}, {42, -7.5, 104}, {7, 0, 114}, {9, 0, 1114}, {9, 0, 1114},
+	} {
+		if _, err := h.Call(ctx, "Collect"); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.Dispatch(ctx, step.id, step.value); err != nil {
+			t.Fatal(err)
+		}
+		checkCall(t, g, "Total", step.want)
+	}
+	checkCall(t, h, "Hits", 0)
+	if err := h.Dispatch(ctx, 9, 1); err != nil {
+		t.Fatal(err)
+	}
+	checkCall(t, h, "Hits", 1)
 }

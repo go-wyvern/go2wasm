@@ -1,0 +1,240 @@
+package codegen
+
+import (
+	"go/types"
+	"maps"
+	"slices"
+
+	"github.com/go-wyvern/go2wasm/internal/frontend"
+	"github.com/go-wyvern/go2wasm/internal/linker"
+	"golang.org/x/tools/go/ssa"
+)
+
+// Source packages share one symbol space. A dependency's initialization
+// must precede its importers and run only once in a diamond.
+func (p *program) packages() []*ssa.Package {
+	seen := map[*types.Package]bool{}
+	var order []*ssa.Package
+	var visit func(*types.Package)
+	visit = func(pkg *types.Package) {
+		if seen[pkg] {
+			return
+		}
+		seen[pkg] = true
+		if pkg.Path() == frontend.EventPath {
+			p.table = true
+			return
+		}
+		if pkg.Path() == "runtime" || (p.guest && pkg.Path() == p.hostPath) {
+			return
+		}
+		deps := slices.Clone(pkg.Imports())
+		slices.SortFunc(deps, func(a, b *types.Package) int {
+			if a.Path() < b.Path() {
+				return -1
+			}
+			if a.Path() > b.Path() {
+				return 1
+			}
+			return 0
+		})
+		for _, d := range deps {
+			visit(d)
+		}
+		order = append(order, p.root.Prog.Package(pkg))
+	}
+	visit(p.root.Pkg)
+	return order
+}
+
+func symbol(f *types.Func) string {
+	recv := f.Signature().Recv()
+	if recv == nil {
+		return f.Name()
+	}
+	t := types.Unalias(recv.Type())
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(ptr.Elem())
+	}
+	return linker.Prefix + "method." + t.(*types.Named).Obj().Name() + "." + f.Name()
+}
+
+// A pointer can call a value method via a compiler-generated wrapper,
+// and promoted methods may need to traverse several embedded fields.
+// A wrapper for a host receiver must outlive the guest that boxes it.
+func adapterSymbol(sel *types.Selection) (*types.Package, string) {
+	if !sel.Obj().Exported() {
+		return nil, ""
+	}
+	recv := types.Unalias(sel.Recv())
+	prefix := ""
+	if ptr, ok := recv.(*types.Pointer); ok {
+		prefix = "*"
+		recv = types.Unalias(ptr.Elem())
+	}
+	n, ok := recv.(*types.Named)
+	if !ok || n.Obj().Pkg() == nil {
+		return nil, ""
+	}
+	if len(sel.Index()) == 1 {
+		declared := sel.Obj().Type().(*types.Signature).Recv().Type()
+		if types.Identical(declared, sel.Recv()) {
+			return nil, "" // ordinary method, already exported
+		}
+	} else if !n.Obj().Exported() {
+		// Private types with only promoted methods need not be present
+		// in the host's public API.
+		return nil, ""
+	}
+	return n.Obj().Pkg(), linker.Prefix + "wrapper." + prefix + n.Obj().Name() + "." + sel.Obj().Name()
+}
+
+func adapters(n *types.Named, add func(string, *types.Selection)) {
+	for _, t := range []types.Type{n, types.NewPointer(n)} {
+		set := types.NewMethodSet(t)
+		for i := range set.Len() {
+			sel := set.At(i)
+			if _, name := adapterSymbol(sel); name != "" {
+				add(name, sel)
+			}
+		}
+	}
+}
+
+func (p *program) importedAdapter(sel *types.Selection) (*types.Package, string) {
+	if p.guest {
+		if pkg, name := adapterSymbol(sel); pkg != nil && pkg.Path() == p.hostPath {
+			return pkg, name
+		}
+	}
+	return nil, ""
+}
+
+// Stable table positions for public host functions and concrete methods.
+// The synthetic package and the defining package see the same set.
+func publicSymbols(pkg *types.Package) []string {
+	var names []string
+	scope := pkg.Scope()
+	for _, name := range scope.Names() {
+		switch obj := scope.Lookup(name).(type) {
+		case *types.Func:
+			if obj.Exported() {
+				names = append(names, name)
+			}
+		case *types.TypeName:
+			if n, ok := obj.Type().(*types.Named); ok && !types.IsInterface(n) {
+				adapters(n, func(name string, _ *types.Selection) { names = append(names, name) })
+				for i := range n.NumMethods() {
+					if f := n.Method(i); f.Exported() {
+						names = append(names, symbol(f))
+					}
+				}
+			}
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+func (p *program) functions(packages []*ssa.Package) []*ssa.Function {
+	p.extern = make(map[string]*ssa.Function)
+	p.exports = make(map[*ssa.Function]string)
+	seen := map[*ssa.Function]bool{}
+	var funcs []*ssa.Function
+	add := func(fn *ssa.Function) {
+		if fn == nil || seen[fn] {
+			return
+		}
+		seen[fn] = true
+		if fn.Blocks == nil {
+			if p.guest && fn.Pkg != nil && fn.Pkg.Pkg.Path() == p.hostPath {
+				p.extern[symbol(fn.Object().(*types.Func))] = fn
+			}
+			return
+		}
+		funcs = append(funcs, fn)
+	}
+	for _, pkg := range packages {
+		for _, name := range slices.Sorted(maps.Keys(pkg.Members)) {
+			switch m := pkg.Members[name].(type) {
+			case *ssa.Function:
+				if name == "init" {
+					if len(m.Blocks) == 1 && len(m.Blocks[0].Instrs) == 1 {
+						continue
+					}
+					p.inits = append(p.inits, m)
+				}
+				add(m)
+				if pkg == p.root && isExport(m) {
+					p.exports[m] = name
+				}
+			case *ssa.Type:
+				n, ok := m.Type().(*types.Named)
+				if !ok || types.IsInterface(n) {
+					continue
+				}
+				if pkg == p.root && p.hostPath != "" && !p.guest {
+					adapters(n, func(name string, sel *types.Selection) {
+						f := pkg.Prog.MethodValue(sel)
+						add(f)
+						p.exports[f] = name
+					})
+				}
+				for i := range n.NumMethods() {
+					method := n.Method(i)
+					f := pkg.Prog.FuncValue(method)
+					add(f)
+					if pkg == p.root && p.hostPath != "" && !p.guest && method.Exported() {
+						p.exports[f] = symbol(method)
+					}
+				}
+			}
+		}
+	}
+	// Discover lexical closures, bound method wrappers and method sets
+	// reachable only through boxing a value into an interface.
+	for i := 0; i < len(funcs); i++ {
+		fn := funcs[i]
+		for _, child := range fn.AnonFuncs {
+			add(child)
+			p.table = true
+		}
+		for _, param := range fn.Params {
+			if isFunc(param.Type()) {
+				p.table = true
+			}
+		}
+		for _, b := range fn.Blocks {
+			for _, inst := range b.Instrs {
+				if x, ok := inst.(*ssa.Go); ok {
+					p.table = true
+					p.spawns = append(p.spawns, x)
+				}
+				if x, ok := inst.(*ssa.MakeInterface); ok {
+					p.table = true
+					set := fn.Prog.MethodSets.MethodSet(x.X.Type())
+					for j := range set.Len() {
+						if _, name := p.importedAdapter(set.At(j)); name == "" {
+							add(fn.Prog.MethodValue(set.At(j)))
+						}
+					}
+				}
+				if c, ok := inst.(*ssa.Call); ok && (c.Common().IsInvoke() || c.Common().StaticCallee() == nil && c.Common().Value != nil) {
+					if _, builtin := c.Common().Value.(*ssa.Builtin); !builtin {
+						p.table = true
+					}
+				}
+				var ops [6]*ssa.Value
+				for _, op := range inst.Operands(ops[:0]) {
+					if f, ok := (*op).(*ssa.Function); ok {
+						add(f)
+						if c, ok := inst.(*ssa.Call); !ok || op != &c.Call.Value {
+							p.table = true
+						}
+					}
+				}
+			}
+		}
+	}
+	return funcs
+}

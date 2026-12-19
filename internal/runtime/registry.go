@@ -19,7 +19,7 @@ func attach(size uint32) (uint32, uint32) {
 		entry := heapStatic + group*8
 		if load(entry) == 0 {
 			generation := (load(entry+4) + 1) * TableSize
-			if generation == 0 { // Retire this group on wrap.
+			if generation >= Named { // Retire this group on wrap.
 				continue
 			}
 			base := alloc(size)
@@ -54,5 +54,7 @@ func detach(handle uint32) {
 	if group == 0 {
 		trap()
 	}
-	store(heapStatic+group*8, 0)
+	entry := heapStatic + group*8
+	zero(load(entry), QueueBytes)
+	store(entry, 0)
 }

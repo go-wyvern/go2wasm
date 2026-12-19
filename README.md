@@ -1,10 +1,12 @@
 # go2wasm
 
-[简体中文](readme_zh.md) · [Documentation](https://go-wyvern.github.io/go2wasm/)
+[简体中文](README_ZH.md) · [Documentation](https://go-wyvern.github.io/go2wasm/)
 
 go2wasm is a pure Go compiler, CLI and SDK that translates Go SSA directly to WebAssembly. Run the same Wasm bytes in a Go application or a browser. Compilation uses Go libraries and requires no LLVM, LLD, Binaryen, cgo or subprocess toolchain.
 
-**Phase 3 prototype.** Choose a standalone module for an independent calculation. For a scriptable application, keep the services in a host and load trusted scripts as guests. The host and its guests share linear memory, a function table and one garbage collector.
+**Phase 4 prototype.** Compile a standalone calculation or load trusted scripts into a long-lived host. A guest can import Go source packages, call methods on host objects and suspend a callback until a specific event arrives. The host and its guests share linear memory, a function table and one garbage collector.
+
+**Upgrading from phase 3?** Rebuild the host and all its guests with the same compiler. The linked module ABI is now v2. It includes the host import path in the contract. The loader rejects v1 modules.
 
 ## Try a standalone module
 
@@ -34,11 +36,52 @@ Build the [host](examples/link/host) once. The [guest](examples/link/guest) uses
 ./go2wasm run -host host.wasm -func Step ./examples/link/guest 5   # 11
 ```
 
-Each CLI run creates a fresh host. Use the SDK to keep host state across calls or load multiple guests. The shared function table lets the host call named package functions passed by a guest.
+Each CLI run creates a fresh host. Use the SDK to keep host state across calls or load multiple guests. The shared function table lets the host invoke guest callbacks.
+
+## Run an event callback
+
+The [stage](examples/events/host) exposes a Go package at `example.org/stage`. The [script](examples/events/guest/main.go) imports it, calls a scoring method through an interface and captures a bonus computed by a [local package](examples/events/guest/rules). The stage maps event 0 to startup and event 1 to a frame with elapsed seconds. The host defines these meanings in [two methods](examples/events/host/events_js_wasm.go), `OnStart` and `WaitNextFrame`.
+
+```sh
+./go2wasm build -buildmode=host -hostpath example.org/stage -o stage.wasm ./examples/events/host
+./go2wasm build -buildmode=guest -host stage.wasm -o script.wasm ./examples/events/guest
+./go2wasm run -host stage.wasm -event 0 -event 1=0.016 -func Setup script.wasm 5               # 15
+./go2wasm run -host stage.wasm -event 0 -event 1=0.016 -func Setup ./examples/events/guest 5   # 15
+```
+
+The CLI prints the **return value of `Setup(5)`**, the expected total of 15. Each run creates a fresh stage. To inspect the actual score, call the guest's `Value` or the host's `Total` between steps in the SDK.
+
+| SDK operation | What happens | Score |
+|---|---|---:|
+| `guest.Call(ctx, "Setup", 5)` | Register the callback and return the expected total. | 0 |
+| `guest.Dispatch(ctx, 0, 0)` | Add 5 points and suspend. | 5 |
+| `guest.Dispatch(ctx, 1, 0.016)` | Resume and add the 10-point bonus. | 15 |
+
+The CLI calls the entry point first, then delivers each `-event id[=value]` to the guest in command-line order. The ID is a decimal `uint32`. The value must be a finite `float64` and defaults to zero. Omitting the flag calls only the entry point.
+
+## Drive tasks with events
+
+Applications choose the event IDs, their meaning and when to dispatch them. Scripts import `github.com/go-wyvern/go2wasm/event` and use three operations.
+
+| Operation | Behavior |
+|---|---|
+| `event.On(id, f)` | Register a recurring callback. |
+| `event.Once(id, f)` | Register a one-shot callback. |
+| `event.Wait(id)` | Suspend the active callback until a matching event arrives. Return the event value on resumption. |
+
+The SDK dispatches to the selected instance with `guest.Dispatch(ctx, id, value)` or `host.Dispatch(ctx, id, value)`. A JavaScript host can call the module's `__go2wasm_dispatch(id, value)` export directly.
+
+A `go f(args)` statement captures its arguments now and schedules the call for the next dispatch. Tasks execute cooperatively. While a task is waiting it ignores unrelated events and does not start a second copy. In the example host, `WaitNextFrame` is an ordinary method that calls `event.Wait(1)`. The host decides when to send event 1 and passes the elapsed seconds. Only call `event.Wait` from a dispatched task. The [event declarations](event/event.go) support Go tools. Calling them in code built with the standard Go compiler panics.
+
+## Resolve imports offline
+
+The CLI follows reachable imports using the nearest `go.mod`, local directory replacements, `vendor`, GOROOT and GOPATH. Directory inputs use js/wasm file selection with cgo disabled. The resolver does not download packages or perform full Go module version selection. All dependencies, including standard library packages, must fit the supported Go subset.
+
+The compiler supplies the event API and `runtime.GC()` directly. Guest builds read the host's declarations from the saved binary.
 
 ## Use the SDK
 
-Pass each package as filenames mapped to Go source bytes. With the example above, the first call to `Step(5)` returns `11`.
+Pass each package as filenames mapped to Go source bytes. The following function uses the [link example](examples/link). The first call to `Step(5)` returns `11`.
 
 ```go
 import (
@@ -76,6 +119,7 @@ func step(ctx context.Context, hostFiles, guestFiles map[string][]byte) (uint64,
 }
 ```
 
+- **To supply imports**, set `e.Packages` to a `map[string]map[string][]byte` keyed by import path, then filename. Select the target files yourself. Set `e.HostPath` before `CompileHost` to override the default `host` path. `CompileGuest` reads that path from the host binary.
 - **To reuse a build**, save the bytes from `CompileHost` and `CompileGuest`. To run them later, start at `NewHost` and `host.Load`.
 - **To manage a live instance**, call host exports with `host.Call(ctx, name, args...)`. Use `guest.Close(ctx)` to unload one script before loading a replacement. `host.Close(ctx)` releases the entire group.
 - **Load only trusted guests** into a shared host. Calls within a group are serialized. After a Wasm trap, discard the whole group. Use scalar arguments and results at SDK boundaries. Raw offsets are valid only within the same live memory and do not keep objects alive.
@@ -85,11 +129,12 @@ A host supports up to 63 simultaneous guests with 255 function slots per module.
 
 ## Supported Go subset
 
-- One package per module, globals, `init`, direct calls, recursion, branches, loops and multiple results.
+- A root package and its source dependencies, globals, `init`, direct calls, recursion, branches, loops and multiple results.
 - Booleans, 32-bit `int`, `uint` and `uintptr`, signed and unsigned integers of all standard widths, and 32/64-bit floats. Conversions between integers and floats remain unsupported.
 - Pointers, arrays, structs and slices with `new`, `make`, `len`, `cap`, `append`, `copy` and `clear`. Invalid indices and nil dereferences trap.
-- Guests can use exported functions and associated types from `host`. All modes support `runtime.GC()`. Automatic collection requires no import. The conservative, non-moving collector may retain extra objects.
-- General package imports, strings, maps, methods, interfaces, goroutines and incremental compilation remain future work.
+- Guests can use exported host types, functions and methods. The event example exercises interface dispatch, closures and cooperative suspension. Named types in the host API must be declared in the host package. Comparing two interfaces holding the same array or struct type currently traps.
+- All modes support `runtime.GC()`. Automatic collection requires no import. The conservative, non-moving collector may retain extra objects.
+- Strings, maps, generic functions, channels, preemptive scheduling, `defer`, panic recovery and incremental compilation remain outside this prototype.
 
 ## Verify
 
@@ -98,10 +143,10 @@ CGO_ENABLED=0 go test ./...
 CGO_ENABLED=0 go test -run '^$' -bench . -benchmem ./examples/standalone
 ```
 
-With Node.js installed, compile the test harness to Wasm and run the examples in JavaScript.
+With Node.js installed, run the SDK, CLI and example tests in a JavaScript environment.
 
 ```sh
-GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" -v . ./examples/...
+GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" -v . ./cmd/go2wasm ./examples/...
 ```
 
 ## Guides

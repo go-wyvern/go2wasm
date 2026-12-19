@@ -9,7 +9,19 @@ import (
 )
 
 func (e *emitter) blocks(fn *ssa.Function) error {
-	n := len(fn.Blocks)
+	// Split a block immediately before each potentially suspending call.
+	// The resume PC retries only the innermost call at each stack depth.
+	e.starts = make([]int, len(fn.Blocks))
+	for _, b := range fn.Blocks {
+		e.starts[b.Index] = e.cases
+		e.cases++
+		for _, i := range b.Instrs {
+			if e.canSuspend(i) {
+				e.cases++
+			}
+		}
+	}
+	n := e.cases
 	dispatch := n > 1 || len(fn.Blocks[0].Succs) > 0
 	if dispatch {
 		// A loop around nested blocks handles arbitrary CFGs, including goto.
@@ -17,6 +29,9 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 		// nested blocks to reach the code for block i.
 		e.pc = len(e.Params) + len(e.Locals)
 		e.Locals = append(e.Locals, wasm.I32)
+		if e.suspends[fn] {
+			e.restore()
+		}
 		e.Code.Op(wasm.Loop, wasm.Empty)
 		for range n {
 			e.Code.Op(wasm.Block, wasm.Empty)
@@ -33,9 +48,18 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 		if dispatch {
 			e.Code.Op(wasm.End)
 		}
+		e.current = e.starts[block.Index]
 		for _, inst := range block.Instrs {
+			split := e.canSuspend(inst)
+			if split {
+				e.Code.Op(wasm.End)
+				e.current++
+			}
 			if err := e.instruction(block, inst); err != nil {
 				return fmt.Errorf("block %d, %s: %w", block.Index, inst, err)
+			}
+			if split {
+				e.unwind(e.current)
 			}
 		}
 	}
@@ -66,7 +90,7 @@ func (e *emitter) edge(from, to *ssa.BasicBlock) error {
 		e.set(e.locals[phi])
 	}
 	e.Code.Op(wasm.I32Const)
-	e.Code.Int(int64(to.Index))
+	e.Code.Int(int64(e.starts[to.Index]))
 	e.local(wasm.LocalSet, e.pc)
 	return nil
 }
@@ -91,6 +115,6 @@ func (e *emitter) branch(block *ssa.BasicBlock, cond ssa.Value) error {
 		e.Code.Op(wasm.End)
 	}
 	e.Code.Op(wasm.Br)
-	e.Code.Index(len(block.Parent().Blocks) - 1 - block.Index)
+	e.Code.Index(e.cases - 1 - e.current)
 	return nil
 }
