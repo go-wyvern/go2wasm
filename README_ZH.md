@@ -301,6 +301,10 @@ func main() {
 
 </details>
 
+### SPX 浏览器基准测试
+
+`main` 每次提交都会触发 [SPX 工作流](https://github.com/go-wyvern/go2wasm/actions/workflows/spx.yml)。GitHub Runner 上的 Chrome 用相同的 Go 源码对比 ixgo 和 go2wasm，覆盖 54 款 Favorite 游戏。[按提交对比](https://go-wyvern.github.io/go2wasm-bench/games.html?lang=zh&env=runner&game=30746682#game-history)可查看编译耗时、Wasm 体积、平均 FPS 和 P90 FPS。有录制或输入脚本的游戏使用 SPX 回放，其余游戏的无输入结果单独统计。
+
 ### Go 1.26.0 官方用例
 
 CI 按提交调用 [go2wasm-bench](https://github.com/go-wyvern/go2wasm-bench)，下载并核对与当前提交相符的报告。`benchmark` 徽章显示 Go 1.26.0 单文件运行用例的通过数，`wasm` 显示这些通过项的模块体积中位数。下表是 [10c1d44](https://github.com/go-wyvern/go2wasm/commit/10c1d44) 的基线，最新结果与明细见[基准网站](https://go-wyvern.github.io/go2wasm-bench/?lang=zh)。

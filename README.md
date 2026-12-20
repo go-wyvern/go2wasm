@@ -301,6 +301,10 @@ func main() {
 
 </details>
 
+### SPX browser benchmarks
+
+Each commit on `main` triggers the [SPX workflow](https://github.com/go-wyvern/go2wasm/actions/workflows/spx.yml). GitHub-hosted Chrome measures ixgo and go2wasm builds on the same Go source for all 54 Favorite games. [Compare commits](https://go-wyvern.github.io/go2wasm-bench/games.html?env=runner&game=30746682#game-history) for build times, Wasm sizes, average FPS and P90 FPS. Games with recorded or scripted input use SPX Replay. The dashboard reports no-input measurements separately.
+
 ### Go 1.26.0 upstream results
 
 CI calls [go2wasm-bench](https://github.com/go-wyvern/go2wasm-bench), downloads its report and checks the compiler commit. The `benchmark` badge counts passing Go 1.26.0 single-file runs. The `wasm` badge shows the median module size of those passes. The table records the [10c1d44](https://github.com/go-wyvern/go2wasm/commit/10c1d44) baseline. See the [dashboard](https://go-wyvern.github.io/go2wasm-bench/) for current results and downloads.
