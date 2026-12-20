@@ -53,6 +53,14 @@ func BuildGuest(sources map[string][]byte, api string) (*ssa.Package, error) {
 // BuildPackage resolves only the selected sources and compiler-supplied APIs.
 // One import path corresponds to one types.Package and one SSA package per build.
 func BuildPackage(files map[string][]byte, packages map[string]map[string][]byte, hostPath, hostAPI string) (*ssa.Package, error) {
+	i, err := importerForBuild(packages, hostPath, hostAPI)
+	if err != nil {
+		return nil, err
+	}
+	return i.root(files, false)
+}
+
+func importerForBuild(packages map[string]map[string][]byte, hostPath, hostAPI string) (*importer, error) {
 	i := newImporter(packages)
 	if hostAPI != "" {
 		if hostPath == "" {
@@ -65,7 +73,29 @@ func BuildPackage(files map[string][]byte, packages map[string]map[string][]byte
 			return nil, fmt.Errorf("invalid host declarations: %w", err)
 		}
 	}
-	return i.root(files, false)
+	return i, nil
+}
+
+// PrepareGuest builds selected dependencies without requiring the guest's
+// source. Keep the same FileSet, types and SSA program for the eventual root.
+// The returned function is private to one build, just like importer.root.
+func PrepareGuest(packages map[string]map[string][]byte, hostPath, hostAPI string, imports []string) (func(map[string][]byte) (*ssa.Package, error), error) {
+	i, err := importerForBuild(packages, hostPath, hostAPI)
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range imports {
+		if _, err := i.Import(path); err != nil {
+			return nil, err
+		}
+	}
+	for _, pkg := range i.order {
+		pkg.Build()
+	}
+	i.order = nil // root will build any additional imports
+	return func(files map[string][]byte) (*ssa.Package, error) {
+		return i.root(files, false)
+	}, nil
 }
 
 type importer struct {

@@ -2,6 +2,7 @@ package go2wasm
 
 import (
 	"fmt"
+	"sync/atomic"
 
 	"github.com/go-wyvern/go2wasm/internal/codegen"
 	"github.com/go-wyvern/go2wasm/internal/frontend"
@@ -52,15 +53,41 @@ func (e *Engine) CompileHost(files map[string][]byte) ([]byte, error) {
 // CompileGuest checks imports of the Go package declared by the saved host.
 // The result imports the host's memory, function table and runtime.
 func (e *Engine) CompileGuest(files map[string][]byte, host []byte) ([]byte, error) {
+	build, err := e.PrepareGuest(host)
+	if err != nil {
+		return nil, err
+	}
+	return build(files)
+}
+
+// PrepareGuest reads the host contract and builds the named Go dependencies
+// and their transitive imports before the guest source is available. A caller
+// can overlap this work with fetching or generating the guest files.
+//
+// The returned function compiles one guest. Each preparation owns a fresh SSA
+// program, including on compilation failure. Do not change Engine.Packages or
+// its contents until the build finishes. Other imports are resolved on demand.
+func (e *Engine) PrepareGuest(host []byte, imports ...string) (func(map[string][]byte) ([]byte, error), error) {
 	c, err := linker.Read(host, linker.Host)
 	if err != nil {
 		return nil, err
 	}
-	pkg, err := frontend.BuildPackage(files, e.Packages, c.Path, c.API)
+	root, err := frontend.PrepareGuest(e.Packages, c.Path, c.API, imports)
 	if err != nil {
 		return nil, err
 	}
-	return emit(pkg, c.Guest(), false)
+	var used atomic.Bool
+	return func(files map[string][]byte) ([]byte, error) {
+		if used.Swap(true) {
+			return nil, fmt.Errorf("prepared guest has already been used")
+		}
+		pkg, err := root(files)
+		root = nil // release the importer even if the caller retains the function
+		if err != nil {
+			return nil, err
+		}
+		return emit(pkg, c.Guest(), false)
+	}, nil
 }
 
 // HostImportPath returns the Go import path embedded in a saved host.

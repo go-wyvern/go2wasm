@@ -148,6 +148,52 @@ func checkCall(t *testing.T, c caller, name string, want uint64, args ...uint64)
 	}
 }
 
+func TestPrepareGuest(t *testing.T) {
+	e := New()
+	host, err := e.CompileHost(map[string][]byte{"host.go": []byte(hostSource)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Packages = map[string]map[string][]byte{
+		"lib": {"lib.go": []byte(`package lib
+import ("host"; "math")
+func Twice(n int64) int64 { return host.Twice(int64(math.Abs(float64(n)))) }`)},
+		"extra": {"extra.go": []byte(`package extra
+func Value() int64 { return -21 }`)},
+	}
+	files := map[string][]byte{"main.go": []byte(`package main
+import ("lib"; "extra")
+func Answer() int64 { return lib.Twice(extra.Value()) }`)}
+	want, err := e.CompileGuest(files, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compile, err := e.PrepareGuest(host, "lib", "lib")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := compile(files)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("prepared and direct builds differ: %v", err)
+	}
+	if _, err := compile(files); err == nil {
+		t.Fatal("reused a completed guest build")
+	}
+	if _, err := e.PrepareGuest(host, "missing"); err == nil {
+		t.Fatal("prepared a missing dependency")
+	}
+	bad, err := e.PrepareGuest(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bad(nil); err == nil {
+		t.Fatal("accepted an empty guest")
+	}
+	if _, err := bad(files); err == nil {
+		t.Fatal("reused a failed guest build")
+	}
+}
+
 func TestLink(t *testing.T) {
 	ctx := t.Context()
 	host, guest := buildPair(t)
