@@ -41,7 +41,7 @@ var valueHelpers = []runtimeHelper{
 
 func (p *program) link(m *wasm.Module, c linker.Contract) error {
 	if !p.guest {
-		lib, err := hostLibrary()
+		lib, err := hostLibrary(len(m.Imports))
 		if err != nil {
 			return fmt.Errorf("compile host runtime: %w", err)
 		}
@@ -51,7 +51,7 @@ func (p *program) link(m *wasm.Module, c linker.Contract) error {
 			// A standalone module owns the entire table. Its handles are
 			// raw indices, without shared group generations. call_indirect
 			// still checks bounds, nil entries and function signatures.
-			m.Functions[p.helpers["slot"]].Code = wasm.Buf{wasm.LocalGet, 0, wasm.End}
+			m.Functions[p.helpers["slot"]-len(m.Imports)].Code = wasm.Buf{wasm.LocalGet, 0, wasm.End}
 		}
 	} else {
 		m.ImportFrom = linker.Host
@@ -75,6 +75,7 @@ func (p *program) link(m *wasm.Module, c linker.Contract) error {
 			continue
 		}
 		idx, ok := p.helpers[name]
+		idx -= len(m.Imports)
 		if !ok || !bytes.Equal(m.Functions[idx].Params, f.Params) || !bytes.Equal(m.Functions[idx].Results, f.Results) {
 			return fmt.Errorf("incompatible runtime helper %s", name)
 		}
@@ -216,7 +217,13 @@ func (p *program) start(m *wasm.Module, end int, memory bool) {
 	}
 	e.Code.Op(wasm.End)
 	start := len(m.Imports) + len(m.Functions)
-	m.Start = &start
+	if p.javascript {
+		// The JS adapter needs the instance's memory and callback export
+		// before package initializers may make their first JavaScript call.
+		e.Export = wasm.JSStart
+	} else {
+		m.Start = &start
+	}
 	m.Functions = append(m.Functions, e.Function)
 	if p.consoleAddr != 0 {
 		output := emitter{program: p}

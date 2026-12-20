@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-wyvern/go2wasm/internal/frontend"
 	"github.com/go-wyvern/go2wasm/internal/linker"
+	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
 )
 
@@ -247,6 +248,12 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 			}
 		}
 		fn := funcs[i]
+		if serviceFunc(fn, "syscall/js", "FuncOf") {
+			if dispatch := fn.Pkg.Func("dispatch"); dispatch != nil {
+				add(dispatch)
+				p.exports[dispatch] = wasm.JSCallback
+			}
+		}
 		if fn.Pkg != nil && fn.Pkg.Pkg.Path() == "reflect" && fn.Name() == "internType" {
 			p.typeFactory = true
 		}

@@ -41,8 +41,16 @@ func drainGoexit() {
 	}
 }
 
-// A standalone module has no installed toolchain or host source tree.
-func GOROOT() string { return "" }
+// Only explicitly mounted programs see a Go tree. Keep the mount path
+// independent of the host directory so the compiled bytes are reusable.
+func hasGOROOT() uint32 { return 0 }
+
+func GOROOT() string {
+	if hasGOROOT() != 0 {
+		return "/goroot"
+	}
+	return ""
+}
 
 func Version() string { return "go2wasm go1.26" }
 

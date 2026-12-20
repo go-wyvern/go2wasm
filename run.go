@@ -16,5 +16,5 @@ func (e *Engine) Run(wasm []byte) error {
 // Wasm bits. Values of type i32 and f32 occupy the low word of a uint64.
 // On native targets, cancel ctx to interrupt a running call.
 func (e *Engine) Call(ctx context.Context, module []byte, name string, args ...uint64) ([]uint64, error) {
-	return engine.Call(ctx, e.Output, module, name, args...)
+	return engine.CallWithRoot(ctx, e.Output, e.GOROOT, module, name, args...)
 }

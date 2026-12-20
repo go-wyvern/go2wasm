@@ -1,0 +1,289 @@
+//go:build !js
+
+package engine
+
+import (
+	"context"
+	"encoding/binary"
+	"math"
+	"reflect"
+
+	"github.com/go-wyvern/go2wasm/internal/wasm"
+
+	"github.com/dop251/goja"
+	"github.com/dop251/goja/parser"
+	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/api"
+)
+
+// InstallJS gives one standalone instance its own ECMAScript realm.
+// No Go objects or host capabilities are published on the global object.
+func InstallJS(ctx context.Context, rt wazero.Runtime) (func(), error) {
+	vm := goja.New()
+	vm.SetParserOptions(parser.WithDisableSourceMaps)
+	vm.SetMaxCallStackSize(1024)
+	js := &jsRealm{
+		vm:        vm,
+		ids:       make(map[any]uint32),
+		callbacks: make(map[uint32]*goja.Object),
+	}
+	js.stringify, _ = goja.AssertFunction(vm.Get("String"))
+	// Reflect.set and deleteProperty ignore failed assignments, whereas
+	// goja.Object.Set and Delete have strict-mode throwing semantics.
+	props := vm.Get("Reflect").ToObject(vm)
+	js.get, _ = goja.AssertFunction(props.Get("get"))
+	js.set, _ = goja.AssertFunction(props.Get("set"))
+	js.del, _ = goja.AssertFunction(props.Get("deleteProperty"))
+	// Reserved refs match syscall/js and the browser Worker.
+	js.ref(goja.Undefined())
+	js.ref(goja.Null())
+	js.ref(vm.GlobalObject())
+	js.ref(vm.ToValue(true))
+	js.ref(vm.ToValue(false))
+	_, err := rt.NewHostModuleBuilder(wasm.JSModule).NewFunctionBuilder().WithFunc(js.call).Export("call").Instantiate(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// wazero can interrupt Wasm, but an active JavaScript call runs inside
+	// the host until it returns or the JS engine receives an interrupt.
+	stop := context.AfterFunc(ctx, func() { vm.Interrupt(ctx.Err()) })
+	return func() { stop() }, nil
+}
+
+type jsRealm struct {
+	vm            *goja.Runtime
+	stringify     goja.Callable
+	get, set, del goja.Callable
+	refs          []goja.Value
+	ids           map[any]uint32
+	callbacks     map[uint32]*goja.Object
+}
+
+// Go and JS references can be retained across reentrant calls. Keep stable
+// handles for the lifetime of the module, with a finite per-call budget.
+func (j *jsRealm) ref(v goja.Value) uint32 {
+	if v == nil {
+		return 0
+	}
+	// goja Unicode strings may contain slices. Keep them out of map keys.
+	// Number bits distinguish signed zeros and allow NaNs as keys.
+	var key any = v
+	switch {
+	case goja.IsString(v):
+		key = v.String()
+	case goja.IsNumber(v):
+		key = math.Float64bits(v.ToFloat())
+	}
+	if id, ok := j.ids[key]; ok && j.refs[id].SameAs(v) {
+		return id
+	}
+	if len(j.refs) >= 1<<20 {
+		panic("syscall/js: reference table full")
+	}
+	id := uint32(len(j.refs))
+	j.refs = append(j.refs, v)
+	j.ids[key] = id
+	return id
+}
+
+func (j *jsRealm) value(id uint32) goja.Value {
+	if id >= uint32(len(j.refs)) {
+		panic("syscall/js: invalid reference")
+	}
+	return j.refs[id]
+}
+
+func jsMemory(m api.Module) api.Memory {
+	mem := m.ExportedMemory(wasm.MemoryName)
+	if mem == nil {
+		panic("syscall/js: missing memory")
+	}
+	return mem
+}
+
+func jsBytes(m api.Module, ptr, n uint32) []byte {
+	b, ok := jsMemory(m).Read(ptr, n)
+	if !ok {
+		panic("syscall/js: memory out of bounds")
+	}
+	return b
+}
+
+func (j *jsRealm) args(m api.Module, ptr, n uint32) []goja.Value {
+	if n > 1<<20 {
+		panic("syscall/js: too many arguments")
+	}
+	src := jsBytes(m, ptr, 4*n)
+	args := make([]goja.Value, n)
+	for i := range args {
+		args[i] = j.value(binary.LittleEndian.Uint32(src[4*i:]))
+	}
+	return args
+}
+
+func (j *jsRealm) callback(ctx context.Context, m api.Module, id uint32) uint32 {
+	var fn *goja.Object
+	fn = j.vm.ToValue(func(call goja.FunctionCall) goja.Value {
+		if j.callbacks[id] != fn {
+			panic(j.vm.NewTypeError("syscall/js: released function"))
+		}
+		items := make([]any, len(call.Arguments))
+		for i, v := range call.Arguments {
+			items[i] = v
+		}
+		// Get a fresh wazero function handle for every re-entry. A callback
+		// can itself invoke JavaScript and synchronously trigger another.
+		dispatch := m.ExportedFunction(wasm.JSCallback)
+		if dispatch == nil {
+			panic("syscall/js: missing callback export")
+		}
+		res, err := dispatch.Call(ctx, uint64(id), uint64(j.ref(call.This)), uint64(j.ref(j.vm.NewArray(items...))))
+		if err != nil {
+			panic(err)
+		}
+		if len(res) != 1 {
+			panic("syscall/js: invalid callback result")
+		}
+		return j.value(uint32(res[0]))
+	}).ToObject(j.vm)
+	j.callbacks[id] = fn
+	return j.ref(fn)
+}
+
+// Exceptions thrown by JS are returned as tagged references for js.Error.
+// Keep Wasm traps, os.Exit and context cancellation on the engine error path.
+func (j *jsRealm) call(ctx context.Context, m api.Module, op, a, b, c, d uint32) (result uint32) {
+	if ex := j.vm.Try(func() {
+		result = j.dispatch(ctx, m, op, a, b, c, d)
+	}); ex != nil {
+		return 1<<31 | j.ref(ex.Value())
+	}
+	return
+}
+
+func jsBool(b bool) uint32 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func (j *jsRealm) valueType(v goja.Value) uint32 {
+	switch {
+	case goja.IsUndefined(v):
+		return 0
+	case goja.IsNull(v):
+		return 1
+	case goja.IsNumber(v):
+		return 3
+	case goja.IsString(v):
+		return 4
+	case goja.IsBigInt(v):
+		panic(j.vm.NewTypeError("syscall/js: unsupported BigInt"))
+	}
+	switch v.(type) {
+	case *goja.Symbol:
+		return 5
+	case *goja.Object:
+		if _, ok := goja.AssertFunction(v); ok {
+			return 7
+		}
+		return 6
+	}
+	return 2
+}
+
+func jsApply(fn goja.Callable, this goja.Value, args ...goja.Value) goja.Value {
+	result, err := fn(this, args...)
+	if err != nil {
+		panic(err)
+	}
+	return result
+}
+
+func (j *jsRealm) invoke(v, this goja.Value, args []goja.Value) uint32 {
+	fn, ok := goja.AssertFunction(v)
+	if !ok {
+		panic(j.vm.NewTypeError("not a function"))
+	}
+	return j.ref(jsApply(fn, this, args...))
+}
+
+func (j *jsRealm) bytes(id uint32) []byte {
+	val := j.value(id)
+	// Both Uint8Array and Uint8ClampedArray export byte slices, preserving
+	// the offset and length when JavaScript passes a subarray.
+	if val.ExportType() != reflect.TypeFor[[]byte]() {
+		panic(j.vm.NewTypeError("expected Uint8Array or Uint8ClampedArray"))
+	}
+	return val.Export().([]byte)
+}
+
+// The opcode order is shared with the bundled syscall/js package.
+func (j *jsRealm) dispatch(ctx context.Context, m api.Module, op, a, b, c, d uint32) uint32 {
+	switch op {
+	case 1: // string from UTF-8
+		return j.ref(j.vm.ToValue(string(jsBytes(m, a, b))))
+	case 2: // number
+		f, ok := jsMemory(m).ReadFloat64Le(a)
+		if !ok {
+			panic("syscall/js: invalid number address")
+		}
+		return j.ref(j.vm.ToValue(f))
+	case 3: // Type
+		return j.valueType(j.value(a))
+	case 4: // Float
+		if !jsMemory(m).WriteFloat64Le(b, j.value(a).ToFloat()) {
+			panic("syscall/js: invalid number address")
+		}
+	case 5: // UTF-8 size query or copy
+		s := j.value(a).String()
+		if uint32(len(s)) <= c {
+			copy(jsBytes(m, b, uint32(len(s))), s)
+		}
+		return uint32(len(s))
+	case 6: // Get
+		return j.ref(jsApply(j.get, goja.Undefined(), j.value(a), j.value(b)))
+	case 7: // Set
+		jsApply(j.set, goja.Undefined(), j.value(a), j.value(b), j.value(c))
+	case 8: // Delete
+		jsApply(j.del, goja.Undefined(), j.value(a), j.value(b))
+	case 9: // Invoke
+		return j.invoke(j.value(a), goja.Undefined(), j.args(m, b, c))
+	case 10: // New
+		obj, err := j.vm.New(j.value(a), j.args(m, b, c)...)
+		if err != nil {
+			panic(err)
+		}
+		return j.ref(obj)
+	case 11: // Call
+		this := j.value(a)
+		fn := jsApply(j.get, goja.Undefined(), this, j.value(b))
+		return j.invoke(fn, this, j.args(m, c, d))
+	case 12: // FuncOf
+		return j.callback(ctx, m, a)
+	case 13: // Release
+		delete(j.callbacks, a)
+	case 14: // Equal
+		return jsBool(j.value(a).StrictEquals(j.value(b)))
+	case 15: // InstanceOf
+		right, ok := j.value(b).(*goja.Object)
+		if !ok {
+			panic(j.vm.NewTypeError("expected instanceof object"))
+		}
+		return jsBool(j.vm.InstanceOf(j.value(a), right))
+	case 16: // Truthy
+		return jsBool(j.value(a).ToBoolean())
+	case 17: // String
+		return j.ref(jsApply(j.stringify, goja.Undefined(), j.value(a)))
+	case 18: // CopyBytesToGo
+		src := j.bytes(c)
+		return uint32(copy(jsBytes(m, a, min(b, uint32(len(src)))), src))
+	case 19: // CopyBytesToJS
+		dst := j.bytes(a)
+		return uint32(copy(dst, jsBytes(m, b, min(c, uint32(len(dst))))))
+	default:
+		panic("syscall/js: invalid operation")
+	}
+	return 0
+}

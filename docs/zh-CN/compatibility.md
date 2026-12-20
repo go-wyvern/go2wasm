@@ -8,7 +8,7 @@
 
 ## 当前能运行什么
 
-go2wasm 用 `go/types` 检查 Go 1.26 源码，再从 Go SSA 直接生成 Wasm。命令行、Go SDK 和浏览器 Worker 共用同一套导入器。按 Go 1.26.0 的 `js/wasm` 清单，176 个公开包里有 **66 个**可以离线导入并完成初始化。具体项目还需要对照所用 API，检查运行结果是否与原生 Go 一致。
+go2wasm 用 `go/types` 检查 Go 1.26 源码，再从 Go SSA 直接生成 Wasm。命令行、Go SDK 和浏览器 Worker 共用同一套导入器。按 Go 1.26.0 的 `js/wasm` 清单，176 个公开包里有 **67 个**可以离线导入并完成初始化。具体项目还需要对照所用 API，检查运行结果是否与原生 Go 一致。
 
 [在线运行标准库示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=stdlib)。`Score(7)` 将四个测量值排序，打印 `samples [2 5 7 9]` 和 `mean 5.75`，返回 `6`。参数改成 `0` 再运行，浏览器会复用同一份 Wasm，结果变成 `4`。
 
@@ -31,7 +31,7 @@ go run ./cmd/go2wasm run -func Score score.wasm 0
 | `runtime/debug` | `Stack`、`PrintStack` 读取当前任务的模块内调用栈。GC 统计来自 Wasm 分配器，不提供宿主暂停时间采样。`FreeOSMemory` 触发回收，Wasm 线性内存不会缩小。`ReadBuildInfo` 在没有链接器记录时返回 `false`。 |
 | `reflect` 通道 | `MakeChan`、`Send`、`Recv`、`TrySend`、`TryRecv`、`Close` 和 `Select` 复用普通通道的调度与唤醒。`Select` 最多接受 65,536 个分支。 |
 | `reflect` | 支持类型与字段查询、取值和赋值、构造类型、转换、`DeepEqual`、`Call` 和 `MakeFunc`。动态调用需要编译器生成对应签名的适配代码。跨模块方法集和动态嵌入方法仍有限制。 |
-| `os` | 文件、目录和环境变量只存在于模块内，单文件上限 16 MiB。默认 `Args` 为 `["wasm"]`，标准输入初始为空，标准输出与错误输出共用缓冲区。`Exit` 跳过 defer，将退出码交给 SDK。无法直接操作宿主文件、符号链接或进程。 |
+| `os` | 文件、目录和环境变量默认留在模块内，单文件上限 16 MiB。默认 `Args` 为 `["wasm"]`，标准输入初始为空，标准输出与错误输出共用缓冲区。`Exit` 跳过 defer，将退出码交给 SDK。原生 CLI 和 Go SDK 可显式提供只读的 `/goroot`。 |
 | `fmt` | 支持常用格式、切片、结构体、map、`Stringer`、`Formatter`、`Scanner`、`%w` 和 `Scan` 系列。部分泛型值和边界格式仍有输出差异。 |
 | `runtime` | 支持堆统计、当前任务在模块内的调用栈和源码位置。独立模块支持 `AddCleanup` 和直接传入 `*T` 与 `func(*T)` 的 `SetFinalizer`。显式 `GC` 调度就绪回调，保守扫描有时会延长对象寿命。`Goexit` 执行当前任务的延迟调用后退出。独立模块的 `MemProfile` 最多记录 1,024 种分配大小和调用栈组合。 |
 | `time` | 提供日期、时区数据库、解析、格式化、定时器和 `Sleep`。默认本地时区是 UTC。SDK 在进入模块时同步宿主时间，未同步时从 Unix 纪元开始。协作式定时器推进逻辑时间，`Sleep` 不保证宿主经过相同时长。 |
@@ -39,7 +39,9 @@ go run ./cmd/go2wasm run -func Score score.wasm 0
 | `sort` 与 `errors` | `sort.Slice*` 通过静态类型识别切片，`errors.As` 接收指向错误类型的指针。以 `any` 传参的代码可能需要调整。 |
 | `runtime/pprof` | 仅支持 `goroutine` 文本快照。输出当前调用栈及其他任务数量，挂起任务没有完整调用栈。 |
 | `testing` | 支持顺序子测试、清理和分配计数。完整的 `go test` 驱动和并行测试仍需外部工具。 |
-| 宿主服务 | SDK 没有隐式的宿主文件系统或网络访问。`os/exec` 只在模块内查找命令，不能启动子进程。`syscall` 的进程和信号支持有限。未内置 `net/http` 和 `syscall/js`。 |
+| `syscall/js` | 独立模块可调用 JavaScript，并通过 `FuncOf` 同步回调 Go。原生端使用 goja，浏览器端需要为可信代码启用 `javascript: true`。可访问 Worker 的网络 API，不能直接访问页面 DOM。详见[宿主服务](architecture.md)。 |
+| `runtime.GOROOT` | 默认返回空字符串。原生端在编译和运行时都指定 `-goroot` 或 `Engine.GOROOT` 后，可通过 `/goroot` 查看目录、读取元数据和文件。浏览器不支持此挂载。 |
+| 宿主服务 | SDK 没有隐式的宿主文件系统或网络访问。`os/exec` 只在模块内查找命令，不能启动子进程。`syscall` 的进程和信号支持有限。未内置 `net/http`。 |
 
 CLI 在调用成功后输出 `print`、`println` 和 `fmt.Print*` 的缓冲内容。Go 宿主可设置 `engine.Output = os.Stdout`，浏览器可传入 `run({ files, onOutput: s => console.log(s) })`。Go SDK 未设置输出时会丢弃内容。当前编译器生成的宿主和脚本共享同一个由 GC 跟踪的输出缓冲区。一起重建宿主和脚本后，跨模块调用和回调中的输出也能保持先后顺序。
 
@@ -47,25 +49,25 @@ CLI 在调用成功后输出 `print`、`println` 和 `fmt.Print*` 的缓冲内�
 
 - `TestLinkLanguageCompatibility` 把 `testdata/compat/language.go` 的 44 个函数分别放到原生 Go、独立 Wasm 和链接后的 Guest 中执行，覆盖 `new(expr)`、泛型别名、函数迭代、嵌套移位、通道、闭包和异常恢复等场景。
 - `TestLibraryCompatibility` 的 22 组用例与原生 Go 比较，覆盖 Unicode、正则、CSV、文本解析、数值转换和并发同步。数学、位运算、格式化、原子操作和 GC 另有专项测试。
-- 原生 Go 编译测试程序并提供预期结果。被测模块都走 go2wasm 自己的 SSA 后端。保存的独立示例没有 Wasm 导入项。
+- 原生 Go 编译测试程序并提供预期结果。被测模块都走 go2wasm 自己的 SSA 后端。标量示例没有 Wasm 导入项。使用可选服务的程序按需导入 `go2wasm.js.call` 或 `go2wasm.fs.read`。
 
 ## Go 1.26.0 官方用例
 
-go2wasm 用自己的 SSA 后端编译 [Go 官方测试目录](https://github.com/golang/go/tree/go1.26.0/test)里的单文件程序，由 Go SDK 通过 wazero 执行 Wasm。本轮在 macOS arm64 上运行，使用 wazero 的原生执行后端。**944 / 946 个运行用例的输出与 Go 官方预期完全一致。** 通过率的分母保留了缺依赖和编译失败的用例。每组测试衡量不同能力，不能把结果相加当作完整 Go 的覆盖率。
+go2wasm 用自己的 SSA 后端编译 [Go 官方测试目录](https://github.com/golang/go/tree/go1.26.0/test)里的单文件程序，由 Go SDK 通过 wazero 执行 Wasm。本轮在 macOS arm64 上运行，使用 wazero 的原生执行后端。**946 / 946 个运行用例的输出与 Go 官方预期完全一致。** 通过率的分母保留了缺依赖和编译失败的用例。每组测试衡量不同能力，不能把结果相加当作完整 Go 的覆盖率。
 
 | 结果 | `// run` | `// compile` | 标准库示例 |
 | --- | ---: | ---: | ---: |
-| 原始样本 | 1006 | 481 | 671 |
+| 原始样本 | 1006 | 481 | 672 |
 | 构建条件排除 | 60 | 5 | 0 |
-| 没有预期输出 | 0 | 0 | 59 |
+| 没有预期输出 | 0 | 0 | 60 |
 | 无法提取独立程序 | 0 | 0 | 2 |
 | 适用样本 | 946 | 476 | 610 |
-| 缺少依赖 | 1 | 1 | 13 |
+| 缺少依赖 | 0 | 1 | 13 |
 | 编译失败 | 0 | 21 | 3 |
-| 运行报错 | 1 | 0 | 2 |
+| 运行报错 | 0 | 0 | 2 |
 | 输出不一致 | 0 | 0 | 8 |
-| 通过 | 944 | 454 | 584 |
-| **通过率** | **99.8%** | **95.4%** | **95.7%** |
+| 通过 | 946 | 454 | 584 |
+| **通过率** | **100%** | **95.4%** | **95.7%** |
 
 [下载编译与运行明细 CSV](../assets/go1.26.0/testdir.csv) · [下载标准库示例明细 CSV](../assets/go1.26.0/examples.csv)
 
@@ -75,12 +77,12 @@ go2wasm 用自己的 SSA 后端编译 [Go 官方测试目录](https://github.com
 
 | 目录 | `// run` | `// compile` |
 | --- | ---: | ---: |
-| `test/` | 131 / 132 | 8 / 12 |
+| `test/` | 132 / 132 | 8 / 12 |
 | `ken/` | 40 / 40 | — |
 | `chan/` | 17 / 17 | — |
 | `interface/` | 11 / 11 | 1 / 1 |
 | `dwarf/` | 1 / 1 | — |
-| `fixedbugs/` | 582 / 583 | 400 / 417 |
+| `fixedbugs/` | 583 / 583 | 400 / 417 |
 | `abi/` | 14 / 14 | — |
 | `typeparam/` | 140 / 140 | 41 / 42 |
 | `typeparam/mdempsky/` | 8 / 8 | 4 / 4 |
@@ -91,12 +93,13 @@ go2wasm 用自己的 SSA 后端编译 [Go 官方测试目录](https://github.com
 - **筛选范围**沿用 [Go 1.26.0 测试器](https://github.com/golang/go/blob/go1.26.0/src/cmd/internal/testdir/testdir_test.go)扫描的 14 个目录。从 2,650 个 Go 文件中选出 1,487 个只标注 `// run` 或 `// compile` 的单文件用例，再按 `js/wasm`、关闭 cgo 的构建条件筛选。没有执行多包目录、编译器专用参数、错误诊断匹配或汇编指令检查。
 - **运行测试**直接编译原文件。调用 `main` 后将 CRLF 统一为 LF，逐字节比对同名 `.out` 文件。没有 `.out` 时应无输出。执行上限为每例 90 秒。最多四路并行，宿主负载可能影响耗时。CSV 保留本轮全部超时记录。
 - **仅编译测试**给同一个包增加一个单独的空导出函数，满足独立模块入口要求。保留原文件，验证 Wasm 字节码，不执行包初始化或 `main`。没有实例化的泛型不会生成可执行代码。
-- **标准库示例**来自 66 个可离线导入包的 `*_test.go`。`go/doc.Examples` 生成独立程序，保留文件名和行号。最多两个包并行，包内顺序执行。按 `Output` 或 `Unordered output` 注释核对输出，单例执行上限为 5 秒。排除 59 个没有预期输出的示例和 2 个无法提取独立程序的示例。这里仅覆盖标准库示例。
+- **标准库示例**来自 67 个可离线导入包的 `*_test.go`。`go/doc.Examples` 生成独立程序，保留文件名和行号。最多两个包并行，包内顺序执行。按 `Output` 或 `Unordered output` 注释核对输出，单例执行上限为 5 秒。排除 60 个没有预期输出的示例和 2 个无法提取独立程序的示例。这里仅覆盖标准库示例。
 
 ### 常用标准库包的实测结果
 
 | 包 | 包级公开名称 | 官方示例通过 / 适用 | 支持的操作 |
 | --- | ---: | ---: | --- |
+| `syscall/js` | 20 / 20 | — | 属性、构造器、同步回调和字节数组复制 |
 | `encoding/json` | 25 / 25 | 13 / 13 | 对象、结构体、流和 `RawMessage` |
 | `encoding/xml` | 32 / 32 | 5 / 5 | 结构体标签、属性与流式编解码 |
 | `math/big` | 25 / 25 | 14 / 14 | 任意精度整数、有理数与浮点数 |
@@ -105,7 +108,7 @@ go2wasm 用自己的 SSA 后端编译 [Go 官方测试目录](https://github.com
 | `context` | 17 / 17 | 4 / 5 | 取消与原因、截止时间、超时、键值传递、`AfterFunc` |
 | `runtime` | 33 / 51 | 2 / 2 | `Goexit`、异常展开、堆采样、终结器和调用栈 |
 | `reflect` | 72 / 76 | 8 / 8 | `TypeAssert`、动态类型、`MakeFunc`、`MakeChan`、阻塞与非阻塞收发、关闭、`Select` |
-| `os` | 86 / 119 | 5 / 9 | 模块内存文件系统、环境变量、标准输入输出和退出码 |
+| `os` | 86 / 119 | 5 / 9 | 内存文件、只读 Go 源码树、环境变量、标准输入输出和退出码 |
 | `fmt` | 29 / 29 | 17 / 17 | 复合类型打印、`Formatter`、`Scanner` 和 `Scan` 系列 |
 | `time` | 73 / 73 | 36 / 39 | 日期、格式化、解析、时区数据库和虚拟定时器 |
 | `runtime/trace` | 10 / 13 | — | 用户任务、区间和日志事件 |
@@ -124,26 +127,26 @@ go2wasm 用自己的 SSA 后端编译 [Go 官方测试目录](https://github.com
 
 包级名称统计不包括方法。示例按 Go 1.26.0 的预期输出检查。破折号表示没有带预期输出的适用示例。`runtime/debug` 的堆限制作用于 Wasm 分配器，`context` 超时使用模块内的逻辑时钟。
 
-### 运行用例的变化
+### 最后两个运行用例如何通过
 
-沿用相同的构建条件和 946 个适用程序，上轮的 909 个通过项全部保留。原先未通过的 37 个用例中，**本轮有 35 个通过**。其中 14 个曾缺少依赖，8 个编译失败，8 个运行报错，4 个超时，1 个输出不一致。
+沿用相同的源码、构建条件、超时和输出比对规则。与上一轮逐行比较，原有 944 个通过项全部保留，只有下表两行的结果改变。
 
-- **依赖与反射**。新增 `encoding/json`、`encoding/xml`、`math/big`、Go 语法包和文件系统工具等。反射会为导出字段引用的外部类型保留方法描述符。两个 `json.RawMessage` 官方示例均通过。
-- **递归和 GC**。`stack.go`、三个 `stackobj` 用例、`mallocfin.go`、`finprofiled.go` 及 `heapsampling.go` 均通过。回收器更早清除失效的根引用，终结器可以重新保活对象。分配器按大小组织小型空闲块。
-- **并发调度**。挂起任务复用栈帧和通道操作记录。上轮超时的 `copy.go`、`gcgort.go`、`chan/doubleselect.go` 和 `fixedbugs/issue13169.go` 均在 90 秒内完成。`reflect.MakeFunc` 返回接口时省去了临时零值和重复复制。`fixedbugs/issue39541.go` 在 100 个 goroutine 中共执行 100 万次调用。
-
-仅编译套件新增通过项 `fixedbugs/bug387.go`。补齐 `path/filepath` 后它生成的 Wasm 能通过校验，这项检查没有执行 `filepath.Glob`。
-
-### 剩余失败项与宿主能力边界
-
-| 运行用例 | 结果 | 原因 |
+| 运行用例 | 上轮 | 本轮验证 |
 | --- | --- | --- |
-| `winbatch.go` | 运行报错 | 用例读取 `GOROOT/src/all.bat` 并遍历 Go 源码树。模块的私有文件系统没有这些文件。 |
-| `fixedbugs/issue38093.go` | 缺少依赖 | 用例通过 `syscall/js` 构造 JavaScript 函数并回调 Go。独立 SDK 没有提供 JavaScript 宿主桥接。 |
+| `winbatch.go` | 运行报错 | 通过。挂载真实的 Go 源码树，读取 `src/all.bat`，遍历目录并检查批处理文件的 CRLF 换行。另用临时目录加入错误换行符，程序能指出文件并以非零状态退出。 |
+| `fixedbugs/issue38093.go` | 缺少依赖 | 通过。程序交替处理定时器和通道事件，经 `js.FuncOf`、`Function.New` 和 `Invoke` 同步回调 Go，最终以状态码 0 退出。 |
 
-还有三个输出符合预期的用例需要说明。`const7.go` 在 `js` 平台提前返回。`fixedbugs/issue13268.go` 接受了找不到 `go` 命令的错误，未实际验证编译器诊断。`sigchld.go` 忽略了 `syscall.Kill` 返回的 `ENOSYS`，未实际发送信号。即使将这三项也按失败计算，仍有 **941 / 946（99.5%）** 通过。
+### 如何理解 100%
 
-上轮 558 个适用标准库示例中，本轮有 538 个输出一致。新内置包带来 52 个适用示例，其中 46 个通过。另在 Chrome 验证了 JSON 经过内存文件系统的读写，以及源码和保存的 Wasm 在任务取消时均输出 `worker stopped`。CSV 的运行数据来自 Go SDK。复现时建议单独运行官方用例，避免其他高负载任务影响超时判断。
+这个比例只覆盖按 `js/wasm` 构建条件筛选的单文件 `// run` 样本。以下三项的输出符合预期，但没有覆盖全部行为。
+
+- `const7.go` 在 `js` 平台提前返回。
+- `fixedbugs/issue13268.go` 接受找不到 `go` 命令的错误，没有验证编译器诊断。
+- `sigchld.go` 忽略 `syscall.Kill` 返回的 `ENOSYS`，没有实际发送信号。
+
+如果将这三项计为失败，结果是 **943 / 946（99.7%）**。仅编译样本和标准库示例仍有未通过项，见上方 CSV。`syscall/js.ExampleFuncOf` 没有预期输出，没有计入标准库示例通过数。
+
+CSV 记录原生 Go SDK 的结果。另在 Chrome 159 用 Web SDK 分别从源码和保存的 Wasm 运行了原版 `issue38093.go`。两次均正常退出，额外一次计数运行记录到 648 次 Go 回调。回调数受定时器调度影响。浏览器回归还检查了内存文件系统中的 JSON 读写，以及从源码和保存的 Wasm 取消任务时的 `worker stopped` 输出。复测时建议单独运行官方用例，避免其他高负载任务影响耗时。
 
 ### 尚未提供的包级名称
 
@@ -157,7 +160,7 @@ go2wasm 用自己的 SSA 后端编译 [Go 官方测试目录](https://github.com
 
 ### 本地复现
 
-在仓库根目录运行。最后一条命令会下载并按 SHA-256 校验 Go 1.26.0 官方源码包，在临时目录解压测试，结束后清理并保留两份 CSV。有可信的本地源码时可把 `GO2WASM_GO_TEST` 指向它的 `test` 目录，跳过源码包下载。日常 `go test ./...` 不会触发这项下载。脚本检查 80 个指定的运行用例和至少 537 个标准库示例是否通过，要求运行用例通过率达到 99%，并单独检查 `log`、`context`、`encoding/json`、`encoding/xml`、`fmt`、`math/big`、`os`、`reflect`、`runtime` 和 `time` 的最低通过数。查看明细可了解全部结果。
+在仓库根目录运行。最后一条命令会下载并按 SHA-256 校验 Go 1.26.0 官方源码包，在临时目录解压测试，结束后清理并保留两份 CSV。有可信的本地源码时可把 `GO2WASM_GO_TEST` 指向它的 `test` 目录，跳过源码包下载。日常 `go test ./...` 不会触发这项下载。测试用到当前 Go 1.26.0 工具链的 `runtime.GOROOT()`，请使用包含 `src/all.bat` 的完整安装。脚本检查 80 个指定的运行用例和至少 537 个标准库示例是否通过，要求运行用例通过率达到 100%，并单独检查 `log`、`context`、`encoding/json`、`encoding/xml`、`fmt`、`math/big`、`os`、`reflect`、`runtime` 和 `time` 的最低通过数。查看明细可了解全部结果。
 
 ```sh
 CGO_ENABLED=0 go test ./...
@@ -167,7 +170,7 @@ GO2WASM_REPORT_DIR=./upstream-results sh scripts/test-go.sh
 
 ## 标准库清单
 
-以 Go 1.26.0 的 `js/wasm` 为参照，关闭 cgo。176 个公开包中，66 个通过检查，110 个未内置，已提供的包中有 0 个初始化失败。
+以 Go 1.26.0 的 `js/wasm` 为参照，关闭 cgo。176 个公开包中，67 个通过检查，109 个未内置，已提供的包中有 0 个初始化失败。
 
 每个包单独用离线 SDK 编译空导入并运行空的 main 函数，检查包初始化。名称统计只比较包级公开标识符，不包括方法，也不校验签名或行为。
 
@@ -231,6 +234,7 @@ GO2WASM_REPORT_DIR=./upstream-results sh scripts/test-go.sh
 | `sync` | 通过 | 12 / 12 |
 | `sync/atomic` | 通过 | 47 / 47 |
 | `syscall` | 通过 | 234 / 318 |
+| `syscall/js` | 通过 | 20 / 20 |
 | `testing` | 通过 | 8 / 27 |
 | `text/scanner` | 通过 | 21 / 21 |
 | `text/tabwriter` | 通过 | 9 / 9 |
@@ -242,6 +246,6 @@ GO2WASM_REPORT_DIR=./upstream-results sh scripts/test-go.sh
 
 ### 未内置的包
 
-`archive/tar`, `archive/zip`, `compress/bzip2`, `compress/flate`, `compress/gzip`, `compress/lzw`, `compress/zlib`, `crypto`, `crypto/aes`, `crypto/cipher`, `crypto/des`, `crypto/dsa`, `crypto/ecdh`, `crypto/ecdsa`, `crypto/ed25519`, `crypto/elliptic`, `crypto/fips140`, `crypto/hkdf`, `crypto/hmac`, `crypto/hpke`, `crypto/mlkem`, `crypto/mlkem/mlkemtest`, `crypto/pbkdf2`, `crypto/rand`, `crypto/rc4`, `crypto/rsa`, `crypto/sha1`, `crypto/sha256`, `crypto/sha3`, `crypto/sha512`, `crypto/subtle`, `crypto/tls`, `crypto/x509`, `crypto/x509/pkix`, `database/sql`, `database/sql/driver`, `debug/buildinfo`, `debug/dwarf`, `debug/elf`, `debug/gosym`, `debug/macho`, `debug/pe`, `debug/plan9obj`, `embed`, `encoding/asn1`, `encoding/gob`, `expvar`, `go/build`, `go/build/constraint`, `go/constant`, `go/doc`, `go/doc/comment`, `go/format`, `go/importer`, `go/parser`, `go/printer`, `go/types`, `hash/crc32`, `hash/maphash`, `html`, `html/template`, `image`, `image/color`, `image/color/palette`, `image/draw`, `image/gif`, `image/jpeg`, `image/png`, `index/suffixarray`, `log/slog`, `log/syslog`, `math/rand/v2`, `mime`, `mime/multipart`, `mime/quotedprintable`, `net`, `net/http`, `net/http/cgi`, `net/http/cookiejar`, `net/http/fcgi`, `net/http/httptest`, `net/http/httptrace`, `net/http/httputil`, `net/http/pprof`, `net/mail`, `net/netip`, `net/rpc`, `net/rpc/jsonrpc`, `net/smtp`, `net/textproto`, `net/url`, `os/signal`, `os/user`, `plugin`, `runtime/coverage`, `runtime/metrics`, `runtime/race`, `structs`, `syscall/js`, `testing/cryptotest`, `testing/fstest`, `testing/iotest`, `testing/quick`, `testing/slogtest`, `testing/synctest`, `text/template`, `text/template/parse`, `time/tzdata`, `unique`, `weak`
+`archive/tar`, `archive/zip`, `compress/bzip2`, `compress/flate`, `compress/gzip`, `compress/lzw`, `compress/zlib`, `crypto`, `crypto/aes`, `crypto/cipher`, `crypto/des`, `crypto/dsa`, `crypto/ecdh`, `crypto/ecdsa`, `crypto/ed25519`, `crypto/elliptic`, `crypto/fips140`, `crypto/hkdf`, `crypto/hmac`, `crypto/hpke`, `crypto/mlkem`, `crypto/mlkem/mlkemtest`, `crypto/pbkdf2`, `crypto/rand`, `crypto/rc4`, `crypto/rsa`, `crypto/sha1`, `crypto/sha256`, `crypto/sha3`, `crypto/sha512`, `crypto/subtle`, `crypto/tls`, `crypto/x509`, `crypto/x509/pkix`, `database/sql`, `database/sql/driver`, `debug/buildinfo`, `debug/dwarf`, `debug/elf`, `debug/gosym`, `debug/macho`, `debug/pe`, `debug/plan9obj`, `embed`, `encoding/asn1`, `encoding/gob`, `expvar`, `go/build`, `go/build/constraint`, `go/constant`, `go/doc`, `go/doc/comment`, `go/format`, `go/importer`, `go/parser`, `go/printer`, `go/types`, `hash/crc32`, `hash/maphash`, `html`, `html/template`, `image`, `image/color`, `image/color/palette`, `image/draw`, `image/gif`, `image/jpeg`, `image/png`, `index/suffixarray`, `log/slog`, `log/syslog`, `math/rand/v2`, `mime`, `mime/multipart`, `mime/quotedprintable`, `net`, `net/http`, `net/http/cgi`, `net/http/cookiejar`, `net/http/fcgi`, `net/http/httptest`, `net/http/httptrace`, `net/http/httputil`, `net/http/pprof`, `net/mail`, `net/netip`, `net/rpc`, `net/rpc/jsonrpc`, `net/smtp`, `net/textproto`, `net/url`, `os/signal`, `os/user`, `plugin`, `runtime/coverage`, `runtime/metrics`, `runtime/race`, `structs`, `testing/cryptotest`, `testing/fstest`, `testing/iotest`, `testing/quick`, `testing/slogtest`, `testing/synctest`, `text/template`, `text/template/parse`, `time/tzdata`, `unique`, `weak`
 
 在仓库根目录执行 `GOTOOLCHAIN=go1.26.0 go run ./internal/stdlib/audit.go` 可生成英文清单。统计已排除命令行程序、内部包及 vendor 依赖。

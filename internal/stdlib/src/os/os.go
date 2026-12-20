@@ -1,8 +1,8 @@
 //go:build ignore
 
-// Package os exposes a module-local environment and filesystem. Programs
-// cannot read the machine's files, arguments or environment. Standard output
-// and standard error share the SDK's console. Standard input starts at EOF.
+// Package os exposes a module-local environment and filesystem. Host files
+// require an explicit read-only GOROOT mount. Standard output and standard
+// error share the SDK's console. Standard input starts at EOF.
 package os
 
 import (

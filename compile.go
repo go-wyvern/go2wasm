@@ -11,7 +11,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// Compile builds one Go source file into an import-free Wasm module.
+// Compile builds one Go source file into a standalone Wasm module.
 func (e *Engine) Compile(filename string, src []byte) ([]byte, error) {
 	return e.CompileFiles(map[string][]byte{filename: src})
 }
@@ -23,7 +23,7 @@ func (e *Engine) CompileFiles(files map[string][]byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return emit(pkg, linker.Contract{})
+	return emit(pkg, linker.Contract{}, e.GOROOT != "")
 }
 
 // CompileHost builds an independent host with a versioned public API.
@@ -46,7 +46,7 @@ func (e *Engine) CompileHost(files map[string][]byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return emit(pkg, linker.NewHost(path, api))
+	return emit(pkg, linker.NewHost(path, api), false)
 }
 
 // CompileGuest checks imports of the Go package declared by the saved host.
@@ -60,7 +60,7 @@ func (e *Engine) CompileGuest(files map[string][]byte, host []byte) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
-	return emit(pkg, c.Guest())
+	return emit(pkg, c.Guest(), false)
 }
 
 // HostImportPath returns the Go import path embedded in a saved host.
@@ -69,8 +69,8 @@ func HostImportPath(host []byte) (string, error) {
 	return c.Path, err
 }
 
-func emit(pkg *ssa.Package, c linker.Contract) ([]byte, error) {
-	module, err := codegen.Lower(pkg, c)
+func emit(pkg *ssa.Package, c linker.Contract, mountRoot bool) ([]byte, error) {
+	module, err := codegen.Lower(pkg, c, mountRoot)
 	if err != nil {
 		return nil, err
 	}

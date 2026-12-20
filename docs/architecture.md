@@ -60,7 +60,7 @@ Tests live beside the code they exercise. As the project grows, shared input pro
 
 The CLI and browser embed portable Go 1.26.0 source via `internal/stdlib`. Explicit SDK dependencies take precedence over ordinary bundled packages. The emitter keeps dependency initializers and follows SSA operands, closures and interface methods to discover reachable functions. A small set of private math operations lowers to Wasm instructions. Dense integer tables can use one copy from a passive data segment into each fresh mutable array.
 
-The frontend resolves `print` and `println` before lowering them, so locally declared functions with those names keep their meaning. A host holds a byte slice in its static roots. Linked guests find it through shared memory, or use their own buffer with an older host. After a successful call, the Go SDK and Web Worker read the slice through `__go2wasm_output` and clear its length. Standalone Wasm still has no imports.
+The frontend resolves `print` and `println` before lowering them, so locally declared functions with those names keep their meaning. A host holds a byte slice in its static roots. Linked guests find it through shared memory, or use their own buffer with an older host. After a successful call, the Go SDK and Web Worker read the slice through `__go2wasm_output` and clear its length. Printing adds no imports to standalone Wasm.
 
 See [compatibility and reproduction](compatibility.md) for the package inventory, upstream fixtures and known differences.
 
@@ -113,12 +113,47 @@ Compile / CompileFiles → Wasm bytes → save for later
 File or embedded bytes → Run / Call → engine → result or error
 ```
 
-Standalone modules export public Go functions and the main package entry point. Their Wasm import table is empty. The scalar example needs no memory. For programs that need memory, the same Go SSA pipeline compiles the embedded `internal/runtime` sources. The compiler caches the resulting functions and includes them in the module. A Wasm start function initializes the heap, package variables and `init` functions once per instance.
+Standalone modules export public Go functions and the main package entry point. Their import table is empty unless they use one of the optional services below. The scalar example needs no memory. For programs that need memory, the same Go SSA pipeline compiles the embedded `internal/runtime` sources. The compiler caches the resulting functions and includes them in the module. By default, a Wasm start function initializes the heap, package variables and `init` functions once per instance.
+
+### Optional services for standalone modules
+
+Only reachable service calls add imports. Ordinary modules need neither service. A program can request both. The runtime cache is keyed by the number of function imports so that the emitted function indices stay aligned. Host and guest modules retain the v4 linking ABI and do not use these services.
+
+**Read-only Go tree**. Supply `-goroot` in the native CLI or set `engine.GOROOT` before both compilation and execution in the Go SDK. The default is empty. With a mount, `runtime.GOROOT()` returns the virtual path `/goroot`. The `go2wasm.fs.read` import takes relative paths. It uses `os.OpenRoot` to confine reads of file data, metadata and directory entries to the selected directory. Directory listings are limited to 16 MiB and read offsets to 2³¹−1. The module embeds neither the files nor the host path. Saved Wasm can use another tree on the next run. Loading fails if a required mount is missing. Browsers cannot mount a local GOROOT.
+
+**Synchronous JavaScript calls**. The `go2wasm.js.call` import exchanges value handles. After instantiation, the SDK calls `__go2wasm_start` so that even package initializers can access instance memory and call back into Go through `__go2wasm_js_callback`. Call `Release` on each `js.Func` when finished. Value handles live until the instance is discarded, with a limit of 2²⁰ handles per instance. There is no Node.js event loop.
+
+The native CLI and Go SDK create an isolated pure Go goja runtime without filesystem, process or networking APIs. The browser SDK disables JavaScript access by default. **Set `javascript: true` only for trusted programs**. `js.Global()` exposes the execution Worker's global scope, including networking APIs. The page DOM is unavailable. Content Security Policy can block the `Function` constructor.
+
+Run the example below in the playground's browser console. It compiles source once and reuses the saved Wasm. Both sessions call back into Go and return `42`.
+
+```js
+{
+  const {run} = await import("./go2wasm.js")
+  const files = {"demo.go": `package demo
+import "syscall/js"
+func Answer() int {
+    cb := js.FuncOf(func(_ js.Value, args []js.Value) any {
+        return args[0].Int() * 2
+    })
+    defer cb.Release()
+    fn := js.Global().Get("Function").New("cb", "return cb(21)")
+    return fn.Invoke(cb).Int()
+}`}
+  const options = {javascript: true, entry: "Answer"}
+  const first = await run({...options, files})
+  console.log(first.result)
+  first.stop()
+  const saved = await run({...options, wasm: first.wasm})
+  console.log(saved.result)
+  saved.stop()
+}
+```
 
 ### Standard library and host boundary
 
 - `reflect` reads type metadata from static storage and uses call adapters in the function table. The emitter registers types before descending into fields so pointers can refer back to their own type. `fmt` uses this information to print composite values.
-- Files and environment variables belong to the module. `os.Exit` records the status and traps. The Go SDK and browser Worker identify the exit, drain output and terminate the instance. Deferred calls do not run.
+- Files and environment variables are private by default. `os.Exit` records the status and traps. The Go SDK and browser Worker identify the exit, drain output and terminate the instance. Deferred calls do not run.
 - Hosts and guests share a clock. The SDK and browser Worker advance it to at least the host time at call boundaries. `time.Sleep` and timers use the cooperative scheduler. Raw Wasm starts at the Unix epoch unless seeded.
 - Standalone modules keep weak references to cleanup subjects. The collector still traces the callback and its argument, so either can prolong the subject’s lifetime. Explicit `runtime.GC()` dispatches ready callbacks. [See the library limits](compatibility.md).
 
@@ -199,7 +234,7 @@ Standalone modules using `runtime.MemProfile` can record up to 1,024 distinct si
 
 The Go SDK uses a pure Go engine through `internal/engine`. Each standalone call creates a fresh instance. `Run` invokes `main`. `Call` invokes a named function with a context and raw Wasm values. The low 32 bits carry i32 and f32 values. Use Go's `math.Float32bits` or `math.Float64bits` for floating-point arguments.
 
-An external engine can instantiate the same file directly. The browser interop test passes the emitted bytes to the JavaScript WebAssembly API. It exercises the format independently of the SDK runner.
+An external engine can instantiate an import-free module directly. The browser interop test passes the emitted bytes to the JavaScript WebAssembly API. It exercises the format independently of the SDK runner.
 
 ### Run source and reuse the bytes in a browser
 

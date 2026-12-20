@@ -5,6 +5,10 @@ import "io"
 
 // Engine compiles Go source and runs Wasm. Live instances belong to the caller.
 type Engine struct {
+	// GOROOT optionally maps a trusted directory read-only at /goroot.
+	// Set it for both standalone compilation and execution. The generated
+	// module contains neither the host path nor the directory contents.
+	GOROOT string
 	// Output receives buffered print and fmt output after successful calls.
 	// A nil writer discards it. NewHost captures the writer at creation.
 	Output io.Writer

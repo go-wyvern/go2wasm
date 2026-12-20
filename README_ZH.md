@@ -2,7 +2,7 @@
 
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-007D9C?logo=go&logoColor=white)](go.mod)
 [![测试与 Pages](https://img.shields.io/github/actions/workflow/status/go-wyvern/go2wasm/pages.yml?branch=main&label=tests%20%26%20Pages&logo=github)](https://github.com/go-wyvern/go2wasm/actions/workflows/pages.yml?query=branch%3Amain)
-[![Go 运行用例](https://img.shields.io/badge/Go%20testdir%20run-944%2F946-4474C1)](docs/zh-CN/compatibility.md)
+[![Go 运行用例](https://img.shields.io/badge/Go%20testdir%20run-946%2F946-4474C1)](docs/zh-CN/compatibility.md)
 [![标准库示例](https://img.shields.io/badge/Go%20examples-584%2F610-4474C1)](docs/zh-CN/compatibility.md)
 [![在线运行](https://img.shields.io/badge/Playground-Run%20Go-654FF0?logo=webassembly&logoColor=white)](https://go-wyvern.github.io/go2wasm/play/?lang=zh)
 
@@ -12,7 +12,7 @@ go2wasm 是一个纯 Go 编译器，提供命令行工具和 SDK，能从 Go SSA
 
 打开[在线编辑器](https://go-wyvern.github.io/go2wasm/play/?lang=zh)，点击「运行」即可编译 Go 源码并执行。也可以[直接运行已经编译好的模块](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=wasm)。两条路径都在浏览器本地完成。
 
-[试用标准库示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=stdlib)。`Score(7)` 用 `slices` 排序，打印均值 `5.75`，返回 `6`。离线 SDK 在 Go 1.26.0 的 176 个公开标准库包中通过了 66 个包的导入与初始化检查。[兼容性清单](docs/zh-CN/compatibility.md)列出具体 API 限制和 Go 官方样本结果。
+[试用标准库示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=stdlib)。`Score(7)` 用 `slices` 排序，打印均值 `5.75`，返回 `6`。离线 SDK 在 Go 1.26.0 的 176 个公开标准库包中通过了 67 个包的导入与初始化检查。[兼容性清单](docs/zh-CN/compatibility.md)列出具体 API 限制和 Go 官方样本结果。
 
 试试[通道与 select 示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=channels)。一个 goroutine 从无缓冲通道接收数字，计算平方。调用方用 `select` 发送任务，同时从有缓冲通道收集结果。`Pipeline(4)` 返回 `30`，把参数改成 `10` 就能得到 `385`，无需重新编译。也可以试试[异常恢复](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=unwind)和[泛型与路径计数](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=walk)。
 
@@ -71,6 +71,18 @@ CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
 [标量示例](examples/standalone/main.go)导出 `SumSquares`、`Fib` 和 `main`。[内存示例](examples/memory/main.go)通过结构体切片保存指向数组元素的指针，每轮更新都调用 `runtime.GC()`。独立模块按需内置分配器和垃圾回收器。
 
 命令行支持单个 Go 源文件或目录，默认入口为 `main`。参数按整数位模式传入，结果以无符号十进制输出。
+
+### 访问 Go 源码树与 JavaScript
+
+原生 CLI 默认不向程序开放本机文件。要读取 Go 源码树，在编译和运行时都指定 `-goroot`。程序通过 `runtime.GOROOT()` 取得只读目录 `/goroot`。使用 Go SDK 时，在编译和运行前设置 `engine.GOROOT`。
+
+```sh
+./go2wasm run -goroot "$(go env GOROOT)" main.go
+./go2wasm build -goroot "$(go env GOROOT)" -o main.wasm main.go
+./go2wasm run -goroot "$(go env GOROOT)" main.wasm
+```
+
+原生 CLI 和 Go SDK 为 `syscall/js` 提供隔离的 goja 环境。在浏览器中，**仅对可信程序**调用 `run({files, javascript: true})` 或 `run({wasm, javascript: true})`，这会开放执行 Worker 的全局对象和网络 API。浏览器无法挂载本机 GOROOT。这两项服务目前仅支持独立模块。[查看回调示例和限制](docs/zh-CN/architecture.md)。
 
 ## 动态链接宿主与客体
 
@@ -196,6 +208,7 @@ func step(ctx context.Context, hostFiles, guestFiles map[string][]byte) (uint64,
 
 | 包 | 包级公开名称 | 官方示例通过 / 适用 | 支持的操作 |
 | --- | ---: | ---: | --- |
+| `syscall/js` | 20 / 20 | — | 属性、构造器、同步回调和字节数组复制 |
 | `encoding/json` | 25 / 25 | 13 / 13 | 对象、结构体、流和 `RawMessage` |
 | `encoding/xml` | 32 / 32 | 5 / 5 | 结构体标签、属性与流式编解码 |
 | `math/big` | 25 / 25 | 14 / 14 | 任意精度整数、有理数与浮点数 |
@@ -204,7 +217,7 @@ func step(ctx context.Context, hostFiles, guestFiles map[string][]byte) (uint64,
 | `context` | 17 / 17 | 4 / 5 | 取消与原因、截止时间、超时、键值传递、`AfterFunc` |
 | `runtime` | 33 / 51 | 2 / 2 | `Goexit`、异常展开、堆采样、终结器和调用栈 |
 | `reflect` | 72 / 76 | 8 / 8 | `TypeAssert`、动态类型、`MakeFunc`、`MakeChan`、阻塞与非阻塞收发、关闭、`Select` |
-| `os` | 86 / 119 | 5 / 9 | 模块内存文件系统、环境变量、标准输入输出和退出码 |
+| `os` | 86 / 119 | 5 / 9 | 内存文件、只读 Go 源码树、环境变量、标准输入输出和退出码 |
 | `fmt` | 29 / 29 | 17 / 17 | 复合类型打印、`Formatter`、`Scanner` 和 `Scan` 系列 |
 | `time` | 73 / 73 | 36 / 39 | 日期、格式化、解析、时区数据库和虚拟定时器 |
 | `runtime/trace` | 10 / 13 | — | 用户任务、区间和日志事件 |
@@ -288,13 +301,13 @@ func main() {
 
 | 测试范围 | 通过 / 适用 | 通过率 |
 | --- | ---: | ---: |
-| 单文件运行，输出与官方结果一致 | 944 / 946 | 99.8% |
+| 单文件运行，输出与官方结果一致 | 946 / 946 | 100% |
 | 仅编译，生成的 Wasm 通过校验 | 454 / 476 | 95.4% |
 | 已内置包的标准库示例，输出一致 | 584 / 610 | 95.7% |
 
-沿用上轮的 946 个运行用例，原有 909 个通过项全部保留，另外 35 个通过。新增 `encoding/json`、`encoding/xml`、`math/big` 等 13 个离线包，改进了深递归、GC 对象存活期、终结器和并发调度。独立模块的线性内存上限为 1 GiB，宿主和客体仍共享 256 MiB 上限。
+本轮保留了上轮全部 944 个通过项。`winbatch.go` 从真实的 Go 源码树读取批处理文件并检查换行符。`fixedbugs/issue38093.go` 通过 `syscall/js` 构造 JavaScript 函数并回调 Go。
 
-剩余两例分别依赖 Go 源码树和 `syscall/js`。另有三个程序在当前环境中提前返回或只走了错误路径。即使将这三项也计为失败，通过率仍为 99.5%。测试按 `js/wasm` 构建条件筛选，缺失依赖仍计入分母。[查看测试范围、限制与逐项结果](docs/zh-CN/compatibility.md)。
+**100% 仅指上表的单文件运行样本。** 按 `js/wasm` 构建条件筛选后，946 个程序的输出均符合预期。其中 3 个程序提前返回或走了错误路径，若将它们计为失败，结果为 943 / 946（99.7%）。[查看测试范围、限制和逐项结果](docs/zh-CN/compatibility.md)。
 
 ## 验证
 

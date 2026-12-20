@@ -18,7 +18,7 @@ cp examples/unwind/main.go "$out/unwind.go.txt"
 cp examples/stdlib/main.go "$out/stdlib.go.txt"
 cp examples/channels/main.go "$out/channels.go.txt"
 cp web/index.html web/play.css web/play.js docs/assets/mark.svg "$out/"
-cp web/go2wasm.js web/compiler.worker.js web/runtime.worker.js "$out/"
+cp web/go2wasm.js web/compiler.worker.js web/runtime.worker.js web/javascript.js "$out/"
 # Include the notices with the downloadable compiler and Go runtime.
 {
     echo "Go"

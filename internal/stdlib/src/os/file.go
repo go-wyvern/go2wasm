@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"path"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,6 +34,10 @@ type node struct {
 	mode FileMode
 	data []byte
 	mod  time.Time
+	// Mounted nodes hold a virtual path and size. Regular file data
+	// stays on the host and is read only when requested.
+	source string
+	size   int64
 }
 type file struct {
 	name    string
@@ -77,9 +82,17 @@ func (s *fileStat) Mode() FileMode     { return s.mode }
 func (s *fileStat) Size() int64        { return s.size }
 func (s *fileStat) Sys() any           { return nil }
 func (s *fileStat) ModTime() time.Time { return s.mod }
-func sameFile(a, b *fileStat) bool     { return a.obj == b.obj }
+func sameFile(a, b *fileStat) bool {
+	return a.obj == b.obj || a.obj.source != "" && a.obj.source == b.obj.source
+}
+func (n *node) length() int64 {
+	if n.source != "" {
+		return n.size
+	}
+	return int64(len(n.data))
+}
 func info(name string, n *node) FileInfo {
-	return &fileStat{path.Base(name), n, n.mode, int64(len(n.data)), n.mod}
+	return &fileStat{path.Base(name), n, n.mode, n.length(), n.mod}
 }
 
 func absolute(name string) string {
@@ -109,16 +122,25 @@ func parent(key string) error {
 	return nil
 }
 
-func Stat(name string) (FileInfo, error) {
+func Stat(name string) (FileInfo, error)  { return stat(name, rootStat, "stat") }
+func Lstat(name string) (FileInfo, error) { return stat(name, rootLstat, "lstat") }
+
+func stat(name string, op uint32, label string) (FileInfo, error) {
 	key := absolute(name)
+	if mounted(key) {
+		obj, err := statRoot(key, op)
+		if err != nil {
+			return nil, &PathError{label, name, err}
+		}
+		return info(key, obj), nil
+	}
 	if n := nodes[key]; n != nil {
 		return info(key, n), nil
 	}
-	return nil, &PathError{"stat", name, ErrNotExist}
+	return nil, &PathError{label, name, ErrNotExist}
 }
 
-func Lstat(name string) (FileInfo, error) { return Stat(name) }
-func Getwd() (string, error)              { return wd, nil }
+func Getwd() (string, error) { return wd, nil }
 func Chdir(name string) error {
 	s, err := Stat(name)
 	if err != nil {
@@ -167,6 +189,15 @@ func OpenFile(name string, flag int, perm FileMode) (*File, error) {
 	switch {
 	case key == "" || flag&3 == 3 || !write && flag&O_TRUNC != 0:
 		return nil, &PathError{"open", name, ErrInvalid}
+	case mounted(key):
+		if write || flag&(O_CREATE|O_TRUNC|O_APPEND) != 0 {
+			return nil, &PathError{"open", name, ErrPermission}
+		}
+		var err error
+		obj, err = statRoot(key, rootStat)
+		if err != nil {
+			return nil, &PathError{"open", name, err}
+		}
 	case obj == nil:
 		if flag&O_CREATE == 0 {
 			return nil, &PathError{"open", name, ErrNotExist}
@@ -211,6 +242,9 @@ func (f *File) ReadAt(b []byte, off int64) (int, error) {
 	}
 	if len(b) == 0 {
 		return 0, nil
+	}
+	if f.obj.source != "" {
+		return f.readRootAt(b, off)
 	}
 	if off >= int64(len(f.obj.data)) {
 		return 0, io.EOF
@@ -285,7 +319,7 @@ func (f *File) Seek(off int64, whence int) (int64, error) {
 	case io.SeekCurrent:
 		off += f.offset
 	case io.SeekEnd:
-		off += int64(len(f.obj.data))
+		off += f.obj.length()
 	default:
 		return 0, ErrInvalid
 	}
@@ -325,12 +359,19 @@ func (f *File) Chmod(mode FileMode) error {
 	if err := f.check(); err != nil {
 		return err
 	}
+	if f.obj.source != "" {
+		return &PathError{"chmod", f.name, ErrPermission}
+	}
 	f.obj.mode = f.obj.mode.Type() | mode.Perm()
 	return nil
 }
 
 func Chmod(name string, mode FileMode) error {
-	n := nodes[absolute(name)]
+	key := absolute(name)
+	if mounted(key) {
+		return &PathError{"chmod", name, ErrPermission}
+	}
+	n := nodes[key]
 	if n == nil {
 		return &PathError{"chmod", name, ErrNotExist}
 	}
@@ -340,7 +381,11 @@ func Chmod(name string, mode FileMode) error {
 
 // Only modification time is recorded in this filesystem.
 func Chtimes(name string, atime, mtime time.Time) error {
-	n := nodes[absolute(name)]
+	key := absolute(name)
+	if mounted(key) {
+		return &PathError{"chtimes", name, ErrPermission}
+	}
+	n := nodes[key]
 	if n == nil {
 		return &PathError{"chtimes", name, ErrNotExist}
 	}
@@ -373,6 +418,9 @@ func WriteFile(name string, data []byte, perm FileMode) error {
 
 func Mkdir(name string, perm FileMode) error {
 	key := absolute(name)
+	if mounted(key) {
+		return &PathError{"mkdir", name, ErrPermission}
+	}
 	if nodes[key] != nil {
 		return &PathError{"mkdir", name, ErrExist}
 	}
@@ -385,6 +433,12 @@ func Mkdir(name string, perm FileMode) error {
 
 func MkdirAll(name string, perm FileMode) error {
 	key := absolute(name)
+	if mounted(key) {
+		if info, err := Stat(name); err == nil && info.IsDir() {
+			return nil
+		}
+		return &PathError{"mkdir", name, ErrPermission}
+	}
 	if key == "" {
 		return &PathError{"mkdir", name, ErrInvalid}
 	}
@@ -412,6 +466,9 @@ func (e *LinkError) Unwrap() error { return e.Err }
 
 func Rename(oldpath, newpath string) error {
 	old, newName := absolute(oldpath), absolute(newpath)
+	if mounted(old) || mounted(newName) {
+		return &LinkError{"rename", oldpath, newpath, ErrPermission}
+	}
 	n := nodes[old]
 	if n == nil {
 		return &LinkError{"rename", oldpath, newpath, ErrNotExist}
@@ -455,6 +512,9 @@ func Remove(name string) error    { return remove(name, false) }
 func RemoveAll(name string) error { return remove(name, true) }
 func remove(name string, all bool) error {
 	key := absolute(name)
+	if mounted(key) {
+		return &PathError{"remove", name, ErrPermission}
+	}
 	if nodes[key] == nil {
 		if all {
 			return nil
@@ -495,7 +555,13 @@ func (f *File) ReadDir(n int) ([]DirEntry, error) {
 	if !f.obj.mode.IsDir() {
 		return nil, &PathError{"readdir", f.name, ErrInvalid}
 	}
-	if f.entries == nil {
+	if f.entries == nil && f.obj.source != "" {
+		var err error
+		f.entries, err = listRoot(f.obj.source)
+		if err != nil {
+			return nil, &PathError{"readdir", f.name, err}
+		}
+	} else if f.entries == nil {
 		key := ""
 		for k, n := range nodes {
 			if n == f.obj {
@@ -512,10 +578,18 @@ func (f *File) ReadDir(n int) ([]DirEntry, error) {
 				names = append(names, k)
 			}
 		}
+		root := runtime.GOROOT()
+		if key == "/" && root != "" {
+			names = append(names, root)
+		}
 		slices.Sort(names)
 		f.entries = make([]DirEntry, 0, len(names))
 		for _, k := range names {
-			f.entries = append(f.entries, fs.FileInfoToDirEntry(info(k, nodes[k])))
+			if k == root {
+				f.entries = append(f.entries, &rootEntry{"", path.Base(root), ModeDir})
+			} else {
+				f.entries = append(f.entries, fs.FileInfoToDirEntry(info(k, nodes[k])))
+			}
 		}
 	}
 	if n > 0 && len(f.entries) == 0 {

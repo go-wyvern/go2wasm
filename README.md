@@ -2,7 +2,7 @@
 
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-007D9C?logo=go&logoColor=white)](go.mod)
 [![Tests and Pages](https://img.shields.io/github/actions/workflow/status/go-wyvern/go2wasm/pages.yml?branch=main&label=tests%20%26%20Pages&logo=github)](https://github.com/go-wyvern/go2wasm/actions/workflows/pages.yml?query=branch%3Amain)
-[![Go run fixtures](https://img.shields.io/badge/Go%20testdir%20run-944%2F946-4474C1)](docs/compatibility.md)
+[![Go run fixtures](https://img.shields.io/badge/Go%20testdir%20run-946%2F946-4474C1)](docs/compatibility.md)
 [![Go examples](https://img.shields.io/badge/Go%20examples-584%2F610-4474C1)](docs/compatibility.md)
 [![Playground](https://img.shields.io/badge/Playground-Run%20Go-654FF0?logo=webassembly&logoColor=white)](https://go-wyvern.github.io/go2wasm/play/)
 
@@ -12,7 +12,7 @@ go2wasm is a pure Go compiler, CLI and SDK that translates Go SSA directly to We
 
 Open the [playground](https://go-wyvern.github.io/go2wasm/play/) and click Run to compile Go and execute it in your browser. You can also [try a saved module](https://go-wyvern.github.io/go2wasm/play/?example=wasm) without downloading the compiler.
 
-[Try the standard library example](https://go-wyvern.github.io/go2wasm/play/?example=stdlib). `Score(7)` sorts with `slices`, prints a mean of `5.75` and returns `6`. The offline SDK passed import and initialization checks for 66 of 176 public Go 1.26.0 packages. See the [compatibility report](docs/compatibility.md) for API limits and results on upstream Go programs.
+[Try the standard library example](https://go-wyvern.github.io/go2wasm/play/?example=stdlib). `Score(7)` sorts with `slices`, prints a mean of `5.75` and returns `6`. The offline SDK passed import and initialization checks for 67 of 176 public Go 1.26.0 packages. See the [compatibility report](docs/compatibility.md) for API limits and results on upstream Go programs.
 
 Try [Pipeline](https://go-wyvern.github.io/go2wasm/play/?example=channels). A goroutine squares numbers received over an unbuffered channel. The caller uses `select` to send work and collect results from a buffered channel. `Pipeline(4)` returns `30`. Change the input to `10` to get `385` without recompiling. You can also explore [panic recovery](https://go-wyvern.github.io/go2wasm/play/?example=unwind) or [generics and maps](https://go-wyvern.github.io/go2wasm/play/?example=walk).
 
@@ -71,6 +71,18 @@ CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
 The [scalar example](examples/standalone/main.go) exports `SumSquares`, `Fib` and `main`. The [memory example](examples/memory/main.go) retains pointers into arrays through a slice of records and calls `runtime.GC()` at each step. Standalone modules include their own allocator and collector when needed.
 
 The CLI accepts a Go source file or directory. The default entry point is `main`. Arguments use integer bit patterns. Results are printed as unsigned decimals.
+
+### Access the Go source tree and JavaScript
+
+The native CLI keeps host files private by default. To read the Go source tree, set `-goroot` for both compilation and execution. The program sees a read-only `/goroot` through `runtime.GOROOT()`. With the Go SDK, set `engine.GOROOT` before compiling and running.
+
+```sh
+./go2wasm run -goroot "$(go env GOROOT)" main.go
+./go2wasm build -goroot "$(go env GOROOT)" -o main.wasm main.go
+./go2wasm run -goroot "$(go env GOROOT)" main.wasm
+```
+
+The native CLI and Go SDK provide an isolated goja environment for `syscall/js`. In the browser, use `run({files, javascript: true})` or `run({wasm, javascript: true})` **only for trusted programs**. This exposes the execution Worker's global scope and network APIs. Browsers cannot mount a local GOROOT. Both services are limited to standalone modules. [See the callback example and limits](docs/architecture.md).
 
 ## Link a host and guest
 
@@ -196,6 +208,7 @@ A host supports up to 63 simultaneous guests with 255 function slots per module.
 
 | Package | Exported names | Examples passed / eligible | Supported operations |
 | --- | ---: | ---: | --- |
+| `syscall/js` | 20 / 20 | — | Properties, constructors, synchronous callbacks and byte array copies |
 | `encoding/json` | 25 / 25 | 13 / 13 | Objects, structs, streams and `RawMessage` |
 | `encoding/xml` | 32 / 32 | 5 / 5 | Struct tags, attributes and streaming codecs |
 | `math/big` | 25 / 25 | 14 / 14 | Arbitrary-precision integers, rationals and floats |
@@ -204,7 +217,7 @@ A host supports up to 63 simultaneous guests with 255 function slots per module.
 | `context` | 17 / 17 | 4 / 5 | Cancellation causes, deadlines, timeouts, values and `AfterFunc` |
 | `runtime` | 33 / 51 | 2 / 2 | `Goexit`, unwinding, heap samples, finalizers and stack frames |
 | `reflect` | 72 / 76 | 8 / 8 | `TypeAssert`, dynamic types, `MakeFunc`, `MakeChan`, blocking and nonblocking sends and receives, close and `Select` |
-| `os` | 86 / 119 | 5 / 9 | In-memory files, environment, standard streams and exit codes |
+| `os` | 86 / 119 | 5 / 9 | In-memory files, read-only Go tree, environment, streams and exit codes |
 | `fmt` | 29 / 29 | 17 / 17 | Composite values, `Formatter`, `Scanner` and the `Scan` family |
 | `time` | 73 / 73 | 36 / 39 | Dates, formatting, parsing, time zones and virtual timers |
 | `runtime/trace` | 10 / 13 | — | User tasks, regions and log events |
@@ -288,13 +301,13 @@ func main() {
 
 | Test scope | Passed / eligible | Pass rate |
 | --- | ---: | ---: |
-| Single-file runs matching expected output | 944 / 946 | 99.8% |
+| Single-file runs matching expected output | 946 / 946 | 100% |
 | Compile-only fixtures emitting valid Wasm | 454 / 476 | 95.4% |
 | Standard library examples from bundled packages matching expected output | 584 / 610 | 95.7% |
 
-All 909 previous run passes still match, and 35 more now pass on the same 946 programs. The offline bundle adds 13 packages including `encoding/json`, `encoding/xml` and `math/big`. Runtime changes cover deep recursion, GC lifetimes, finalizers and cooperative scheduling. Standalone linear memory can grow to 1 GiB. Hosts and guests still share a 256 MiB limit.
+All 944 previous run passes still match. `winbatch.go` reads batch files from a real Go tree and checks their line endings. `fixedbugs/issue38093.go` constructs JavaScript functions through `syscall/js` and calls back into Go.
 
-Two fixtures need a Go source tree or `syscall/js`. Three other programs return early or follow error paths on this target. Counting those three as failures would still give 99.5%. The survey applies `js/wasm` build constraints and includes missing imports in the denominator. [See the test scope, limitations and per-case results](docs/compatibility.md).
+**100% applies only to the single-file run sample.** All 946 programs selected under `js/wasm` build constraints matched their expected output. Three programs return early or take error paths. Counting them as failures would give 943 / 946 (99.7%). [See the scope, limits and per-case results](docs/compatibility.md).
 
 ## Verify
 

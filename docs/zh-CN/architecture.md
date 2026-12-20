@@ -60,7 +60,7 @@ go2wasm/
 
 CLI 和浏览器使用 `internal/stdlib` 内嵌的 Go 1.26.0 可移植源码。Go SDK 的显式依赖优先于普通内置包。编译器保留依赖的初始化函数，并从 SSA 操作数、闭包和接口方法追踪需要生成代码的函数。数学包的少量私有操作直接降为 Wasm 指令。完整、连续的整数常量数组可以从只读数据段批量复制，写入独立可变副本。
 
-类型检查先识别真正的 `print` 与 `println`，避免改写用户同名函数。框架把输出追加到宿主静态区持有的字节切片。脚本通过共享内存找到这份切片，旧宿主上则使用脚本自身的缓冲区。Go SDK 和 Web Worker 在调用成功后通过 `__go2wasm_output` 读取并清空已用长度。独立 Wasm 保持零导入。
+类型检查先识别真正的 `print` 与 `println`，避免改写用户同名函数。框架把输出追加到宿主静态区持有的字节切片。脚本通过共享内存找到这份切片，旧宿主上则使用脚本自身的缓冲区。Go SDK 和 Web Worker 在调用成功后通过 `__go2wasm_output` 读取并清空已用长度。打印功能不会给独立 Wasm 增加导入。
 
 [兼容性与复现步骤](compatibility.md)列出了每个内置包的导入结果、上游样本和已知的运行语义差异。
 
@@ -113,12 +113,47 @@ Compile / CompileFiles → Wasm 字节 → 保存到文件
 文件或内嵌字节 → Run / Call → 执行引擎 → 结果或错误
 ```
 
-独立模块导出 Go 的公开函数和主包入口，Wasm 导入表为空。纯标量示例无需线性内存。需要内存时，编译器使用同一条 Go SSA 管线编译内置的 `internal/runtime` 源码，缓存生成的运行时函数，随程序一起写入模块。Wasm 的启动函数先初始化堆，再执行包变量初始化和 `init`，每个实例只执行一次。
+独立模块导出 Go 的公开函数和主包入口，仅在使用下方可选服务时需要 Wasm 导入。纯标量示例无需线性内存。需要内存时，编译器使用同一条 Go SSA 管线编译内置的 `internal/runtime` 源码，缓存生成的运行时函数，随程序一起写入模块。默认由 Wasm 启动函数先初始化堆，再执行包变量初始化和 `init`，每个实例只执行一次。
+
+### 独立模块的可选宿主服务
+
+编译器根据可达代码生成导入。普通程序无需提供任何服务，使用两种服务的程序会同时导入两个函数。编译器按导入函数数量缓存运行时代码，避免复用偏移量不同的函数索引。这两项服务仅用于独立模块，Host / Guest 仍使用 v4 链接协议。
+
+**只读 Go 源码树**。原生 CLI 用 `-goroot` 指定目录，Go SDK 在编译和运行前设置 `engine.GOROOT`。默认值为空。开启后，程序用 `runtime.GOROOT()` 取得虚拟路径 `/goroot`。`go2wasm.fs.read` 接收相对路径，通过 `os.OpenRoot` 限制访问范围，按需读取文件内容、元数据和目录项。单次目录列表最多 16 MiB，读取起始偏移量最大为 2³¹−1。文件和宿主路径都不写入 Wasm。保存后再运行时可指定另一棵源码树，未提供必要挂载时加载失败。浏览器不能挂载本机 GOROOT。
+
+**同步 JavaScript 调用**。`go2wasm.js.call` 以句柄传递值。SDK 实例化模块后调用 `__go2wasm_start`，让包初始化代码也可以访问实例内存，并通过 `__go2wasm_js_callback` 同步回调 Go。用完 `js.Func` 后应调用 `Release`。值句柄随实例销毁，每个实例最多 2²⁰ 个。当前不提供 Node.js 事件循环。
+
+原生 CLI 和 Go SDK 使用独立的纯 Go goja 环境，未注入文件、进程或网络 API。浏览器 Web SDK 默认关闭 JavaScript 访问。**只对可信代码设置 `javascript: true`**。`js.Global()` 指向执行 Worker 的全局对象，能访问网络 API，不能直接操作页面 DOM。站点的内容安全策略可能禁止 `Function` 动态构造。
+
+在在线编辑器的浏览器控制台运行以下示例。第一次从源码编译，第二次直接复用 Wasm，两次都通过 JavaScript 回调 Go 得到 `42`。
+
+```js
+{
+  const {run} = await import("./go2wasm.js")
+  const files = {"demo.go": `package demo
+import "syscall/js"
+func Answer() int {
+    cb := js.FuncOf(func(_ js.Value, args []js.Value) any {
+        return args[0].Int() * 2
+    })
+    defer cb.Release()
+    fn := js.Global().Get("Function").New("cb", "return cb(21)")
+    return fn.Invoke(cb).Int()
+}`}
+  const options = {javascript: true, entry: "Answer"}
+  const first = await run({...options, files})
+  console.log(first.result)
+  first.stop()
+  const saved = await run({...options, wasm: first.wasm})
+  console.log(saved.result)
+  saved.stop()
+}
+```
 
 ### 标准库与宿主边界
 
 - `reflect` 使用模块静态区的类型信息和函数表里的调用适配代码。编译器先登记类型，再递归写入字段描述，支持类型通过指针引用自身。`fmt` 用这些信息输出复合值。
-- `os` 的文件和环境变量留在模块内。`os.Exit` 写入退出码并触发陷阱。Go SDK 和浏览器 Worker 识别退出记录，取出缓冲输出并终止实例，跳过延迟调用。
+- `os` 的文件和环境变量默认留在模块内。`os.Exit` 写入退出码并触发陷阱。Go SDK 和浏览器 Worker 识别退出记录，取出缓冲输出并终止实例，跳过延迟调用。
 - 宿主与脚本共享一个时钟。Go SDK 和浏览器 Worker 在调用边界将时钟推进到宿主时间。`time.Sleep` 和定时器使用协作式调度。直接运行 Wasm 时，未设置的时钟从 Unix 纪元开始。
 - 独立模块对清理对象保留弱引用，清理函数和参数仍由 GC 跟踪。清理回调如果引用了原对象，会延长其寿命。显式调用 `runtime.GC()` 会调度已就绪的回调。[查看标准库边界](compatibility.md)。
 
@@ -199,7 +234,7 @@ Compile / CompileFiles → Wasm 字节 → 保存到文件
 
 Go SDK 通过 `internal/engine` 调用纯 Go 引擎。独立模式下每次调用都会创建新实例。`Run` 执行 `main`，`Call` 接收可取消的上下文、导出名和原始 Wasm 参数。i32 与 f32 占低 32 位，浮点参数可通过 Go 的 `math.Float32bits` 或 `math.Float64bits` 转换。
 
-其他引擎也能直接实例化同一个文件。浏览器互操作测试把编译器输出的字节交给 JavaScript 的 WebAssembly API，独立验证产物格式。
+其他引擎也能直接实例化无导入的模块。浏览器互操作测试把编译器输出的字节交给 JavaScript 的 WebAssembly API，独立验证产物格式。
 
 ### 在浏览器里运行源码并复用产物
 

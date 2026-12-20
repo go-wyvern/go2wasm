@@ -2137,3 +2137,201 @@ func main(){const wide=1<<32-1; println(wide,-1<<63,1<<64-1)}`))
 		}
 	}
 }
+
+func TestMountedGOROOT(t *testing.T) {
+	if runtime.GOOS == "js" {
+		t.Skip("GOROOT mounts require a native host")
+	}
+	dir := t.TempDir()
+	root := filepath.Join(dir, "sdk")
+	if err := os.MkdirAll(filepath.Join(root, "src"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Exercise a directory listing larger than the guest's first buffer.
+	for i := range 80 {
+		if err := os.WriteFile(filepath.Join(root, "src", fmt.Sprintf("sample-%02d", i)), []byte("abcde"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "outside"), []byte("private"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink("../outside", filepath.Join(root, "escape")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const source = `package probe
+import ("runtime"; "os"; "io"; "io/fs")
+func Check() int {
+	root:=runtime.GOROOT()
+	if root!="/goroot" { return 1 }
+	if _,err:=os.ReadFile(root+"/escape");err==nil { return 2 }
+	if err:=os.Chdir(root+"/src");err!=nil { return 3 }
+	dir,err:=os.Open(".")
+	if err!=nil { return 4 }
+	names,err:=dir.Readdirnames(2)
+	if err!=nil || len(names)!=2 || names[0]!="sample-00" || names[1]!="sample-01" { return 5 }
+	rest,err:=dir.ReadDir(-1)
+	if err!=nil || len(rest)!=78 || rest[77].Name()!="sample-79" { return 6 }
+	info,err:=rest[77].Info()
+	if err!=nil || info.IsDir() || info.Size()!=5 || info.ModTime().IsZero() {return 7}
+	name:="sample-79"
+	f,err:=os.Open(name)
+	if err!=nil {return 8}
+	fi,err:=f.Stat()
+	if err!=nil || !os.SameFile(fi,info) {return 9}
+	if off,err:=f.Seek(-2,io.SeekEnd);err!=nil || off!=3 { return 10 }
+	b:=make([]byte,3)
+	if n,err:=f.Read(b);n!=2 || err!=nil || string(b[:2])!="de" {return 11}
+	if n,err:=f.ReadAt(b,1);n!=3 || err!=nil || string(b)!="bcd" {return 12}
+	if !os.IsPermission(f.Chmod(0600)) || !os.IsPermission(os.WriteFile(name,nil,0600)) ||
+	   !os.IsPermission(os.MkdirAll("new",0700)) || !os.IsPermission(os.RemoveAll(root)) ||
+	   !os.IsPermission(os.Rename(name,"/tmp/x")) {return 13}
+	if os.WriteFile("/tmp/x",b,0600)!=nil || !os.IsPermission(os.Rename("/tmp/x",name)) {return 14}
+	data,err:=fs.ReadFile(os.DirFS(root),"src/"+name)
+	if err!=nil || string(data)!="abcde" {return 15}
+	return 0
+}`
+	e := go2wasm.New()
+	e.GOROOT = root
+	code, err := e.Compile("probe.go", []byte(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(code, []byte(root)) {
+		t.Fatal("host path embedded in module")
+	}
+	if _, err := go2wasm.New().Call(t.Context(), code, "Check"); err == nil {
+		t.Fatal("mounted module ran without an explicit GOROOT")
+	}
+	got, err := e.Call(t.Context(), code, "Check")
+	if err != nil || len(got) != 1 || got[0] != 0 {
+		t.Fatalf("mounted GOROOT: %v, %v", got, err)
+	}
+	plain := go2wasm.New()
+	code, err = plain.Compile("plain.go", []byte(`package main
+import ("runtime";"os")
+func main() {
+	if runtime.GOROOT()!="" || os.Mkdir("/goroot",0700)!=nil { panic("implicit mount") }
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = plain.Run(code); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestJavaScriptBridge(t *testing.T) {
+	if runtime.GOOS == "js" {
+		t.Skip("the Web SDK tests JavaScript access in the execution Worker")
+	}
+	const src = `package main
+import ("math";"os";"runtime";"syscall/js")
+var function=js.Global().Get("Function")
+var relay=function.New("f","x","return f.call({base: 11},x)")
+func throws(f func())(ok bool){
+	defer func(){if x:=recover();x!=nil{_,ok=x.(js.Error)}}()
+	f()
+	return
+}
+func Nested() int{
+	if !js.Global().Get("visits").IsUndefined(){return -1}
+	js.Global().Set("visits",1)
+	inner:=js.FuncOf(func(this js.Value,args []js.Value)any{
+		runtime.GC()
+		return this.Get("base").Int()+args[0].Int()
+	})
+	out:=make(chan int,1)
+	outer:=js.FuncOf(func(_ js.Value,args []js.Value)any{
+		n:=relay.Invoke(inner,args[0]).Int()
+		out<-n
+		return n
+	})
+	runtime.GC()
+	x:=outer.Invoke(10).Int()
+	inner.Release()
+	outer.Release()
+	if !throws(func(){outer.Invoke(7)}){return -2}
+	return x+<-out
+}
+func Values() bool{
+	echo:=function.New("x","return x")
+	v:=echo.Invoke(map[string]any{"s":"\ufeffhello 水","b":true})
+	if v.Get("s").String()!="\ufeffhello 水"||!v.Get("b").Bool()||!v.Truthy(){return false}
+	v.Delete("b")
+	v.Set("a",[]any{1,2,nil})
+	a:=v.Get("a")
+	a.SetIndex(1,42)
+	if !v.Get("b").IsUndefined() || a.Length()!=3 || !a.Index(1).Equal(js.ValueOf(42)) || !a.Index(2).IsNull(){return false}
+	if !echo.Invoke(math.NaN()).IsNaN()||!math.Signbit(echo.Invoke(math.Copysign(0,-1)).Float()){return false}
+	ctor:=js.Global().Get("Uint8ClampedArray")
+	dst:=ctor.New(6)
+	if !dst.InstanceOf(ctor)||js.CopyBytesToJS(dst.Call("subarray",1,4),[]byte{1,13,211,4})!=3{return false}
+	var data [6]byte
+	if js.CopyBytesToGo(data[:],dst)!=6||data!=[6]byte{0,1,13,211}{return false}
+	return throws(func(){js.Global().Get("JSON").Call("parse","?")})&&
+		throws(func(){function.New("throw new Error('bad')").Invoke()})
+}
+func Exit(){
+	cb:=js.FuncOf(func(js.Value,[]js.Value)any {os.Exit(37);return nil})
+	function.New("cb","try {cb()} catch (e) {}").Invoke(cb)
+	panic("exit returned")
+}
+func Spin(){function.New("for (;;) {}").Invoke()}
+func main(){}`
+	e := go2wasm.New()
+	code, err := e.Compile("bridge.go", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A saved module gets a fresh JS realm for each standalone call.
+	for _, test := range []struct {
+		name string
+		want uint64
+	}{{"Nested", 42}, {"Nested", 42}, {"Values", 1}} {
+		v, err := e.Call(t.Context(), code, test.name)
+		if err != nil || len(v) != 1 || v[0] != test.want {
+			t.Fatalf("%s: got %v, %v", test.name, v, err)
+		}
+	}
+	var exit interface{ ExitCode() int }
+	if _, err = e.Call(t.Context(), code, "Exit"); !errors.As(err, &exit) || exit.ExitCode() != 37 {
+		t.Fatalf("callback exit: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err = e.Call(ctx, code, "Spin"); err == nil || ctx.Err() != context.DeadlineExceeded {
+		t.Fatalf("JS cancellation: %v (%v)", err, ctx.Err())
+	}
+}
+
+func TestCombinedServices(t *testing.T) {
+	if runtime.GOOS == "js" {
+		t.Skip("native host services")
+	}
+	e := go2wasm.New()
+	e.GOROOT = t.TempDir()
+	code, err := e.Compile("services.go", []byte(`package main
+import ("syscall/js";"runtime";"os")
+func Read() int {
+	b,err:=os.ReadFile(runtime.GOROOT()+"/number")
+	if err!=nil{panic(err)}
+	return js.Global().Get("Number").Invoke(string(b)).Int()
+}
+func main(){}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{12, 42} {
+		e.GOROOT = t.TempDir()
+		if err := os.WriteFile(filepath.Join(e.GOROOT, "number"), []byte(strconv.Itoa(n)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := e.Call(t.Context(), code, "Read")
+		if err != nil || len(got) != 1 || int(got[0]) != n {
+			t.Fatalf("got %v, %v, want %d", got, err, n)
+		}
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"math/bits"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1493,8 +1494,8 @@ func TestUpstreamRun(t *testing.T) {
 	// missing imports and timeouts, against the run compatibility target.
 	const eligible = 946
 	run := counts["run"]
-	if run["BUILD"] != 1006-eligible || 100*run["PASS"] < 99*eligible {
-		t.Errorf("expected at least 99%% of %d eligible run fixtures, got %d passes and %d exclusions", eligible, run["PASS"], run["BUILD"])
+	if run["BUILD"] != 1006-eligible || run["PASS"] != eligible {
+		t.Errorf("expected all %d eligible run fixtures, got %d passes and %d exclusions", eligible, run["PASS"], run["BUILD"])
 	}
 	for _, name := range baseline {
 		if !passed[name] {
@@ -1553,6 +1554,9 @@ func upstreamCase(t *testing.T, action, dir, name string, src []byte) (status, d
 		return "IMPORT", strings.Join(missing, ", ")
 	}
 	e := go2wasm.New()
+	// The reference toolchain supplies the source tree. Only programs
+	// that use the read-only file service will request a mount.
+	e.GOROOT = runtime.GOROOT()
 	var out bytes.Buffer
 	e.Output = &out
 	files := map[string][]byte{name: src}

@@ -1,6 +1,7 @@
 package wasm
 
 import (
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"unicode/utf8"
@@ -75,19 +76,22 @@ func Encode(m Module) []byte {
 	if len(m.Contract) != 0 {
 		maximum = LinkedMemoryPages
 	}
+	count := len(m.Imports)
 	if guest {
-		count := len(m.Imports) + 1 // memory
+		count++ // memory
 		if m.TableSize > 0 {
 			count++
 		}
-		imports.Index(count)
-		for i, fn := range m.Imports {
-			types.signature(fn)
-			imports.vector([]byte(m.ImportFrom))
-			imports.vector([]byte(fn.Export))
-			imports.Op(0)
-			imports.Index(i)
-		}
+	}
+	imports.Index(count)
+	for i, fn := range m.Imports {
+		types.signature(fn)
+		imports.vector([]byte(cmp.Or(fn.Module, m.ImportFrom)))
+		imports.vector([]byte(fn.Export))
+		imports.Op(0)
+		imports.Index(i)
+	}
+	if guest {
 		imports.vector([]byte(m.ImportFrom))
 		imports.vector([]byte(MemoryName))
 		imports.Op(2)
@@ -121,7 +125,7 @@ func Encode(m Module) []byte {
 	}
 	mod := Buf(moduleHeader)
 	mod.section(1, types)
-	if guest {
+	if count != 0 {
 		mod.section(2, imports)
 	}
 	mod.section(3, functions)

@@ -19,6 +19,7 @@ import (
 )
 
 type program struct {
+	mountRoot, javascript     bool
 	profile                   bool
 	finalizerShapes           map[string]wasm.Function
 	finalizerAdapters         map[string]int
@@ -69,22 +70,26 @@ type library struct {
 	names     map[string]int
 }
 
-// Lower the allocator and collector once with the scalar backend itself.
-// Keeping the library at index zero makes its internal calls relocatable
-// across user programs without patching any instruction bytes.
-var runtimeLibrary = sync.OnceValues(func() (*library, error) {
-	return buildRuntime(runtime.Sources())
-})
+// Wasm numbers imports before definitions. The embedded runtime contains
+// direct calls, so cache one lowering per import count instead of patching
+// variable-length indices in its binary instruction stream.
+var (
+	runtimeLibrary = runtimeCache(runtime.Sources)
+	valueLibrary   = runtimeCache(runtime.ValueSources)
+	hostLibrary    = runtimeCache(runtime.HostSources)
+)
 
-var valueLibrary = sync.OnceValues(func() (*library, error) {
-	return buildRuntime(runtime.ValueSources())
-})
+func runtimeCache(sources func() map[string][]byte) func(int) (*library, error) {
+	var byOffset sync.Map
+	return func(offset int) (*library, error) {
+		load, _ := byOffset.LoadOrStore(offset, sync.OnceValues(func() (*library, error) {
+			return buildRuntime(sources(), offset)
+		}))
+		return load.(func() (*library, error))()
+	}
+}
 
-var hostLibrary = sync.OnceValues(func() (*library, error) {
-	return buildRuntime(runtime.HostSources())
-})
-
-func buildRuntime(sources map[string][]byte) (*library, error) {
+func buildRuntime(sources map[string][]byte, offset int) (*library, error) {
 	pkg, err := frontend.BuildRuntime(sources)
 	if err != nil {
 		return nil, err
@@ -94,11 +99,11 @@ func buildRuntime(sources map[string][]byte) (*library, error) {
 	names := make(map[string]int)
 	for _, name := range slices.Sorted(maps.Keys(pkg.Members)) {
 		if fn := pkg.Func(name); fn != nil && fn.Blocks != nil && name != "init" {
-			names[name] = len(funcs)
+			names[name] = offset + len(funcs)
 			funcs = append(funcs, fn)
 		}
 	}
-	var m wasm.Module
+	m := wasm.Module{Imports: make([]wasm.Function, offset)}
 	if err := p.emit(&m, funcs); err != nil {
 		return nil, err
 	}
@@ -106,9 +111,9 @@ func buildRuntime(sources map[string][]byte) (*library, error) {
 }
 
 // Lower shares the same emitter across all three build modes.
-func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
+func Lower(pkg *ssa.Package, contract linker.Contract, mountRoot bool) (wasm.Module, error) {
 	var m wasm.Module
-	p := program{root: pkg, hostPath: contract.Path, table: contract.Kind != "", indices: make(map[*ssa.Function]int), globals: make(map[*ssa.Global]int), guest: contract.Kind == linker.Guest}
+	p := program{root: pkg, mountRoot: mountRoot, hostPath: contract.Path, table: contract.Kind != "", indices: make(map[*ssa.Function]int), globals: make(map[*ssa.Global]int), guest: contract.Kind == linker.Guest}
 	if contract.Kind != "" {
 		var err error
 		m.Contract, err = json.Marshal(contract)
@@ -129,6 +134,10 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 	}
 	if len(p.exports) == 0 && contract.Kind != linker.Host {
 		return m, fmt.Errorf("package has no exported function or main entry point")
+	}
+	funcs, err = p.services(&m, funcs)
+	if err != nil {
+		return m, err
 	}
 	end := runtime.StaticBase
 	maxBytes := abi.MaxBytes
@@ -207,7 +216,7 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 			if p.values {
 				library = valueLibrary
 			}
-			lib, err := library()
+			lib, err := library(len(m.Imports))
 			if err != nil {
 				return m, fmt.Errorf("compile standalone runtime: %w", err)
 			}
@@ -250,6 +259,40 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 		p.start(&m, end, memory)
 	}
 	return m, nil
+}
+
+func serviceFunc(f *ssa.Function, path, name string) bool {
+	return f.Pkg != nil && f.Pkg.Pkg.Path() == path && f.Name() == name && f.Signature.Recv() == nil
+}
+
+// Replace reachable private service stubs by typed Wasm imports. The
+// ordinary offline runtime keeps its real fallback bodies and zero imports.
+func (p *program) services(m *wasm.Module, funcs []*ssa.Function) ([]*ssa.Function, error) {
+	defined := funcs[:0]
+	for _, fn := range funcs {
+		var module, name string
+		switch {
+		case serviceFunc(fn, "syscall/js", "hostCall"):
+			module, name = wasm.JSModule, "call"
+			p.javascript = true
+		case p.mountRoot && serviceFunc(fn, "os", "hostFS"):
+			module, name = wasm.FSModule, "read"
+		default:
+			defined = append(defined, fn)
+			continue
+		}
+		if p.hostPath != "" {
+			return nil, fmt.Errorf("%s requires a standalone module", fn.Pkg.Pkg.Path())
+		}
+		f, err := signature(fn.Signature)
+		if err != nil {
+			return nil, err
+		}
+		f.Module, f.Export = module, name
+		p.indices[fn] = len(m.Imports)
+		m.Imports = append(m.Imports, f)
+	}
+	return defined, nil
 }
 
 func isExport(fn *ssa.Function) bool {
@@ -355,7 +398,11 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 	for _, fn := range funcs {
 		e := emitter{program: p, locals: make(map[ssa.Value]int), tuples: make(map[ssa.Value][]int), roots: make(map[int]int)}
 		e.Export = p.exports[fn]
-		if err := e.function(fn); err != nil {
+		if p.mountRoot && serviceFunc(fn, "runtime", "hasGOROOT") {
+			e.Results = []byte{wasm.I32}
+			e.i32(1)
+			e.Code.Op(wasm.End)
+		} else if err := e.function(fn); err != nil {
 			return fmt.Errorf("%s: %s: %w", fn.Prog.Fset.Position(fn.Pos()), fn.Name(), err)
 		}
 		m.Functions = append(m.Functions, e.Function)

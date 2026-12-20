@@ -24,11 +24,12 @@ import (
 )
 
 const usage = `Usage:
-  go2wasm build [-buildmode=standalone] [-o main.wasm] [file.go | directory]
+  go2wasm build [-buildmode=standalone] [-goroot directory] [-o main.wasm] [file.go | directory]
   go2wasm build -buildmode=host [-hostpath import/path] -o host.wasm [file.go | directory]
   go2wasm build -buildmode=guest -host host.wasm -o guest.wasm [file.go | directory]
-  go2wasm run [-host host.wasm [-event id[=value]]...] [-func main] [file.go | directory | file.wasm] [args...]
+  go2wasm run [-goroot directory] [-host host.wasm [-event id[=value]]...] [-func main] [file.go | directory | file.wasm] [args...]
 
+Use -goroot on build and run to mount a read-only directory at /goroot.
 The input defaults to the current directory. Directory builds target js/wasm.
 The default output is main.wasm. Use -host to link a guest against a compiled host.
 The host import path defaults to "host". Source imports resolve offline.
@@ -57,6 +58,7 @@ func cli(args []string, out io.Writer) error {
 	flags.SetOutput(io.Discard)
 	var output, mode, name, hostPath, hostImport string
 	var events []event
+	root := flags.String("goroot", "", "read-only Go source directory")
 	flags.StringVar(&hostPath, "host", "", "compiled host module")
 	switch cmd {
 	case "build":
@@ -116,6 +118,10 @@ func cli(args []string, out io.Writer) error {
 	}
 
 	engine := go2wasm.New()
+	if *root != "" && (hostPath != "" || cmd == "build" && mode != "standalone") {
+		return errors.New("-goroot requires a standalone module")
+	}
+	engine.GOROOT = *root
 	engine.HostPath = hostImport
 	if cmd == "run" && filepath.Ext(input) == ".wasm" {
 		module, err = os.ReadFile(input)

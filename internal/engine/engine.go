@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-wyvern/go2wasm/internal/linker"
+	"github.com/go-wyvern/go2wasm/internal/wasm"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
@@ -17,12 +18,52 @@ import (
 
 // Call invokes one export and releases the instance on return.
 func Call(ctx context.Context, out io.Writer, module []byte, name string, args ...uint64) ([]uint64, error) {
+	return CallWithRoot(ctx, out, "", module, name, args...)
+}
+
+// CallWithRoot provisions only the services actually imported by the
+// module. Compiled bytes never confer filesystem access on their own.
+func CallWithRoot(ctx context.Context, out io.Writer, root string, module []byte, name string, args ...uint64) ([]uint64, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	rt := NewRuntime(ctx)
 	defer rt.Close(ctx)
-	mod, err := rt.InstantiateWithConfig(ctx, module, wazero.NewModuleConfig().WithStartFunctions())
+	code, err := rt.CompileModule(ctx, module)
+	if err != nil {
+		return nil, err
+	}
+	defer code.Close(ctx)
+	var js, fs bool
+	for _, fn := range code.ImportedFunctions() {
+		mod, _, _ := fn.Import()
+		switch mod {
+		case wasm.JSModule:
+			js = true
+		case wasm.FSModule:
+			fs = true
+		}
+	}
+	if fs {
+		if root == "" {
+			return nil, fmt.Errorf("module requires a read-only GOROOT mount")
+		}
+		mount, err := MountGOROOT(ctx, rt, root)
+		if err != nil {
+			return nil, err
+		}
+		defer mount.Close()
+	}
+	cfg := wazero.NewModuleConfig().WithStartFunctions()
+	if js {
+		cleanup, err := InstallJS(ctx, rt)
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		cfg = cfg.WithStartFunctions(wasm.JSStart)
+	}
+	mod, err := rt.InstantiateModule(ctx, code, cfg)
 	if err != nil {
 		return nil, err
 	}

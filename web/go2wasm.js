@@ -90,8 +90,10 @@ export async function compile({ files, packages, mode, hostPath, host, signal })
 }
 
 // A supplied module is authoritative. A failed fetch, validation or link
-// must never silently switch to compiling a different program.
-export async function run({ wasm, files, packages, host, entry = 'main', args = [], signal, onProgress, onOutput }) {
+// must never silently switch to compiling a different program. Set
+// javascript: true only for trusted programs. syscall/js grants access to
+// the execution Worker's global scope, including browser networking APIs.
+export async function run({ wasm, files, packages, host, javascript = false, entry = 'main', args = [], signal, onProgress, onOutput }) {
   signal?.throwIfAborted()
   if (host !== undefined) host = await bytes(host, signal)
   if (wasm === undefined) {
@@ -106,7 +108,7 @@ export async function run({ wasm, files, packages, host, entry = 'main', args = 
   const runtime = channel(new URL('./runtime.worker.js', import.meta.url), 'go2wasm-runtime', signal, onOutput)
   try {
     // Send a copy so the caller can reuse, download or cache the same bytes.
-    const result = await runtime.send({ op: 'start', wasm, host, entry, args })
+    const result = await runtime.send({ op: 'start', wasm, host, javascript: javascript === true, entry, args })
     return {
       wasm, result,
       call: (entry, ...args) => runtime.send({ op: 'call', entry, args }),

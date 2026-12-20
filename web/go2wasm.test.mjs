@@ -14,7 +14,7 @@ if (!dist) throw Error('Expected the directory containing go2wasm.js')
 // Serve the real distribution on loopback. Record requests at the server so
 // the cold-path check covers nested worker fetches and importScripts, too.
 const requests = []
-let saved, holdCompiler
+let saved, savedJS, holdCompiler
 const server = createServer(async (req, res) => {
   const path = new URL(req.url, 'http://localhost').pathname
   requests.push(path)
@@ -23,9 +23,10 @@ const server = createServer(async (req, res) => {
     res.setHeader('Content-Type', 'text/html')
     return res.end('<!doctype html><title>Browser SDK test</title>')
   }
-  if (path === '/saved.wasm' && saved) {
+  const binary = path === '/saved.wasm' ? saved : path === '/bridge.wasm' ? savedJS : undefined
+  if (binary) {
     res.setHeader('Content-Type', 'application/wasm')
-    return res.end(saved)
+    return res.end(binary)
   }
   if (path === '/compiler.wasm.gz' && holdCompiler) {
     holdCompiler() // Keep this request pending until the test aborts the worker.
@@ -198,6 +199,45 @@ func main() {
   assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(Uint8Array.from(cancellation.bytes))), [])
   await workers(page)
 
+  // Use the real Worker JavaScript engine during package initialization,
+  // then call a Go function with a receiver and UTF-8 arguments.
+  const javascript = await page.evaluate(async () => {
+    const session = await sdk.run({
+      javascript: true, entry: 'RoundTrip', args: [3],
+      files: { 'bridge.go': `package main
+
+import (
+    "os"
+    "syscall/js"
+)
+
+var apply = js.Global().Get("Function").New("cb", "x", "return cb.call({n:6}, x, '水') + 1")
+
+func RoundTrip(x int) int {
+    result := make(chan int, 1)
+    cb := js.FuncOf(func(this js.Value, args []js.Value) any {
+        if len(args) != 2 || args[1].String() != "水" { panic("invalid callback arguments") }
+        n := this.Get("n").Int() * args[0].Int()
+        result <- n
+        return n
+    })
+    defer cb.Release()
+    return apply.Invoke(cb, x).Int() + <-result
+}
+
+func Exit() {
+    cb := js.FuncOf(func(js.Value, []js.Value) any { os.Exit(7); return nil })
+    js.Global().Get("Function").New("cb", "try { cb() } catch {}").Invoke(cb)
+}` }
+    })
+    const values = [session.result, await session.call('RoundTrip', 4)]
+    session.stop()
+    return { values, bytes: Array.from(session.wasm) }
+  })
+  assert.deepEqual(javascript.values, [37, 49])
+  savedJS = Uint8Array.from(javascript.bytes)
+  await workers(page)
+
   // os.Exit flushes the console and terminates the worker, even for exit(0).
   assert.deepEqual(await page.evaluate(async () => {
     const wasm = await sdk.compile({ files: { 'stop.go': `package main
@@ -341,6 +381,25 @@ func Count() int32 { return count }` } })
   }, cancellation.bytes), cancellation.output)
   await workers(cold)
   console.log('Checked Goexit, context, reflect.Select, debug.Stack and log')
+
+  await assert.rejects(cold.evaluate(bytes => sdk.run({
+    wasm: Uint8Array.from(bytes), entry: 'RoundTrip', args: [5]
+  }), javascript.bytes), /javascript: true/)
+  await workers(cold)
+  assert.ok(!requests.includes('/javascript.js'))
+  assert.deepEqual(await cold.evaluate(async () => {
+    const session = await sdk.run({
+      wasm: 'bridge.wasm?v=1', javascript: true, entry: 'RoundTrip', args: [5]
+    })
+    // Even a JS catch block cannot resume an exited Wasm instance.
+    const status = await session.call('Exit').then(() => null, err => err.exitCode)
+    session.stop()
+    return [session.result, status]
+  }), [61, 7])
+  assert.ok(requests.includes('/bridge.wasm'))
+  assert.ok(requests.includes('/javascript.js'))
+  await workers(cold)
+  console.log('Checked opt-in syscall/js callbacks from source and saved Wasm')
 
   await assert.rejects(cold.evaluate(() => sdk.run({
     wasm: new Uint8Array([1]), files: { 'main.go': 'package main; func main() {}' },

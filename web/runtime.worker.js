@@ -1,4 +1,4 @@
-// No Go compiler, wasm_exec.js or application APIs in the execution worker.
+// No Go compiler or wasm_exec.js in the execution worker.
 let program, parentExports
 
 // A generated program owns its output buffer. Reset its length after
@@ -16,9 +16,20 @@ function drain(exports) {
   return new TextDecoder().decode(bytes)
 }
 
-async function start(wasm, host) {
+async function start(wasm, host, javascript) {
   const module = await WebAssembly.compile(wasm)
   const imports = {}
+  const required = WebAssembly.Module.imports(module)
+  if (required.some(i => i.module === 'go2wasm.fs')) {
+    throw new Error('A GOROOT mount requires the native Go SDK or CLI')
+  }
+  const usesJS = required.some(i => i.module === 'go2wasm.js' && i.name === 'call' && i.kind === 'function')
+  if (usesJS) {
+    if (javascript !== true) throw new Error('syscall/js requires javascript: true for trusted programs')
+    if (host !== undefined) throw new Error('syscall/js requires a standalone module')
+    const { javascriptImports } = await import('./javascript.js')
+    imports['go2wasm.js'] = javascriptImports(() => program)
+  }
   if (host !== undefined) {
     // The ABI-specific attach import is checked by WebAssembly.instantiate.
     const [section] = WebAssembly.Module.customSections(module, 'go2wasm.link')
@@ -31,11 +42,14 @@ async function start(wasm, host) {
     imports.host = parentExports
   }
   program = (await WebAssembly.instantiate(module, imports)).exports
+  // Package initializers can call JavaScript, which needs the instance's
+  // memory and callback entry point even during the first call.
+  if (usesJS) program.__go2wasm_start()
 }
 
-self.onmessage = async ({ data: { id, op, wasm, host, entry, args } }) => {
+self.onmessage = async ({ data: { id, op, wasm, host, javascript, entry, args } }) => {
   try {
-    if (op === 'start') await start(wasm, host)
+    if (op === 'start') await start(wasm, host, javascript)
     if (op === 'dispatch') {
       entry = '__go2wasm_dispatch'
     } else if (typeof entry !== 'string' || entry.startsWith('__go2wasm_')) {
