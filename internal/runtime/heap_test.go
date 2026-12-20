@@ -338,3 +338,84 @@ func TestSmallObjectGrowth(t *testing.T) {
 	store(heapShadow, heapStatic+4*(count+1))
 	check(100, 18*heapPage+heapHeader)
 }
+
+// The first allocation and the trailing suffix die in the same sweep.
+// A previous hole and newly dead neighbors form one reusable span.
+func TestSweepFreeRuns(t *testing.T) {
+	testHeap(t, 6)
+	first := alloc(8)
+	middle := alloc(8)
+	for i := uint32(0); i < 4; i++ {
+		store(heapStatic+4*i, alloc(8))
+	}
+	last := load(heapStatic + 12)
+	alloc(8)
+	store(heapShadow, heapStatic+16)
+	store(heapStatic+4, 0)
+	collect()
+	if load(heapFreed) != 4 || load(heapEnd) != last+8 {
+		t.Fatal("failed to trim the free suffix")
+	}
+	store(heapStatic, 0)
+	store(heapStatic+8, 0)
+	collect()
+	if load(heapFreed) != 6 || load(heapCount) != 2 || load(heapFreeLimit) != 80 {
+		t.Fatal("failed to coalesce old and new holes")
+	}
+	if alloc(8) != first || alloc(56) != middle {
+		t.Fatal("first-fit order changed")
+	}
+}
+
+func TestSmallBlockReuse(t *testing.T) {
+	testHeap(t, 6)
+	for _, size := range []uint32{8, 16, 24} {
+		first := alloc(size)
+		for i := uint32(0); i < size; i += 4 {
+			store(first+i, 0x12345678)
+		}
+		keep := alloc(8)
+		store(keep, 42)
+		store(heapStatic, keep)
+		store(heapShadow, heapStatic+4)
+		collect()
+		if p := alloc(size); p != first || load(keep) != 42 {
+			t.Fatal("failed to reuse block or overwrote its neighbor")
+		}
+		for i := uint32(0); i < size; i += 4 {
+			if load(first+i) != 0 {
+				t.Fatal("uncleared word in reused block")
+			}
+		}
+		store(heapShadow, heapStatic)
+		collect()
+	}
+}
+
+func TestInlineStringData(t *testing.T) {
+	testHeap(t, 6)
+	// The arbitrary bytes in a new string must not keep objects alive.
+	// Conversely, reflect can use a dynamic byte slice as typed storage.
+	keep := alloc(8)
+	drop := alloc(8)
+	store(keep, 42)
+	buf := makeSlice(8, 8, 1)
+	store(load(buf), keep)
+	store(heapStatic, buf)
+	a, b := makeString(4), makeString(4)
+	store(load(a), drop)
+	store(load(b), 23)
+	before := load(heapTotal)
+	text := concatString(a, b)
+	if load(heapTotal)-before != heapHeader+8+8 || load(text+4) != 8 {
+		t.Fatal("string does not have a compact header")
+	}
+	store(heapStatic+4, load(text)+7)
+	store(heapShadow, heapStatic+8)
+	for range 2 {
+		collect()
+		if load(heapLive) != 3 || load(heapFreed) != 3 || load(keep) != 42 || load(load(text)+4) != 23 {
+			t.Fatal("string bytes or reflected storage traced incorrectly")
+		}
+	}
+}

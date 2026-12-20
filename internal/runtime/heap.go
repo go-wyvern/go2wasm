@@ -76,7 +76,17 @@ func alloc(n uint32) uint32 {
 			addCounter(heapTotal, span)
 			addCounter(heapMallocs, 1)
 			store(block, span|heapUsed)
-			zero(block+heapHeader, span-heapHeader)
+			// Small fixed spans can skip the bulk memory.fill call.
+			if span <= 24 {
+				store(block+8, 0)
+				store(block+12, 0)
+				if span == 24 {
+					store(block+16, 0)
+					store(block+20, 0)
+				}
+			} else {
+				zero(block+heapHeader, span-heapHeader)
+			}
 			if extra != 0 {
 				sampleAlloc(block+span-4, n)
 			}
@@ -307,10 +317,7 @@ func collect() {
 			store(f+4, 0)
 		}
 	}
-	if dense {
-		heapIndexBlocks(base, top)
-	}
-	heapSweep(top)
+	heapSweep(base, top)
 }
 
 func heapIndexBlocks(base, top uint32) {
@@ -321,49 +328,46 @@ func heapIndexBlocks(base, top uint32) {
 	}
 }
 
-// Sweep backwards using the scratch index. Trim a free suffix, coalesce
-// neighboring holes, and rebuild the size classes in address order.
-func heapSweep(index uint32) {
-	end := index
+// Walk the headers once in address order. Each live block closes the
+// preceding free run, if any. Link the coalesced holes backwards so the
+// size classes still return low addresses first. No sweep index is needed.
+func heapSweep(base, top uint32) {
+	end := base
 	freed := load(heapFreed)
 	var head, live, holes, bytes, largest uint32
-	store(heapFree, 0)
-	for i := load(heapCount); i != 0; i-- {
-		block := load(index + (i-1)*4)
+	profile := load(profileBase)
+	for block := base; block < top; {
 		header := load(block)
 		size := header &^ 7
 		if header&heapMarked != 0 {
+			if block != end {
+				span := block - end
+				if span > largest {
+					largest = span
+				}
+				store(end, span)
+				store(end+4, head)
+				head = end
+				holes++
+			}
 			store(block, header&^heapMarked)
 			live++
 			bytes += size
-			continue
-		}
-		if header&heapUsed != 0 {
-			if load(profileBase) != 0 {
+			end = block + size
+		} else if header&heapUsed != 0 {
+			if profile != 0 {
 				sampleFree(block + size - 4)
 			}
 			freed++
 		}
-		if block+size == end {
-			end = block
-			continue
-		}
-		if block+size == head {
-			size += load(head)
-			holes--
-		} else if head != 0 {
-			insertFree(head, load(head))
-		}
-		if size > largest {
-			largest = size
-		}
-		store(block, size)
-		head = block
-		holes++
+		block += size
 	}
 	store(heapEnd, end)
-	if head != 0 {
+	store(heapFree, 0)
+	for head != 0 {
+		next := load(head + 4)
 		insertFree(head, load(head))
+		head = next
 	}
 	store(heapFreeLimit, largest)
 	store(heapCount, live+holes)

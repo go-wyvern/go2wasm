@@ -13,6 +13,23 @@ func compareString(a, b uint32) int32 {
 	return int32(n) - int32(m)
 }
 
+// A newly built string needs only its two-word header and immutable
+// bytes. Its sole pointer addresses this same block. Skipping the scan
+// prevents arbitrary byte sequences from retaining unrelated objects.
+func makeString(size uint32) uint32 {
+	if size == 0 {
+		return 0
+	}
+	if size > heapMax-heapHeader-8 {
+		store(fault, faultMakeSlice)
+		return 0
+	}
+	p := allocRaw(8 + size)
+	store(p, p+8)
+	store(p+4, size)
+	return p
+}
+
 func concatString(a, b uint32) uint32 {
 	n, m := load(a+4), load(b+4)
 	if n == 0 {
@@ -21,7 +38,7 @@ func concatString(a, b uint32) uint32 {
 	if m == 0 {
 		return a
 	}
-	out := makeSlice(n+m, n+m, 1)
+	out := makeString(n + m)
 	if out == 0 {
 		return 0
 	}
@@ -161,7 +178,11 @@ func encodeRune(p, r uint32) uint32 {
 
 func stringFromRunes(s uint32) uint32 {
 	p, n := load(s), load(s+4)
-	out := makeSlice(0, n, 4)
+	if n > (heapMax-heapHeader-8)/4 {
+		store(fault, faultMakeSliceCap)
+		return 0
+	}
+	out := makeString(4 * n)
 	if out == 0 {
 		return 0
 	}
@@ -175,7 +196,7 @@ func stringFromRunes(s uint32) uint32 {
 }
 
 func runeString(r uint32) uint32 {
-	out := makeSlice(0, 4, 1)
+	out := makeString(4)
 	store(out+4, encodeRune(load(out), r))
 	return out
 }
