@@ -70,6 +70,8 @@ SDK callers select files explicitly. Place dependency sources in `engine.Package
 
 The frontend uses `go/parser`, `go/types` and `golang.org/x/tools/go/ssa` in memory. The target uses 32-bit `int` and `uint`, including during constant checking. File selection and the target data model are separate decisions. Prefer explicit widths at module boundaries.
 
+For compile-only applications, use `github.com/go-wyvern/go2wasm/compiler`. Its `New` constructor provides the same build methods without importing wazero. `compiler.HostInterface` extracts the Go API and link metadata for a compiler in another process or Worker. Loading a guest still requires the executable host.
+
 ## 3. From SSA to bytes
 
 The backend visits dependencies before their importers, gathers functions and globals, then assigns stable function indices. A diamond dependency gets one set of globals and one initializer per module. Each build compiles all reachable source packages. A guest links against the compiled host through its contract.

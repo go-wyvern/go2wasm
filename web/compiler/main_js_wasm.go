@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"syscall/js"
 
-	"github.com/go-wyvern/go2wasm"
+	"github.com/go-wyvern/go2wasm/compiler"
 )
 
 func main() {
@@ -38,7 +38,7 @@ func compile(request js.Value) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("files: %w", err)
 	}
-	compiler := go2wasm.New()
+	compiler := compiler.New()
 	if packages := request.Get("packages"); !packages.IsUndefined() {
 		if !isRecord(packages) {
 			return nil, fmt.Errorf("packages must map import paths to source files")

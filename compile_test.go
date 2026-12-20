@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/go-wyvern/go2wasm"
+	"github.com/go-wyvern/go2wasm/compiler"
 	"github.com/tetratelabs/wazero"
 )
 
@@ -2233,5 +2234,29 @@ func main(){testing.Main(nil,[]testing.InternalTest{{Name:"case",F:check}},nil,n
 				t.Fatalf("got %q, want %q, error %v", output.String(), tc.want, err)
 			}
 		})
+	}
+}
+
+func TestCompilerHostInterface(t *testing.T) {
+	c := compiler.New()
+	host, err := c.CompileHost(map[string][]byte{"host.go": []byte("package host; func Answer() int {return 42}")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api, err := compiler.HostInterface(host)
+	if err != nil || len(api) >= len(host) {
+		t.Fatalf("interface size %d/%d: %v", len(api), len(host), err)
+	}
+	files := map[string][]byte{"guest.go": []byte(`package main; import "host"; func main(){println(host.Answer())}`)}
+	want, err := go2wasm.New().CompileGuest(files, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.CompileGuest(files, api)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("guest mismatch: %v", err)
+	}
+	if _, err := compiler.HostInterface(got); err == nil {
+		t.Fatal("accepted a guest as a host")
 	}
 }
