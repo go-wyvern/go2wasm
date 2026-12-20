@@ -1838,6 +1838,33 @@ func Check() bool {
 	gcCheck(t, m, "Check", 1)
 }
 
+// Values used after a retry, including the operands of a blocking operation,
+// must survive even when adjacent temporaries have no continuation slot.
+func TestRuntimeSuspendedLocals(t *testing.T) {
+	m := gcModule(t, `package main
+import "runtime"
+func pair(i int) (int64, float64) { return int64(i)<<36, float64(i)+0.5 }
+func Check() (ok bool) {
+    c:=make(chan int)
+    defer func(){ ok=ok && <-c==99 }()
+    go func(){
+        for i:=1;i<=6;i++ { runtime.GC(); c<-i }
+        c<-99
+    }()
+    a,b:=1,2
+    for i:=1;i<=6;i++ {
+        x,y:=pair((a+b)*i)
+        item:=&[2]int{a,b}
+        v,open:=<-c
+        if !open || v!=i || x!=int64(3*v)<<36 || y!=float64(3*v)+0.5 { return false }
+        if item[0]!=a || item[1]!=b {return false}
+        a,b=b,a
+    }
+    return a==1 && b==2
+}`)
+	gcCheck(t, m, "Check", 1)
+}
+
 func TestRuntimeAllocationProfile(t *testing.T) {
 	m := gcModule(t, `package main
 import "runtime"

@@ -126,6 +126,59 @@ func (e *emitter) phase(phase int) {
 	e.Code.Op(wasm.I32Eq, wasm.If, wasm.Empty)
 }
 
+type savedLocal struct {
+	id   int
+	kind byte
+}
+
+// A suspension retries the blocking instruction. Only a value used outside
+// the uninterrupted part of the block that defined it can survive a retry.
+// Keep operands of the blocking instruction itself, loop-carried values,
+// captured arguments and the emitter's defer/recover state. In particular,
+// avoid spilling every short-lived SSA temporary at every recursive call.
+func (e *emitter) savedLocals(fn *ssa.Function) []savedLocal {
+	var saved []savedLocal
+	ephemeral := make([]bool, len(e.Params)+len(e.Locals))
+	for _, block := range fn.Blocks {
+		local := make(map[ssa.Instruction]bool)
+		for i := len(block.Instrs) - 1; i >= 0; i-- {
+			ins := block.Instrs[i]
+			if v, ok := ins.(ssa.Value); ok && v.Referrers() != nil {
+				confined := true
+				for _, use := range *v.Referrers() {
+					if _, phi := use.(*ssa.Phi); phi || !local[use] {
+						confined = false
+						break
+					}
+				}
+				if confined {
+					if id, ok := e.locals[v]; ok {
+						ephemeral[id] = true
+					}
+					for _, id := range e.tuples[v] {
+						ephemeral[id] = true
+					}
+				}
+			}
+			_, drain := ins.(*ssa.RunDefers)
+			if e.canSuspend(ins) || drain {
+				clear(local)
+			} else {
+				local[ins] = true
+			}
+		}
+	}
+	for i, kind := range e.Params {
+		saved = append(saved, savedLocal{i, kind})
+	}
+	for j, kind := range e.Locals {
+		if i := j + len(e.Params); !ephemeral[i] {
+			saved = append(saved, savedLocal{i, kind})
+		}
+	}
+	return saved
+}
+
 func (e *emitter) restore() {
 	e.phase(runtime.Resuming)
 	ptr := e.scratch()
@@ -134,10 +187,10 @@ func (e *emitter) restore() {
 	e.Code.Mem(wasm.I32Load, 2, 4)
 	e.local(wasm.LocalSet, e.pc)
 	for i, k := range e.live {
-		op, _, align := slotOps(k)
+		op, _, align := slotOps(k.kind)
 		e.local(wasm.LocalGet, ptr)
 		e.Code.Mem(op, align, 8+i*8)
-		e.set(i)
+		e.set(k.id)
 	}
 	// The runtime may cache this frame for the next suspension. Clear
 	// its old roots once copied. The first word now links the spare list.
@@ -158,9 +211,9 @@ func (e *emitter) unwind(pc int) {
 	ptr := e.scratch()
 	e.local(wasm.LocalSet, ptr)
 	for i, k := range e.live {
-		_, op, align := slotOps(k)
+		_, op, align := slotOps(k.kind)
 		e.local(wasm.LocalGet, ptr)
-		e.local(wasm.LocalGet, i)
+		e.local(wasm.LocalGet, k.id)
 		e.Code.Mem(op, align, 8+i*8)
 	}
 	e.leaveFrame()

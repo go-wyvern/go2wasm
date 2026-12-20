@@ -23,7 +23,7 @@ type emitter struct {
 	roots             map[int]int // Wasm local index → byte offset in this shadow frame
 	frame, pc, caller int
 	traced            bool
-	live              []byte // SSA registers saved at suspension (excludes compiler scratch)
+	live              []savedLocal // typed registers saved at suspension
 	starts            []int
 	cases, current    int
 }
@@ -104,7 +104,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 	}
 	e.prepareUnwind(fn)
 	if e.suspends[fn] {
-		e.live = append(append([]byte{}, e.Params...), e.Locals...)
+		e.live = e.savedLocals(fn)
 	}
 	if e.guest {
 		// A host may wrap a script callback in its own closure. Associate
