@@ -385,6 +385,7 @@ func main() {}` } })
   })
   await workers(page)
   assert.ok(requests.includes('/compiler.wasm.gz'))
+  if (process.argv.includes('--self-host')) assert.ok(!requests.includes('/wasm_exec.js'))
   console.log('Compiled, edited and linked Go sources in', browser.version())
   await page.close()
 

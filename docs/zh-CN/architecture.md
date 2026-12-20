@@ -263,6 +263,8 @@ sh web/build.sh
 python3 -m http.server 8080 --bind 127.0.0.1 --directory web/dist
 ```
 
+要验证自举，在安装 Playwright Core 和 Chrome 后执行 `sh web/build.sh --self-host` 和 `node web/go2wasm.test.mjs web/dist --self-host`。本机 go2wasm CLI 读取 Go 源码和临时依赖目录，生成浏览器编译器。Chrome 再用它把新的 Go 程序编译为 Wasm。测试会检查编译 Worker 没有请求 `wasm_exec.js`。默认构建仍用 Go 工具链生成浏览器编译器。
+
 在编辑器页面打开浏览器控制台，粘贴以下代码。入口包导入另一个以源码形式提供的包。`run` 编译这些文件并调用指定的导出函数。每次新建会话时，计数器从零开始。
 
 ```js

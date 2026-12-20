@@ -263,6 +263,8 @@ sh web/build.sh
 python3 -m http.server 8080 --bind 127.0.0.1 --directory web/dist
 ```
 
+For a self-hosting check, use `sh web/build.sh --self-host` and run `node web/go2wasm.test.mjs web/dist --self-host` with Playwright Core and Chrome installed. A native go2wasm CLI compiles the browser compiler from its Go sources and a temporary dependency tree. Inside Chrome the resulting module builds new programs from source. The test verifies that the compiler Worker does not request `wasm_exec.js`. The default build still uses the Go toolchain for the browser compiler.
+
 Run this example in the playground's browser console. The entry package imports a second package supplied as source. `run` compiles the files and invokes the specified export. Each new session starts with a zero counter.
 
 ```js

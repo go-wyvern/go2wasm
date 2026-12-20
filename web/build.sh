@@ -5,10 +5,22 @@ cd "$(dirname "$0")/.."
 out=web/dist
 mkdir -p "$out"
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp/compiler.wasm"; rmdir "$tmp"' EXIT
+trap 'rm -rf "$tmp"' EXIT
 export CGO_ENABLED=0
 go run ./cmd/go2wasm build -o "$out/calc.wasm" ./examples/standalone
-GOOS=js GOARCH=wasm go build -buildvcs=false -trimpath -ldflags='-s -w' -o "$tmp/compiler.wasm" ./web/compiler
+case "${1-}" in
+    --self-host)
+        # Resolve the module graph once. The direct compiler can then read
+        # the vendored Go packages as a private source tree.
+        go mod vendor -o "$tmp/src"
+        go build -o "$tmp/go2wasm" ./cmd/go2wasm
+        GOPATH="$tmp" "$tmp/go2wasm" build -o "$tmp/compiler.wasm" ./web/compiler
+        ;;
+    "")
+        GOOS=js GOARCH=wasm go build -buildvcs=false -trimpath -ldflags='-s -w' -o "$tmp/compiler.wasm" ./web/compiler
+        ;;
+    *) echo 'usage: web/build.sh [--self-host]' >&2; exit 2 ;;
+esac
 gzip -9n -c "$tmp/compiler.wasm" > "$out/compiler.wasm.gz"
 goroot=$(go env GOROOT)
 # Downloaded Go toolchains can mark wasm_exec.js read-only. Allow rebuilds.
