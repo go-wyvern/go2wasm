@@ -1,7 +1,79 @@
-<section class="wrap showcase" id="arcade" data-modules="{{ root }}play/">
+<section class="wrap showcase" id="spx" data-report="/go2wasm-bench/api/games.json">
   <div class="demo-head">
     <div>
       <h1>{{ page.title }}</h1>
+      <p>{% if zh %}浏览 SPXBench Favorite 游戏，在本机用 SPX 4.0.4 对照运行。{% else %}Browse SPXBench Favorites and compare both builds locally in SPX 4.0.4.{% endif %}</p>
+    </div>
+    <a class="next" href="#arcade">{% if zh %}直接试玩在线小游戏{% else %}Play the browser demos{% endif %} ↓</a>
+  </div>
+  <div class="spx-layout">
+    <div class="spx-picker">
+      <div class="spx-row">
+        <label for="spx-search">Favorite</label>
+        <span id="spx-count" role="status"></span>
+      </div>
+      <input id="spx-search" type="search" inputmode="numeric" maxlength="16" disabled
+        placeholder="{% if zh %}搜索游戏编号{% else %}Find game ID{% endif %}"
+        aria-label="{% if zh %}搜索游戏编号{% else %}Find game ID{% endif %}" aria-controls="spx-list">
+      <select id="spx-fps-filter" aria-controls="spx-list" aria-label="{% if zh %}按帧率筛选{% else %}Filter by FPS{% endif %}" disabled></select>
+      <div id="spx-list"></div>
+      <p id="spx-empty" role="status">{% if zh %}读取游戏清单中…{% else %}Loading games…{% endif %}</p>
+      <button id="spx-retry" hidden>{% if zh %}重试{% else %}Retry{% endif %}</button>
+    </div>
+
+    <div class="spx-card">
+      <div class="spx-row">
+        <h2 id="spx-id">SPX 4.0.4</h2>
+        <a class="next" id="spx-report" href="/go2wasm-bench/games.html?lang={% if zh %}zh{% else %}en{% endif %}">{% if zh %}对比基准结果{% else %}Compare results{% endif %}<svg class="icon ext" aria-hidden="true"><use href="#external"/></svg></a>
+      </div>
+      <p id="spx-notice" role="status" hidden></p>
+      <div id="spx-results" hidden>
+        <table>
+          <thead><tr><th scope="col">{% if zh %}基准指标{% else %}Benchmark{% endif %}</th><th scope="col">ixgo</th><th scope="col">go2wasm</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">ispx.wasm</th><td id="ix-host"></td><td id="go-host"></td></tr>
+            <tr><th scope="row">{% if zh %}编译耗时{% else %}Build time{% endif %}</th><td id="ix-time"></td><td id="go-time"></td></tr>
+            <tr><th scope="row">game.wasm</th><td>{% if zh %}不适用{% else %}N/A{% endif %}</td><td id="go-guest"></td></tr>
+            <tr><th scope="row">{% if zh %}平均帧率{% else %}Average FPS{% endif %}</th><td id="ix-fps"></td><td id="go-fps"></td></tr>
+            <tr><th scope="row">≥ 60 FPS</th><td id="ix-goal"></td><td id="go-goal"></td></tr>
+          </tbody>
+        </table>
+        <p>{% if zh %}ixgo 从 Go 生成 interp，go2wasm 从 Go 生成游戏 Guest。maxFPS 设为 90，预热 1 秒后在无输入场景下采集 3 秒。横线表示没有有效测量。{% else %}ixgo builds an interpreter from Go. go2wasm builds a Guest module. With maxFPS set to 90, FPS is measured for 3 seconds without input after a 1-second warm-up. A dash means no valid sample.{% endif %}</p>
+        <details id="spx-issues" hidden>
+          <summary>{% if zh %}查看缺失项原因{% else %}Missing measurements{% endif %}</summary>
+          <ul></ul>
+        </details>
+      </div>
+      <div class="spx-local">
+        <div class="spx-row">
+          <h3>{% if zh %}在本机运行{% else %}Run locally{% endif %}</h3>
+          <label for="spx-port">127.0.0.1 <input id="spx-port" type="number" required min="1" max="65535" value="18747" inputmode="numeric" aria-label="{% if zh %}本地端口{% else %}Local port{% endif %}"></label>
+        </div>
+        <div class="spx-launch">
+          <button type="button" class="btn primary" id="spx-go2wasm" disabled>
+            go2wasm · {% if zh %}实验版{% else %}Experimental{% endif %}<svg class="icon ext" aria-hidden="true"><use href="#external"/></svg>
+          </button>
+          <button type="button" class="btn" id="spx-ixgo" disabled>
+            ixgo · {% if zh %}原版{% else %}Original{% endif %}<svg class="icon ext" aria-hidden="true"><use href="#external"/></svg>
+          </button>
+        </div>
+        <p id="spx-help" role="status">{% if zh %}请先启动本地服务。仅在点击后打开新窗口。游戏资源保留在本机。{% else %}Start the local server first. Buttons open a new window only when clicked. Game files stay on your device.{% endif %}</p>
+      </div>
+    </div>
+  </div>
+
+  <details id="spx-setup">
+    <summary>{% if zh %}如何启动本地 SPX 服务{% else %}Start the local SPX server{% endif %}</summary>
+    <p>{% if zh %}两种配置均使用 SPX 4.0.4 官方渲染器。实验版仅替换 ispx.wasm，游戏脚本及适配层另存为 game.wasm。游戏资源未包含在本站中。按说明准备本地文件，在 go2wasm-bench/games 目录中替换路径并运行以下命令。{% else %}Both setups use the official SPX 4.0.4 renderer. The experimental build replaces only ispx.wasm and loads game scripts and the adapter as game.wasm. Games are not bundled with this site. Prepare the local files, replace the paths and run this command in go2wasm-bench/games.{% endif %}</p>
+    <pre><code>python3 serve.py --web /path/to/unpacked-spx-4.0.4 --xbp /path/to/xbp --build /path/to/build</code></pre>
+    <a class="next" href="https://github.com/go-wyvern/go2wasm-bench/tree/main/games#local-player">{% if zh %}本机运行指南{% else %}Local player guide{% endif %}<svg class="icon ext" aria-hidden="true"><use href="#external"/></svg></a>
+  </details>
+</section>
+<script type="module" src="{{ root }}assets/spx-demo.js"></script>
+<section class="wrap showcase" id="arcade" data-modules="{{ root }}play/">
+  <div class="demo-head">
+    <div>
+      <h2 class="arcade-label">{% if zh %}一个宿主，两款在线游戏{% else %}One host, two browser games{% endif %}</h2>
       <p>{% if zh %}切换 Go 脚本，看看宿主如何保留累计得分。{% else %}Switch Go scripts mid-flight. The host keeps your session score.{% endif %}</p>
     </div>
     <div class="games" role="group" aria-label="{% if zh %}选择游戏{% else %}Choose game{% endif %}">

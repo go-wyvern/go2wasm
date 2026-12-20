@@ -69,3 +69,74 @@
   .module-info>div {margin:9px 0 5px}
   .total strong {font-size:25px}
 }
+
+/* Local SPX releases */
+#spx {padding-bottom:38px}
+.spx-layout {display:grid;grid-template-columns:minmax(235px,26%) minmax(0,1fr);gap:24px}
+.spx-picker,.spx-card,#spx-setup {border-radius:18px;border:1px solid var(--line);padding:24px;min-width:0}
+.spx-row,.spx-launch {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.spx-picker {display:flex;flex-direction:column;background:var(--wash);gap:13px}
+.spx-picker label {font-size:18px;font-weight:650}
+#spx-count {color:var(--text);font:14px var(--mono)}
+#spx input,#spx-fps-filter {color:var(--ink);background:white;border:1px solid #c8d5eb;border-radius:9px;font:inherit;padding:9px 12px;max-width:100%}
+#spx-fps-filter {min-width:0;font-size:14px;cursor:pointer}
+#spx td[data-result] {font-size:13px;color:var(--text)}
+#spx td[data-result=met] {color:#087057;font-weight:600}
+#spx td[data-result=below] {color:#984510;font-weight:600}
+#spx input:focus-visible,#spx-fps-filter:focus-visible {outline:3px solid #437bff;outline-offset:2px}
+#spx-list {overflow:auto;position:relative;flex:1 1 0;min-height:0;scrollbar-width:thin}
+#spx-list:empty {display:none}
+#spx-list a {display:flex;align-items:center;justify-content:space-between;border-radius:8px;padding:12px 14px;font:550 15px var(--mono);margin:2px 0}
+#spx-list a:hover {background:#e5edff}
+#spx-list a:focus-visible {outline-offset:-3px}
+#spx-list a[aria-current] {background:var(--blue);color:white}
+#spx-list a[aria-current]::after {content:"→"}
+#spx-empty,#spx-notice,#spx-issues {font-size:14px;color:var(--text)}
+#spx-retry,#spx summary {cursor:pointer;color:var(--blue);font-weight:600;width:fit-content}
+#spx-notice {margin-top:12px;color:#99501b}
+.spx-card {padding:26px 30px}
+.spx-card h2 {font:650 26px var(--mono);letter-spacing:-.8px}
+.spx-card p,#spx-setup p {font-size:14px;line-height:1.6;color:var(--text);margin-top:13px}
+#spx table {width:100%;margin-top:20px;border-collapse:collapse;font-size:15px;text-align:right;font-variant-numeric:tabular-nums}
+#spx th,#spx td {padding:10px 13px;border-bottom:1px solid var(--line)}
+#spx thead th {background:var(--wash);color:var(--text);font-size:14px}
+#spx thead th:last-child {color:var(--blue)}
+#spx th:first-child {text-align:left;font-weight:550}
+#spx-issues {margin-top:9px}
+#spx-issues ul {padding-left:21px;margin:8px 0;overflow-wrap:anywhere}
+.spx-local {margin-top:22px;padding-top:20px;border-top:1px solid var(--line)}
+.spx-local h3 {font-size:19px}
+.spx-local label {font:14px var(--mono);color:var(--text)}
+#spx-port {width:95px}
+.spx-launch {margin-top:16px;justify-content:flex-start}
+.spx-launch button {min-height:44px;gap:10px;font-size:15px}
+#spx button:disabled {opacity:.5;cursor:not-allowed}
+#spx-setup {padding:17px 23px;background:var(--wash);margin-top:18px}
+#spx-setup pre {white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.6 var(--mono);background:white;border:1px solid var(--line);border-radius:10px;padding:14px}
+#arcade {border-top:1px solid var(--line)}
+.arcade-label {font-size:clamp(26px,3.4vw,40px);letter-spacing:-.025em}
+@media(max-width:1050px) {
+  .spx-picker,.spx-card {padding:17px}
+  .spx-layout {gap:16px}
+  .spx-launch button {padding:0 14px}
+}
+@media(max-width:860px) {
+  .spx-layout {grid-template-columns:100%}
+  #spx-list {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;max-height:130px;flex:auto}
+  #spx-list a {justify-content:center;font-size:14px;padding:12px 4px;margin:0}
+  #spx-list a[aria-current]::after {content:none}
+}
+@media(max-width:560px) {
+  .spx-picker,.spx-card,#spx-setup {padding:15px 12px;border-radius:13px}
+  .spx-picker {gap:9px}
+  #spx-list {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .spx-card h2 {font-size:20px}
+  #spx table,#spx thead th,.spx-card .next {font-size:13px}
+  #spx th,#spx td {padding:10px 4px;overflow-wrap:anywhere}
+  #spx th:first-child {width:29%}
+  .spx-card p,#spx-setup p {font-size:13px}
+  .spx-launch {gap:8px}
+  .spx-launch button {flex:1 1 auto;font-size:14px;padding:0 9px;gap:6px}
+  .spx-local label {font-size:13px}
+  #spx-setup pre {font-size:12px}
+}

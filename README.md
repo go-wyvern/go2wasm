@@ -12,7 +12,7 @@
 
 go2wasm is a pure Go compiler, CLI and SDK that translates Go SSA directly to WebAssembly. Run the same Wasm bytes in a Go application or a browser. Compilation uses Go libraries and requires no LLVM, LLD, Binaryen, cgo or subprocess toolchain.
 
-[Play two games sharing one host](https://go-wyvern.github.io/go2wasm/showcase.html) · [Go compatibility and Wasm sizes](https://go-wyvern.github.io/go2wasm-bench/) · [100 SPX game builds](https://go-wyvern.github.io/go2wasm-bench/games.html)
+[Host + Guest demos and Favorite catalog](https://go-wyvern.github.io/go2wasm/showcase.html) · [Go compatibility and Wasm sizes](https://go-wyvern.github.io/go2wasm-bench/) · [54 Favorite games · builds and FPS](https://go-wyvern.github.io/go2wasm-bench/games.html)
 
 Open the [playground](https://go-wyvern.github.io/go2wasm/play/) and click Run to compile Go and execute it in your browser. You can also [try a saved module](https://go-wyvern.github.io/go2wasm/play/?example=wasm) without downloading the compiler.
 

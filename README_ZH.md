@@ -12,7 +12,7 @@
 
 go2wasm 是一个纯 Go 编译器，提供命令行工具和 SDK，能从 Go SSA 直接生成 WebAssembly。同一份 Wasm 文件可以在 Go 应用和浏览器中运行。编译过程只使用 Go 库，无需 LLVM、LLD、Binaryen、cgo 或外部编译进程。
 
-[试玩同一宿主的两款游戏](https://go-wyvern.github.io/go2wasm/zh-CN/showcase.html) · [官方测试和 Wasm 体积](https://go-wyvern.github.io/go2wasm-bench/?lang=zh) · [100 个游戏的编译对照](https://go-wyvern.github.io/go2wasm-bench/games.html?lang=zh)
+[Host + Guest 示例和 Favorite 目录](https://go-wyvern.github.io/go2wasm/zh-CN/showcase.html) · [官方测试和 Wasm 体积](https://go-wyvern.github.io/go2wasm-bench/?lang=zh) · [54 个 Favorite 游戏的编译与帧率对照](https://go-wyvern.github.io/go2wasm-bench/games.html?lang=zh)
 
 打开[在线编辑器](https://go-wyvern.github.io/go2wasm/play/?lang=zh)，点击「运行」即可编译 Go 源码并执行。也可以[直接运行已经编译好的模块](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=wasm)。两条路径都在浏览器本地完成。
 

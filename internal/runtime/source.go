@@ -2,7 +2,10 @@
 // that need linear memory. The compiler only links these helpers on demand.
 package runtime
 
-import _ "embed"
+import (
+	_ "embed"
+	"strconv"
+)
 
 // Layout shared by the compiler and the embedded runtime. These offsets
 // are internal diagnostics, not a versioned application ABI.
@@ -145,9 +148,15 @@ func ValueSources() map[string][]byte {
 //go:embed registry.go
 var registry []byte
 
-// HostSources includes the table registry only in host builds.
-func HostSources() map[string][]byte {
+// DefaultGroupSize is the original ABI v4 layout. Standalone modules
+// always use its table, even with a wide linked-module compiler.
+const DefaultGroupSize = 256
+
+// HostSources supplies the chosen width explicitly. BuildRuntime compiles
+// the embedded sources directly and does not evaluate Go build tags.
+func HostSources(groupSize int) map[string][]byte {
 	files := ValueSources()
+	files["group.go"] = []byte("package runtime\nconst GroupSize = " + strconv.Itoa(groupSize))
 	files["registry.go"] = registry
 	files["events.go"] = events
 	files["channels.go"] = channels

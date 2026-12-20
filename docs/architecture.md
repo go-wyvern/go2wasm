@@ -454,7 +454,7 @@ b.__go2wasm_close()
 
 ### Limits and lifecycle
 
-- The group shares a 256 MiB linear memory limit. Up to 63 guests can run at once. Each module has 255 usable function slots, including public host functions, methods and runtime error methods.
+- The group shares a 256 MiB linear memory limit. Up to 63 guests can run at once. By default each module has 255 usable function slots, including public host functions, methods and runtime error methods. Build both sides with a compiler built using `go build -tags go2wasm_wide ./cmd/go2wasm` for 4,095 slots per module. This reserves 262,144 table entries per group. The two table layouts cannot be linked together.
 - The Go SDK serializes calls, loading and unloading. Incompatible imports leave the existing host usable. A trap or interruption during execution closes the group. In a browser, discard the group after a trap.
 - The Go SDK reuses the last detached VM for identical bytes, allocates fresh globals and repeats initialization. wazero 1.10.1 retains references to table participants. Reloading different binaries can increase Go process memory until the host closes. Linear memory figures exclude engine overhead.
 

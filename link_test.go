@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -12,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-wyvern/go2wasm/internal/linker"
 	"github.com/go-wyvern/go2wasm/internal/runtime"
+	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"github.com/go-wyvern/go2wasm/testdata/compat"
 )
 
@@ -400,6 +403,79 @@ func Store() int64 {
 		t.Fatal(err)
 	}
 	checkCall(t, h, "Read", 42)
+}
+
+// Exercise two live guests with 2048 distinct callbacks under go2wasm_wide.
+// The compiler also emits internal callbacks, which share this budget.
+func TestLinkCallbackCapacity(t *testing.T) {
+	e := New()
+	host, err := e.CompileHost(files("package host; func Call(f func() int32) int32 { return f() }"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var src strings.Builder
+	src.WriteString(`package main
+import "host"
+var bias int32
+`)
+	const n = runtime.GroupSize / 2
+	add := func(start int) {
+		for i := range n {
+			fmt.Fprintf(&src, "func F%d(add int32) int32 { bias += add; return host.Call(func() int32 { return bias + %d }) }\n", start+i, start+i)
+		}
+	}
+	add(0)
+	guest, err := e.CompileGuest(files(src.String()), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, host)
+	a, b := loadGuest(t, h, guest), loadGuest(t, h, guest)
+	last := fmt.Sprintf("F%d", n-1)
+	checkCall(t, a, last, n, 1)
+	checkCall(t, b, last, n+1, 2)
+	checkCall(t, a, "F0", 1, 0)
+	if err := a.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkCall(t, b, last, n+1, 0)
+	add(n)
+	if _, err := e.CompileGuest(files(src.String()), host); err == nil || !strings.Contains(err.Error(), "too many callbacks") {
+		t.Fatalf("expected callback limit, got %v", err)
+	}
+}
+
+func TestLinkGroupSizeContract(t *testing.T) {
+	host, guest := buildPair(t)
+	h := openHost(t, host)
+	other := func(module []byte, kind string) []byte {
+		c, err := linker.Read(module, kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GroupSize == runtime.DefaultGroupSize {
+			if c.GroupSize != 0 {
+				t.Fatal("default v4 contract unexpectedly changed")
+			}
+			c.GroupSize = 4096
+		} else {
+			if c.GroupSize != 4096 {
+				t.Fatalf("wide group size = %d", c.GroupSize)
+			}
+			c.GroupSize = 0
+		}
+		data, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wasm.Encode(wasm.Module{Contract: data})
+	}
+	if _, err := New().CompileGuest(files(guestSource), other(host, linker.Host)); err == nil || !strings.Contains(err.Error(), "group size") {
+		t.Fatalf("incompatible host layout: %v", err)
+	}
+	if _, err := h.Load(t.Context(), other(guest, linker.Guest)); err == nil || !strings.Contains(err.Error(), "group size") {
+		t.Fatalf("incompatible guest layout: %v", err)
+	}
 }
 
 func TestLinkCapacity(t *testing.T) {

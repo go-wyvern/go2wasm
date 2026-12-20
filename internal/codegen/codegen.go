@@ -74,9 +74,10 @@ type library struct {
 // direct calls, so cache one lowering per import count instead of patching
 // variable-length indices in its binary instruction stream.
 var (
-	runtimeLibrary = runtimeCache(runtime.Sources)
-	valueLibrary   = runtimeCache(runtime.ValueSources)
-	hostLibrary    = runtimeCache(runtime.HostSources)
+	runtimeLibrary         = runtimeCache(runtime.Sources)
+	valueLibrary           = runtimeCache(runtime.ValueSources)
+	hostLibrary            = runtimeCache(func() map[string][]byte { return runtime.HostSources(runtime.GroupSize) })
+	standaloneTableLibrary = runtimeCache(func() map[string][]byte { return runtime.HostSources(runtime.DefaultGroupSize) })
 )
 
 func runtimeCache(sources func() map[string][]byte) func(int) (*library, error) {
@@ -145,7 +146,9 @@ func Lower(pkg *ssa.Package, contract linker.Contract, mountRoot bool) (wasm.Mod
 		maxBytes = wasm.LinkedMemoryPages * wasm.PageSize
 	}
 	if p.table {
-		m.TableSize = runtime.TableSize
+		if contract.Kind == "" {
+			m.TableSize = (runtime.MaxGuests + 1) * runtime.DefaultGroupSize
+		}
 		end += runtime.RegistryBytes
 		p.findSuspensions(funcs)
 	}

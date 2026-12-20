@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/go-wyvern/go2wasm/internal/linker"
+	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 )
 
@@ -23,6 +24,9 @@ func TestLinkWebAssembly(t *testing.T) {
 	}
 	h := instantiate(compile(host), map[string]any{})
 	table, mem := h.Get(wasm.TableName), h.Get(wasm.MemoryName)
+	if n := table.Get("length").Int(); n != runtime.TableSize {
+		t.Fatalf("host function table length = %d, want %d", n, runtime.TableSize)
+	}
 	m := compile(guest)
 	load := func() js.Value {
 		g := instantiate(m, map[string]any{"host": h})

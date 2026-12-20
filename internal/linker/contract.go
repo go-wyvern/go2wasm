@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 )
 
@@ -25,20 +26,35 @@ const (
 // Contract is the go2wasm.link custom section. Only hosts carry Go source
 // declarations. Guests need only the version and a fingerprint of the ABI.
 type Contract struct {
-	Version int    `json:"version"`
-	Path    string `json:"path"`
-	Kind    string `json:"kind"`
-	ID      string `json:"id"`
-	API     string `json:"api,omitempty"`
+	Version   int    `json:"version"`
+	Path      string `json:"path"`
+	Kind      string `json:"kind"`
+	ID        string `json:"id"`
+	API       string `json:"api,omitempty"`
+	GroupSize int    `json:"groupSize,omitempty"`
+}
+
+// Zero denotes the original v4 layout. Keep its section and import names
+// byte-for-byte stable, including when reading hosts built before this field.
+func contractGroupSize() int {
+	if runtime.GroupSize == runtime.DefaultGroupSize {
+		return 0
+	}
+	return runtime.GroupSize
 }
 
 func NewHost(path, api string) Contract {
-	id := sha256.Sum256([]byte(fmt.Sprintf("go2wasm/wasm32/v%d\n%s\n%s", Version, path, api)))
-	return Contract{Version: Version, Kind: Host, Path: path, ID: fmt.Sprintf("%x", id), API: api}
+	layout := fmt.Sprintf("go2wasm/wasm32/v%d", Version)
+	width := contractGroupSize()
+	if width != 0 {
+		layout += fmt.Sprintf("/group=%d", width)
+	}
+	id := sha256.Sum256([]byte(layout + "\n" + path + "\n" + api))
+	return Contract{Version: Version, Kind: Host, Path: path, ID: fmt.Sprintf("%x", id), API: api, GroupSize: width}
 }
 
 func (h Contract) Guest() Contract {
-	return Contract{Version: h.Version, Kind: Guest, Path: h.Path, ID: h.ID}
+	return Contract{Version: h.Version, Kind: Guest, Path: h.Path, ID: h.ID, GroupSize: h.GroupSize}
 }
 
 // Naming an actual Wasm import after the contract also enforces compatibility
@@ -61,6 +77,9 @@ func Read(module []byte, kind string) (Contract, error) {
 	}
 	if c.Kind != kind || c.Version != Version || c.Path == "" || c.ID == "" {
 		return Contract{}, fmt.Errorf("expected %s ABI v%d, found %q v%d", kind, Version, c.Kind, c.Version)
+	}
+	if c.GroupSize != contractGroupSize() {
+		return Contract{}, fmt.Errorf("incompatible %s callback group size: rebuild both modules with matching go2wasm_wide settings", kind)
 	}
 	if kind == Host && (c.API == "" || c.ID != NewHost(c.Path, c.API).ID) {
 		return Contract{}, fmt.Errorf("invalid host API fingerprint")

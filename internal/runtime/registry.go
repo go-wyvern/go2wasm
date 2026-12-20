@@ -1,11 +1,10 @@
 package runtime
 
-// The low 14 bits of a function value address the shared table. Group zero
+// The low bits of a function value address the shared table. Group zero
 // belongs to the host. A guest owns one group for the lifetime of an instance.
 // The high bits identify the generation, preventing stale callbacks from
 // calling a replacement guest. Slot zero is never used for a function.
 const (
-	GroupSize     = 256
 	TableSize     = 64 * GroupSize
 	MaxGuests     = TableSize/GroupSize - 1
 	RegistryBytes = QueueBytes + MaxGuests*8

@@ -41,7 +41,11 @@ var valueHelpers = []runtimeHelper{
 
 func (p *program) link(m *wasm.Module, c linker.Contract) error {
 	if !p.guest {
-		lib, err := hostLibrary(len(m.Imports))
+		library := hostLibrary
+		if p.hostPath == "" && runtime.GroupSize != runtime.DefaultGroupSize {
+			library = standaloneTableLibrary
+		}
+		lib, err := library(len(m.Imports))
 		if err != nil {
 			return fmt.Errorf("compile host runtime: %w", err)
 		}
@@ -328,7 +332,7 @@ func (e *emitter) tableHandle(id int) error {
 		i = len(e.module.Declared)
 		limit := runtime.GroupSize
 		if e.hostPath == "" {
-			limit = runtime.TableSize
+			limit = e.module.TableSize
 		}
 		if i+1 >= limit {
 			return fmt.Errorf("too many callbacks in one module")
