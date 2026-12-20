@@ -6,6 +6,7 @@ var (
 	markJS      = func(uint32) {}
 	clearJS     = func() {}
 	sweepJS     = func() {}
+	traceGC     = func(uint32) {}
 	loadByte    func(uint32) uint32
 	storeByte   func(uint32, uint32)
 	loadFloat   func(uint32) float64

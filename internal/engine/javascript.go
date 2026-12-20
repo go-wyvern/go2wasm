@@ -44,6 +44,7 @@ func InstallJS(ctx context.Context, rt wazero.Runtime) (func(context.Context) fu
 	_, err := rt.NewHostModuleBuilder(wasm.JSModule).
 		NewFunctionBuilder().WithFunc(js.call).Export("call").
 		NewFunctionBuilder().WithFunc(js.sweep).Export("sweep").
+		NewFunctionBuilder().WithFunc(func(uint32) {}).Export("traceGC").
 		Instantiate(ctx)
 	if err != nil {
 		return nil, err

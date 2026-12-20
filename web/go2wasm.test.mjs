@@ -522,6 +522,18 @@ func main() {}` } })
     return answers
   }, jsPair), [41, 42, 44, 147, 149, true])
   console.log('Checked linked host callbacks in a Worker and the Window across events')
+  assert.equal(await cold.evaluate(async ({host}) => {
+    const { instantiateHost, readHeapStats } = await import('./javascript.js')
+    const { exports } = await instantiateHost(Uint8Array.from(host), { javascript: true })
+    const before = readHeapStats(exports.memory)
+    exports.__go2wasm_alloc(128)
+    exports.__go2wasm_collect()
+    const after = readHeapStats(exports.memory)
+    const cycles = after.collections - before.collections
+    return cycles > 0 && after.timed - before.timed === cycles &&
+      after.pauseMs >= before.pauseMs && after.mallocs > before.mallocs &&
+      after.totalAlloc - before.totalAlloc >= 128n
+  }, jsPair), true)
 
   await assert.rejects(cold.evaluate(() => sdk.run({
     wasm: new Uint8Array([1]), files: { 'main.go': 'package main; func main() {}' },

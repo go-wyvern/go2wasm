@@ -179,7 +179,7 @@ func (e *emitter) call(x *ssa.Call) error {
 // Only declarations in the private embedded runtime are lowered here.
 func (e *emitter) intrinsic(name string, args []ssa.Value) error {
 	// Avoid even a branch in the per-word scan for non-JS programs.
-	if e.jsSweep == 0 && (name == "markJS" || name == "clearJS" || name == "sweepJS") {
+	if e.jsSweep == 0 && (name == "markJS" || name == "clearJS" || name == "sweepJS" || name == "traceGC") {
 		return nil
 	}
 	for i, v := range args {
@@ -220,6 +220,10 @@ func (e *emitter) intrinsic(name string, args []ssa.Value) error {
 		e.Code.Op(wasm.I32And, wasm.I32Shl, wasm.I32Or)
 		e.Code.Mem(wasm.I32Store8, 0, 0)
 		e.Code.Op(wasm.End)
+	case "traceGC":
+		// The JS trace import immediately follows the sweep import.
+		e.Code.Op(wasm.Call)
+		e.Code.Index(e.jsSweep)
 	case "sweepJS":
 		e.word(runtime.StaticRoots)
 		e.Code.Op(wasm.Call)

@@ -128,17 +128,27 @@ func (e *emitter) function(fn *ssa.Function) error {
 					i += e.matchTable(alloc, block.Instrs[i+1:])
 				}
 			}
-			if idx, ok := inst.(*ssa.IndexAddr); ok && e.sliceTemps[idx] != nil {
+			v, ok := inst.(ssa.Value)
+			if !ok {
 				continue
+			}
+			if e.sliceTemps[v] != nil {
+				switch inst.(type) {
+				case *ssa.IndexAddr:
+					continue
+				case *ssa.Alloc, *ssa.Slice:
+					// Both addresses point inside this frame. The collector
+					// scans the temporary itself, so mirroring the addresses
+					// adds redundant roots at every level of a recursive call.
+					// The call result can still point into the heap.
+					e.locals[v] = e.scratch()
+					continue
+				}
 			}
 			if f, ok := inst.(*ssa.FieldAddr); ok {
 				if _, promoted := e.fields[f]; promoted {
 					continue
 				}
-			}
-			v, ok := inst.(ssa.Value)
-			if !ok {
-				continue
 			}
 			if tuple, ok := v.Type().(*types.Tuple); ok {
 				if next, ok := v.(*ssa.Next); ok {

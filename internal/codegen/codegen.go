@@ -323,6 +323,7 @@ func (p *program) services(m *wasm.Module, funcs []*ssa.Function) ([]*ssa.Functi
 		if module == wasm.JSModule {
 			m.Imports = append(m.Imports, wasm.Function{Module: module, Export: "sweep", Params: []byte{wasm.I32}})
 			p.jsSweep = len(m.Imports)
+			m.Imports = append(m.Imports, wasm.Function{Module: module, Export: "traceGC", Params: []byte{wasm.I32}})
 		}
 	}
 	return defined, nil

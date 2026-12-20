@@ -268,6 +268,7 @@ func heapScan(begin, end, pending uint32) uint32 {
 }
 
 func collect() {
+	traceGC(0)
 	base := load(heapBase)
 	top := load(heapEnd)
 	roots := load(heapShadow)
@@ -318,6 +319,7 @@ func collect() {
 		}
 	}
 	heapSweep(base, top)
+	traceGC(1)
 }
 
 func heapIndexBlocks(base, top uint32) {

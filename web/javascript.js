@@ -24,6 +24,24 @@ export async function instantiateHost(input, { javascript = false } = {}) {
   return instance
 }
 
+// Read shared heap counters from the current memory buffer (growth detaches
+// the old one). Reading once enables pause timing for this memory only.
+// Keep uint64 counters exact until the caller subtracts two samples.
+const heapClocks = new WeakMap()
+export function readHeapStats(memory) {
+  let clock = heapClocks.get(memory)
+  if (!clock) {
+    clock = { now: performance.now.bind(performance), start: 0, ms: 0, timed: 0 }
+    heapClocks.set(memory, clock)
+  }
+  const data = new DataView(memory.buffer)
+  // Offsets from internal/runtime/layout.go. Do not expose them as an ABI.
+  return {
+    totalAlloc: data.getBigUint64(148, true), mallocs: data.getBigUint64(156, true),
+    collections: data.getUint32(72, true), timed: clock.timed, pauseMs: clock.ms,
+  }
+}
+
 // A request for random bytes never enables access to the JS handle table.
 export function randomImports(instance) {
   if (typeof globalThis.crypto?.getRandomValues !== 'function') throw new Error('crypto/rand requires Web Crypto')
@@ -175,6 +193,17 @@ export function javascriptImports(instance) {
   }
 
   return {
+    // Bracket the full collection, including mark, JS handles and sweep.
+    // Never call back into the application while the heap is inconsistent.
+    traceGC(phase) {
+      const clock = heapClocks.get(instance().memory)
+      if (!clock) return
+      if (phase === 0) clock.start = clock.now()
+      else {
+        clock.ms += clock.now() - clock.start
+        clock.timed++
+      }
+    },
     // The collector calls once after marking, including for explicit GC.
     // Never invoke application code during sweep. Reserved slots 0–4 and
     // the separate callback registry have independent lifetimes.

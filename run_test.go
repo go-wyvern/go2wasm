@@ -2841,6 +2841,13 @@ func NoAlloc() bool {
     runtime.ReadMemStats(&stats)
     return stats.Mallocs==before
 }
+// The three variadic calls share one 20-byte temporary per frame.
+// Reserving roots for the stack addresses would add 24 bytes per frame.
+func nested(n int) int {
+    if n == 0 {return 0}
+    return sum(1,2)+nested(n-1)+sum(3,4)+sum(5,6)
+}
+func Deep() int { return nested(128) }
 func checkPtrs(s ...*int) *int {
     runtime.GC()
     if sum(1,2,3)!=6 || *s[1]!=12 {return nil}
@@ -2873,6 +2880,12 @@ func Check() bool {
 	gcCheck(t, m, "NoAlloc", 1)
 	gcCheck(t, m, "Check", 1)
 	gcCheck(t, m, "Suspended", 1)
+	if !m.Memory().WriteUint32Le(memrt.ShadowLimit, 4096) {
+		t.Fatal("cannot constrain shadow stack")
+	}
+	for range 3 {
+		gcCheck(t, m, "Deep", 128*21)
+	}
 }
 
 func TestSingleAppend(t *testing.T) {

@@ -118,6 +118,7 @@ const intrinsics = `package runtime
 func markJS(ptr uint32)
 func clearJS()
 func sweepJS()
+func traceGC(phase uint32)
 func loadByte(p uint32) uint32
 func storeByte(p, value uint32)
 func load(p uint32) uint32
