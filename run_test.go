@@ -1692,6 +1692,49 @@ func Run() int {method();closure();fail();return value}`)
 	gcCheck(t, m, "Run", 3)
 }
 
+// Different faults and nested calls in the same dispatch loop share exit
+// blocks. Each branch must unwind exactly one frame and leave the next call
+// with no pending panic.
+func TestSharedFaultExits(t *testing.T) {
+	const src = `package probe
+func bad() int { panic(17) }
+func leaf(i int, next *int, xs []int, n int, v any) int {
+    for j := 0; j < 2; j++ {
+        if j == 0 { continue }
+        switch i {
+        case 0: return *next
+        case 1: return 1 / n
+        case 2: return xs[n]
+        case 3: return v.(int)
+        case 4: return bad()
+        case 5: panic(17)
+        }
+    }
+    return 91
+}
+func Check(i int) (out int) {
+    defer func(){
+        p := recover()
+        if i < 4 {
+            if _,ok := p.(error); ok { out = i + 1 }
+        } else if p == 17 { out = i + 1 }
+    }()
+    return leaf(i, nil, nil, 0, true)
+}`
+	m := gcModule(t, src)
+	f := m.ExportedFunction("Check")
+	for _, i := range []uint64{0, 6, 1, 6, 2, 3, 4, 5, 6} {
+		want := i + 1
+		if i == 6 {
+			want = 91
+		}
+		got, err := f.Call(t.Context(), i)
+		if err != nil || len(got) != 1 || got[0] != want {
+			t.Fatalf("Check(%d) = %v, %v, want %d", i, got, err, want)
+		}
+	}
+}
+
 func TestRuntimePanicTypes(t *testing.T) {
 	const src = `package probe
 type T struct{}

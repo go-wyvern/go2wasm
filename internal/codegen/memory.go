@@ -77,6 +77,23 @@ func isFunc(t types.Type) bool {
 	return ok
 }
 
+// A local, parameter or captured variable can repeatedly refer to the same
+// recursive type graph. Share the successful traversal within one lowering.
+// Drop the entire traversal on failure, including partially visited cycles.
+func (p *program) localRepresentation(t types.Type) (byte, error) {
+	if !reference(t) && !isFunc(t) {
+		return scalar(t)
+	}
+	if p.validatedStorage == nil {
+		p.validatedStorage = make(map[types.Type]bool)
+	}
+	if err := checkStorage(t, p.validatedStorage); err != nil {
+		p.validatedStorage = nil
+		return 0, err
+	}
+	return wasm.I32, nil
+}
+
 func representation(t types.Type) (byte, error) {
 	if reference(t) || isFunc(t) {
 		_, err := storageSize(t)

@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"encoding/binary"
 	"errors"
+	"math/bits"
+	"slices"
 	"unicode/utf8"
 )
 
@@ -14,6 +16,9 @@ func (b *Buf) Op(bytes ...byte) { *b = append(*b, bytes...) }
 
 // Index writes an unsigned LEB128 index or length.
 func (b *Buf) Index(n int) { *b = binary.AppendUvarint(*b, uint64(n)) }
+
+// indexSize is the number of bytes written by Index, including for zero.
+func indexSize(n int) int { return max(1, (bits.Len(uint(n))+6)/7) }
 
 // Int writes a signed LEB128 immediate. Go's signed varint uses zig-zag.
 func (b *Buf) Int(n int64) {
@@ -67,10 +72,9 @@ func (b *Buf) limits(minimum, maximum int) {
 // Encode emits imports and definitions in the same index order used by
 // callers, table entries, exports and the optional start function.
 func Encode(m Module) []byte {
-	var types, imports, functions, names, bodies Buf
+	var types, imports, functions, names Buf
 	types.Index(len(m.Imports) + len(m.Functions) + len(m.Types))
 	functions.Index(len(m.Functions))
-	bodies.Index(len(m.Functions))
 	guest := m.ImportFrom != ""
 	maximum := MaxMemoryPages
 	if len(m.Contract) != 0 {
@@ -111,6 +115,12 @@ func Encode(m Module) []byte {
 		}
 	}
 
+	// Encode just the local declarations while computing the final code
+	// section length. Instruction streams can then be copied straight to
+	// the module without allocating a body buffer for every function.
+	var declarations Buf
+	offsets := make([]int, len(m.Functions)+1)
+	codeSize := indexSize(len(m.Functions))
 	for i, fn := range m.Functions {
 		index := i + len(m.Imports)
 		types.signature(fn)
@@ -121,10 +131,10 @@ func Encode(m Module) []byte {
 			names.Op(0)
 			names.Index(index)
 		}
-		var body Buf
-		body.locals(fn.Locals)
-		body.Op(fn.Code...)
-		bodies.vector(body)
+		declarations.locals(fn.Locals)
+		offsets[i+1] = len(declarations)
+		size := len(declarations) - offsets[i] + len(fn.Code)
+		codeSize += indexSize(size) + size
 	}
 	for _, fn := range m.Types {
 		types.signature(fn)
@@ -186,17 +196,30 @@ func Encode(m Module) []byte {
 		// The data count must precede code containing memory.init.
 		mod.section(12, Buf{1})
 	}
-	mod.section(10, bodies)
+	// Reserve the large tail once, allowing for its three section headers,
+	// data vector and custom section name.
+	mod = slices.Grow(mod, codeSize+len(m.Data)+len(m.Contract)+64)
+	mod.Op(10)
+	mod.Index(codeSize)
+	mod.Index(len(m.Functions))
+	for i := range m.Functions {
+		decl := declarations[offsets[i]:offsets[i+1]]
+		code := m.Functions[i].Code
+		mod.Index(len(decl) + len(code))
+		mod.Op(decl...)
+		mod.Op(code...)
+	}
 	if len(m.Data) > 0 {
-		data := Buf{1, 1} // one passive segment
-		data.vector(m.Data)
-		mod.section(11, data)
+		mod.Op(11)
+		mod.Index(2 + indexSize(len(m.Data)) + len(m.Data))
+		mod.Op(1, 1) // one passive segment
+		mod.vector(m.Data)
 	}
 	if len(m.Contract) > 0 {
-		var custom Buf
-		custom.vector([]byte(ContractName))
-		custom.Op(m.Contract...)
-		mod.section(0, custom)
+		mod.Op(0)
+		mod.Index(indexSize(len(ContractName)) + len(ContractName) + len(m.Contract))
+		mod.vector([]byte(ContractName))
+		mod.Op(m.Contract...)
 	}
 	return mod
 }

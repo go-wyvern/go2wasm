@@ -23,6 +23,8 @@ type unwindState struct {
 	inDefer                   bool
 	sharedHead                bool
 	checkFault                bool
+	exitDepth                 int
+	faultExits                []int
 }
 
 func deferOwner(d *ssa.Defer) *ssa.Function {
@@ -266,7 +268,7 @@ func (e *emitter) propagate() {
 // A caller's protected panic stays in its own frame until this one escapes.
 func (e *emitter) acceptPanic(extra int) {
 	if !e.handles() {
-		e.propagate()
+		e.branchOnFault(wasm.Br, 0, extra)
 		return
 	}
 	e.traceFault()
@@ -290,11 +292,52 @@ func (e *emitter) acceptPanic(extra int) {
 	e.runDefers(e.starts[e.fn.Recover.Index], extra)
 }
 
+// A function without defer always leaves the frame on panic. Share one
+// cold exit per kind of guard instead of emitting the entire propagation
+// sequence after each call and pointer check. Zero denotes a pending
+// panic already built by a callee or an inline check. Extra counts the
+// nested blocks that surround an inline check.
+func (e *emitter) branchOnFault(op byte, code, extra int) {
+	label := slices.Index(e.faultExits, code)
+	if label < 0 {
+		label = len(e.faultExits)
+		e.faultExits = append(e.faultExits, code)
+	}
+	e.Code.Op(op)
+	e.Code.Index(e.exitDepth - e.current + extra + label)
+}
+
+func (e *emitter) emitFaultExits(body int) error {
+	if len(e.faultExits) == 0 {
+		return nil
+	}
+	// The first guard targets the innermost block. Wrap the dispatch
+	// loop (including its suspension exit) only in labels actually used.
+	n := 2 * len(e.faultExits)
+	e.Code = append(e.Code, make([]byte, n)...)
+	copy(e.Code[body+n:], e.Code[body:])
+	for i, code := range e.faultExits {
+		e.Code[body+2*i], e.Code[body+2*i+1] = wasm.Block, wasm.Empty
+		e.Code.Op(wasm.End)
+		if code != 0 {
+			if err := e.makePanic(nil, code); err != nil {
+				return err
+			}
+		}
+		e.propagate()
+	}
+	return nil
+}
+
 func (e *emitter) checkCall() {
 	if e.fn == nil {
 		return
 	}
 	e.word(runtime.Pending)
+	if !e.handles() {
+		e.branchOnFault(wasm.BrIf, 0, 0)
+		return
+	}
 	e.Code.Op(wasm.If, wasm.Empty)
 	e.acceptPanic(1)
 	e.Code.Op(wasm.End)
@@ -307,6 +350,14 @@ func (e *emitter) raise(v ssa.Value, code, extra int) error {
 		e.Code.Op(wasm.Unreachable)
 		return nil
 	}
+	if err := e.makePanic(v, code); err != nil {
+		return err
+	}
+	e.acceptPanic(extra)
+	return nil
+}
+
+func (e *emitter) makePanic(v ssa.Value, code int) error {
 	if !e.handles() {
 		e.rememberFault()
 	} else if code == 0 && e.traced {
@@ -339,11 +390,14 @@ func (e *emitter) raise(v ssa.Value, code, extra int) error {
 		e.Code.Index(e.indices[e.panicFn])
 	}
 	e.Code.Mem(wasm.I32Store, 2, 0)
-	e.acceptPanic(extra)
 	return nil
 }
 
 func (e *emitter) guard(code int) {
+	if e.fn != nil && !e.handles() {
+		e.branchOnFault(wasm.BrIf, code, 0)
+		return
+	}
 	e.Code.Op(wasm.If, wasm.Empty)
 	e.raise(nil, code, 1)
 	e.Code.Op(wasm.End)

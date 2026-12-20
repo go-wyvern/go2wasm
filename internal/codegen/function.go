@@ -36,7 +36,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 		e.Code.Op(wasm.Drop)
 	}
 	for _, p := range fn.Params {
-		t, err := representation(p.Type())
+		t, err := e.localRepresentation(p.Type())
 		if err != nil {
 			return err
 		}
@@ -47,7 +47,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 	}
 	results := fn.Signature.Results()
 	for i := 0; i < results.Len(); i++ {
-		t, err := representation(results.At(i).Type())
+		t, err := e.localRepresentation(results.At(i).Type())
 		if err != nil {
 			return err
 		}
@@ -148,7 +148,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 }
 
 func (e *emitter) addLocal(t types.Type) (int, error) {
-	kind, err := representation(t)
+	kind, err := e.localRepresentation(t)
 	if err != nil {
 		return 0, err
 	}

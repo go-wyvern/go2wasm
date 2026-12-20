@@ -186,3 +186,45 @@ func TestReadContract(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkEncode(b *testing.B) {
+	code := Buf(bytes.Repeat([]byte{LocalGet, 0, Drop}, 512))
+	code.Op(End)
+	m := Module{MemoryPages: 1, Data: make([]byte, 32768), Functions: make([]Function, 256)}
+	for i := range m.Functions {
+		m.Functions[i] = Function{Locals: []byte{I32, I32, I64, F64, I32}, Code: code}
+	}
+	b.ReportAllocs()
+	b.SetBytes(int64(len(Encode(m))))
+	for b.Loop() {
+		Encode(m)
+	}
+}
+
+func TestEncodeLargeSections(t *testing.T) {
+	// Cross both LEB128 boundaries in the body, local declarations,
+	// function count, and trailing data/contract section lengths.
+	m := Module{
+		Functions: make([]Function, 128), MemoryPages: 1,
+		Data:     bytes.Repeat([]byte{0x5a}, 16384),
+		Contract: bytes.Repeat([]byte{0x7e}, 128),
+	}
+	for i := range m.Functions {
+		m.Functions[i].Code = Buf{End}
+	}
+	m.Functions[0].Locals = bytes.Repeat([]byte{I32, F64}, 64)
+	last := &m.Functions[len(m.Functions)-1]
+	last.Locals = bytes.Repeat([]byte{I64}, 128)
+	last.Code = append(bytes.Repeat([]byte{I32Const, 1, Drop}, 5500), End)
+	bin := Encode(m)
+	got, err := ReadContract(bin)
+	if err != nil || !bytes.Equal(got, m.Contract) {
+		t.Fatalf("contract after large sections: %x, %v", got, err)
+	}
+	ctx := t.Context()
+	rt := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfigInterpreter())
+	defer rt.Close(ctx)
+	if _, err := rt.CompileModule(ctx, bin); err != nil {
+		t.Fatal(err)
+	}
+}

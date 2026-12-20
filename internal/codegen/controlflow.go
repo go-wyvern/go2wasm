@@ -34,7 +34,13 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 		e.cases += 1 + len(e.sites)
 	}
 	n := e.cases
+	body := len(e.Code)
+	e.exitDepth = n - 1 // forward labels still enclosing the first case
 	if dispatch {
+		e.exitDepth++ // dispatch loop
+		if e.suspends[fn] {
+			e.exitDepth++ // suspension exit
+		}
 		// Only backward edges, suspension and defer need a re-entry point.
 		// Keep all cycles interruptible via the dispatch loop. The initial
 		// pc selects entry block 0, unless restore sets a resume pc.
@@ -110,6 +116,9 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 			e.Code.Op(wasm.End)
 			e.saveFrame()
 		}
+	}
+	if err := e.emitFaultExits(body); err != nil {
+		return err
 	}
 	e.Code.Op(wasm.End) // end function
 	return nil

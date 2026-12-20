@@ -19,6 +19,7 @@ import (
 )
 
 type program struct {
+	validatedStorage          map[types.Type]bool
 	mountRoot, deferredStart  bool
 	profile                   bool
 	finalizerShapes           map[string]wasm.Function

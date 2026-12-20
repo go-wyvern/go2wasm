@@ -51,7 +51,7 @@ func (e *emitter) environment(bindings []ssa.Value, handle func() error) error {
 		if err := e.load(v); err != nil {
 			return err
 		}
-		k, err := representation(v.Type())
+		k, err := e.localRepresentation(v.Type())
 		if err != nil {
 			return err
 		}
@@ -122,7 +122,7 @@ func (e *emitter) spawn(x *ssa.Go) error {
 // immutable arguments. Only the callee needs to save a continuation.
 func (e *emitter) taskEntry(x *ssa.Go) error {
 	for i, v := range callArgs(&x.Call) {
-		k, err := representation(v.Type())
+		k, err := e.localRepresentation(v.Type())
 		if err != nil {
 			return err
 		}
