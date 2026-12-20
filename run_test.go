@@ -2820,6 +2820,61 @@ func Check() bool {
 	gcCheck(t, m, "NoCopies", 1)
 }
 
+func TestNonEscapingSliceArguments(t *testing.T) {
+	m := gcModule(t, `package example
+import "runtime"
+
+func sum(nums ...int) int {
+    total:=0
+    for _,n:=range nums{total+=n}
+    return total
+}
+func forward(nums ...int) int {return sum(nums...)}
+func read(args ...any) int {return args[0].(int) + args[1].(int)}
+func NoAlloc() bool {
+    var stats runtime.MemStats
+    runtime.ReadMemStats(&stats)
+    before:=stats.Mallocs
+    for i:=0;i<256;i++ {
+        if forward(i,i+1,i+2)!=3*i+3 || sum([]int{1,2,3}...)!=6 || read(20,22)!=42 {return false}
+    }
+    runtime.ReadMemStats(&stats)
+    return stats.Mallocs==before
+}
+func checkPtrs(s ...*int) *int {
+    runtime.GC()
+    if sum(1,2,3)!=6 || *s[1]!=12 {return nil}
+    return s[0]
+}
+func newInt(n int)*int{return &n}
+func slice(s ...int) []int {return s}
+func retain(s ...int) []int {return slice(s...)}
+func addr(s ...int) *int {return &s[1]}
+func recursive(n int,s ...int) []int {if n>0{return recursive(n-1,s...)};return s}
+func wait(ch chan int, args ...*int) int {
+    <-ch
+    runtime.GC()
+    return *args[1]
+}
+func Suspended() bool {
+    ch:=make(chan int)
+    go func(){runtime.GC();ch<-1}()
+    return wait(ch,newInt(4),newInt(8))==8
+}
+func Check() bool {
+    p:=checkPtrs(newInt(9),newInt(12))
+    a:=retain(1,2)
+    b:=addr(3,4)
+    c:=recursive(2,5,6)
+    runtime.GC()
+    return sum(8,9)==17 && *p==9 && a[0]==1 && *b==4 && c[1]==6
+}
+`)
+	gcCheck(t, m, "NoAlloc", 1)
+	gcCheck(t, m, "Check", 1)
+	gcCheck(t, m, "Suspended", 1)
+}
+
 func TestSingleAppend(t *testing.T) {
 	m := gcModule(t, `package test
 import "runtime"

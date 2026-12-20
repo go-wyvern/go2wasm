@@ -262,7 +262,9 @@ func (e *emitter) store(x *ssa.Store) error {
 			return nil
 		}
 	}
-	if err := e.checkedPointer(x.Addr); err != nil {
+	if idx, ok := x.Addr.(*ssa.IndexAddr); ok && e.sliceTemps[idx] != nil {
+		e.tempAddress(12 + int(idx.Index.(*ssa.Const).Int64())*abi.Size(e.sliceTemps[idx].Elem()))
+	} else if err := e.checkedPointer(x.Addr); err != nil {
 		return err
 	}
 	t := x.Addr.Type().Underlying().(*types.Pointer).Elem()

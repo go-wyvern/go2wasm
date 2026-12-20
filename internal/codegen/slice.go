@@ -33,16 +33,16 @@ func (e *emitter) makeSlice(x *ssa.MakeSlice) error {
 }
 
 func (e *emitter) slice(x *ssa.Slice) error {
-	if e.appendTemps[x] {
+	if array := e.sliceTemps[x]; array != nil {
 		e.local(wasm.LocalGet, e.frame)
 		e.local(wasm.LocalGet, e.locals[x.X])
-		e.Code.Mem(wasm.I32Store, 2, e.appendOffset)
+		e.Code.Mem(wasm.I32Store, 2, e.tempOffset)
 		for _, offset := range []int{4, 8} {
 			e.local(wasm.LocalGet, e.frame)
-			e.i32(1)
-			e.Code.Mem(wasm.I32Store, 2, e.appendOffset+offset)
+			e.i32(int(array.Len()))
+			e.Code.Mem(wasm.I32Store, 2, e.tempOffset+offset)
 		}
-		e.appendAddress(0)
+		e.tempAddress(0)
 		return nil
 	}
 	if isString(x.X.Type()) {
@@ -178,13 +178,6 @@ func (e *emitter) builtin(name string, args []ssa.Value) error {
 		}
 		e.i32(abi.Size(t.Elem()))
 		e.helper(name + "Slice")
-		if name == "append" && len(args) == 2 && e.appendTemps[args[1]] {
-			// Do not keep copied pointers alive past the append.
-			e.appendAddress(12)
-			e.i32(0)
-			e.i32(abi.Size(t.Elem()))
-			e.Code.Fill()
-		}
 		return nil
 	}
 	return fmt.Errorf("unsupported builtin %s", name)
@@ -416,65 +409,133 @@ func truncateInPlace(s *ssa.Slice, ins []ssa.Instruction) bool {
 	return true
 }
 
-// A single variadic append may use a scratch slice in the scanned shadow
-// frame. Require a complete initializer and immediate consumption with no
-// intervening calls, side exits or other uses of either address.
-func singleAppend(a *ssa.Alloc, rest []ssa.Instruction) (*ssa.Slice, int) {
-	if len(rest) < 4 || len(*a.Referrers()) != 2 {
-		return nil, 0
-	}
+const maxTempBytes = 64
+
+// Only a straight-line, fully initialized array followed immediately by
+// a single full slice and call may use the shared shadow-stack slot. This
+// includes the interface conversions inserted for variadic arguments.
+func sliceArgument(a *ssa.Alloc, rest []ssa.Instruction) (*ssa.Slice, *ssa.Call) {
 	arr, ok := a.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Array)
-	if !ok || arr.Len() != 1 {
-		return nil, 0
+	if !ok || arr.Len() < 1 || arr.Len() > maxTempBytes || int64(len(*a.Referrers())) != arr.Len()+1 {
+		return nil, nil
 	}
-	index, ok := rest[0].(*ssa.IndexAddr)
-	if !ok || index.X != a || len(*index.Referrers()) != 1 {
-		return nil, 0
+	for i := range arr.Len() {
+		if len(rest) < 3 {
+			return nil, nil
+		}
+		index, ok := rest[0].(*ssa.IndexAddr)
+		if !ok || index.X != a || len(*index.Referrers()) != 1 {
+			return nil, nil
+		}
+		n, ok := index.Index.(*ssa.Const)
+		if !ok || n.Int64() != i {
+			return nil, nil
+		}
+		rest = rest[1:]
+		if _, ok := rest[0].(*ssa.MakeInterface); ok {
+			rest = rest[1:]
+		}
+		store, ok := rest[0].(*ssa.Store)
+		if !ok || store.Addr != index {
+			return nil, nil
+		}
+		rest = rest[1:]
 	}
-	n, ok := index.Index.(*ssa.Const)
-	if !ok || n.Uint64() != 0 {
-		return nil, 0
+	if len(rest) < 2 {
+		return nil, nil
 	}
-	store, ok := rest[1].(*ssa.Store)
-	if !ok || store.Addr != index {
-		return nil, 0
-	}
-	s, ok := rest[2].(*ssa.Slice)
+	s, ok := rest[0].(*ssa.Slice)
 	if !ok || s.X != a || s.Low != nil || s.High != nil || s.Max != nil || len(*s.Referrers()) != 1 {
-		return nil, 0
+		return nil, nil
 	}
-	call, ok := rest[3].(*ssa.Call)
-	if !ok || len(call.Call.Args) != 2 || call.Call.Args[1] != s {
-		return nil, 0
+	call, ok := rest[1].(*ssa.Call)
+	if !ok || (*s.Referrers())[0] != call {
+		return nil, nil
 	}
-	b, ok := call.Call.Value.(*ssa.Builtin)
-	if !ok || b.Name() != "append" {
-		return nil, 0
-	}
-	// Share one aligned slot across appends, bounding the extra stack
-	// space for recursive functions, even for large element types.
-	size := abi.Size(arr)
-	if size <= 0 || size > 32 {
-		return nil, 0
-	}
-	return s, size
+	return s, call
 }
 
-func (e *emitter) matchAppend(a *ssa.Alloc, rest []ssa.Instruction) {
-	s, size := singleAppend(a, rest)
+// append always copies elements out of its source. Its destination can escape.
+func appendSource(s *ssa.Slice, call *ssa.Call) bool {
+	if len(call.Call.Args) != 2 || call.Call.Args[1] != s {
+		return false
+	}
+	b, ok := call.Call.Value.(*ssa.Builtin)
+	return ok && b.Name() == "append"
+}
+
+// Prove that neither a slice nor an interior address can outlive a direct
+// call. Loading an element by value is safe even if the value is retained.
+// Reject indirect calls, suspension, unknown bodies, stores, reslices and
+// escaping addresses. Bound the traversal even on recursive call graphs.
+func (e *emitter) readsSlice(call *ssa.Call, arg ssa.Value, budget *int) bool {
+	c := &call.Call
+	if b, ok := c.Value.(*ssa.Builtin); ok {
+		return b.Name() == "len" || b.Name() == "cap"
+	}
+	fn, ok := c.Value.(*ssa.Function)
+	if !ok || len(fn.Blocks) == 0 || e.suspends[fn] || len(fn.Params) != len(c.Args) {
+		return false
+	}
+	for i, v := range c.Args {
+		if v != arg {
+			continue
+		}
+		param := fn.Params[i]
+		for _, use := range *param.Referrers() {
+			*budget--
+			if *budget < 0 {
+				return false
+			}
+			switch x := use.(type) {
+			case *ssa.IndexAddr:
+				if !readOnlyAfter(x, nil) {
+					return false
+				}
+			case *ssa.Call:
+				if !e.readsSlice(x, param, budget) {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Bound the extra stack space per activation. The complete initializer
+// and immediate call let all eligible sites in a function reuse one slot.
+func (e *emitter) matchSliceTemp(a *ssa.Alloc, rest []ssa.Instruction) {
+	s, call := sliceArgument(a, rest)
 	if s == nil {
 		return
 	}
-	if e.appendTemps == nil {
-		e.appendTemps = make(map[ssa.Value]bool)
+	array := a.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Array)
+	size := abi.Size(array)
+	if size <= 0 || size > maxTempBytes {
+		return
 	}
-	e.appendTemps[a] = true
-	e.appendTemps[s] = true
-	e.appendSize = max(e.appendSize, 12+(size+3)&^3)
+	budget := 64
+	if !appendSource(s, call) && !e.readsSlice(call, s, &budget) {
+		return
+	}
+	if e.sliceTemps == nil {
+		e.sliceTemps = make(map[ssa.Value]*types.Array)
+	}
+	// Every index is in bounds and its only use is a store. Fold the
+	// constant offset directly into that store, without an address local.
+	for _, ref := range *a.Referrers() {
+		if index, ok := ref.(*ssa.IndexAddr); ok {
+			e.sliceTemps[index] = array
+		}
+	}
+	e.sliceTemps[a], e.sliceTemps[s], e.sliceTemps[call] = array, array, array
+	e.tempSize = max(e.tempSize, 12+(size+3)&^3)
 }
 
-func (e *emitter) appendAddress(off int) {
+func (e *emitter) tempAddress(off int) {
 	e.local(wasm.LocalGet, e.frame)
-	e.i32(e.appendOffset + off)
+	e.i32(e.tempOffset + off)
 	e.Code.Op(wasm.I32Add)
 }

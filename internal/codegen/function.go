@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 
+	"github.com/go-wyvern/go2wasm/internal/abi"
 	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
@@ -26,9 +27,9 @@ type emitter struct {
 	borrowed          map[*ssa.UnOp]bool
 	truncations       map[*ssa.Slice]bool
 	paramInits        map[*ssa.Alloc]*ssa.Store
-	appendTemps       map[ssa.Value]bool
-	appendOffset      int
-	appendSize        int
+	sliceTemps        map[ssa.Value]*types.Array
+	tempOffset        int
+	tempSize          int
 	locals            map[ssa.Value]int
 	tuples            map[ssa.Value][]int
 	roots             map[int]int // Wasm local index → byte offset in this shadow frame
@@ -123,9 +124,12 @@ func (e *emitter) function(fn *ssa.Function) error {
 						e.wrappers[alloc] = init
 					}
 				} else {
-					e.matchAppend(alloc, block.Instrs[i+1:])
+					e.matchSliceTemp(alloc, block.Instrs[i+1:])
 					i += e.matchTable(alloc, block.Instrs[i+1:])
 				}
+			}
+			if idx, ok := inst.(*ssa.IndexAddr); ok && e.sliceTemps[idx] != nil {
+				continue
 			}
 			if f, ok := inst.(*ssa.FieldAddr); ok {
 				if _, promoted := e.fields[f]; promoted {
@@ -191,8 +195,8 @@ func (e *emitter) function(fn *ssa.Function) error {
 		}
 		e.traced = true
 	}
-	e.appendOffset = size
-	size += e.appendSize
+	e.tempOffset = size
+	size += e.tempSize
 	if size > 0 {
 		e.frame = len(e.Params) + len(e.Locals)
 		e.Locals = append(e.Locals, wasm.I32)
@@ -308,6 +312,10 @@ func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error
 				}
 				e.set(e.fields[f])
 			}
+			return nil
+		}
+	case *ssa.IndexAddr:
+		if e.sliceTemps[x] != nil {
 			return nil
 		}
 	case *ssa.FieldAddr:
@@ -477,7 +485,16 @@ func (e *emitter) value(v ssa.Value) error {
 	case *ssa.ChangeType:
 		return e.load(x.X)
 	case *ssa.Call:
-		return e.call(x)
+		if err := e.call(x); err != nil {
+			return err
+		}
+		if array := e.sliceTemps[x]; array != nil {
+			// Do not pin arguments in the caller's scanned scratch area.
+			e.tempAddress(12)
+			e.i32(0)
+			e.i32(abi.Size(array))
+			e.Code.Fill()
+		}
 	case *ssa.Extract:
 		e.local(wasm.LocalGet, e.tuples[x.Tuple][x.Index])
 	case *ssa.Alloc:
@@ -499,8 +516,8 @@ func (e *emitter) value(v ssa.Value) error {
 			e.Code.Op(wasm.Select)
 			return nil
 		}
-		if e.appendTemps[x] {
-			e.appendAddress(12)
+		if e.sliceTemps[x] != nil {
+			e.tempAddress(12)
 			return nil
 		}
 		if init := e.paramInits[x]; init != nil {
@@ -607,9 +624,9 @@ func (e *emitter) borrowArgument(x *ssa.UnOp, tail []ssa.Instruction) bool {
 			return false
 		}
 	} else {
-		// The variadic backing store is fresh, and matchAppend requires
-		// exactly one argument. A zero-length append can return its input
-		// header and must not borrow from mutable storage.
+		// The variadic backing store is fresh, and the instruction
+		// sequence admits only a single argument. A zero-length append can
+		// return its input header and must not borrow from mutable storage.
 		if len(tail) < 6 || use != tail[5] {
 			return false
 		}
@@ -617,7 +634,7 @@ func (e *emitter) borrowArgument(x *ssa.UnOp, tail []ssa.Instruction) bool {
 		if !ok {
 			return false
 		}
-		if s, _ := singleAppend(a, tail[2:]); s == nil {
+		if s, call := sliceArgument(a, tail[2:]); s == nil || !appendSource(s, call) {
 			return false
 		}
 	}
