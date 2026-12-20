@@ -199,6 +199,26 @@ func main() {
   assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(Uint8Array.from(cancellation.bytes))), [])
   await workers(page)
 
+  // A standalone module can read Web Crypto during initialization and
+  // after memory growth, without opting into arbitrary JavaScript access.
+  assert.deepEqual(await page.evaluate(async () => {
+    const session = await sdk.run({ entry: 'Check', files: { 'random.go': `package random
+import ("bytes"; "crypto/rand")
+var token = rand.Text()
+func Check() bool {
+    b:=make([]byte,65536+32)
+    n,err:=rand.Read(b)
+    return len(token)>=26 && token!=rand.Text() && err==nil && n==len(b) &&
+        !bytes.Equal(b[65536:],make([]byte,32))
+}` } })
+    const imports = WebAssembly.Module.imports(new WebAssembly.Module(session.wasm))
+    session.stop()
+    const saved = await sdk.run({ entry: 'Check', wasm: session.wasm })
+    saved.stop()
+    return [session.result, saved.result, imports]
+  }), [1, 1, [{ module: 'go2wasm.random', name: 'fill', kind: 'function' }]])
+  await workers(page)
+
   // Use the real Worker JavaScript engine during package initialization,
   // then call a Go function with a receiver and UTF-8 arguments.
   const javascript = await page.evaluate(async () => {

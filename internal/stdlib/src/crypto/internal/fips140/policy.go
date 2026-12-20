@@ -1,6 +1,6 @@
 //go:build ignore
 
-package md5
+package fips140
 
 import (
 	"os"
@@ -10,7 +10,7 @@ import (
 // The import-free module has a private environment. Reject checksum
 // operations if that environment asks for FIPS mode. This target cannot
 // supply a validated cryptographic module.
-func fipsRequired() bool {
+func Enforced() bool {
 	var mode string
 	for _, setting := range strings.Split(os.Getenv("GODEBUG"), ",") {
 		if v, ok := strings.CutPrefix(setting, "fips140="); ok {
@@ -18,4 +18,12 @@ func fipsRequired() bool {
 		}
 	}
 	return mode != "" && mode != "off"
+}
+
+// RequirePortable rejects attempts to use unvalidated implementations
+// when a caller explicitly requests FIPS operation.
+func RequirePortable() {
+	if Enforced() {
+		panic("crypto: FIPS mode unavailable in portable Wasm")
+	}
 }

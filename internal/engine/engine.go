@@ -3,10 +3,12 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/go-wyvern/go2wasm/internal/linker"
@@ -28,13 +30,21 @@ func CallWithRoot(ctx context.Context, out io.Writer, root string, module []byte
 		return nil, err
 	}
 	rt := NewRuntime(ctx)
-	defer rt.Close(ctx)
 	code, err := rt.CompileModule(ctx, module)
+	// A valid Wasm function can exceed wazero's native branch displacement
+	// limit on arm64. Retry that translation failure with the portable Wasm
+	// engine, before installing services or running any user code.
+	if err != nil && strings.Contains(err.Error(), "ssa->machine code: function size exceeds the limit:") && ctx.Err() == nil {
+		rt.Close(ctx)
+		rt = wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfigInterpreter().WithCloseOnContextDone(true))
+		code, err = rt.CompileModule(ctx, module)
+	}
+	defer rt.Close(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer code.Close(ctx)
-	var js, fs bool
+	var js, fs, random bool
 	for _, fn := range code.ImportedFunctions() {
 		mod, _, _ := fn.Import()
 		switch mod {
@@ -42,6 +52,8 @@ func CallWithRoot(ctx context.Context, out io.Writer, root string, module []byte
 			js = true
 		case wasm.FSModule:
 			fs = true
+		case wasm.RandomModule:
+			random = true
 		}
 	}
 	if fs {
@@ -61,7 +73,15 @@ func CallWithRoot(ctx context.Context, out io.Writer, root string, module []byte
 			return nil, err
 		}
 		defer cleanup()
-		cfg = cfg.WithStartFunctions(wasm.JSStart)
+	}
+	if random {
+		if _, err := rt.NewHostModuleBuilder(wasm.RandomModule).NewFunctionBuilder().
+			WithFunc(fillRandom).Export("fill").Instantiate(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if js || random {
+		cfg = cfg.WithStartFunctions(wasm.ServiceStart)
 	}
 	mod, err := rt.InstantiateModule(ctx, code, cfg)
 	if err != nil {
@@ -80,6 +100,29 @@ func CallWithRoot(ctx context.Context, out io.Writer, root string, module []byte
 		err = Flush(ctx, mod, out)
 	}
 	return result, err
+}
+
+// fillRandom writes directly into the calling module's memory. Keep large
+// requests interruptible, and trap on failure rather than return partial data.
+func fillRandom(ctx context.Context, mod api.Module, ptr, n uint32) {
+	mem := mod.ExportedMemory(wasm.MemoryName)
+	if mem == nil {
+		panic("crypto/rand: missing memory")
+	}
+	b, ok := mem.Read(ptr, n)
+	if !ok {
+		panic("crypto/rand: memory out of bounds")
+	}
+	for len(b) > 0 {
+		if err := ctx.Err(); err != nil {
+			panic(err)
+		}
+		size := min(len(b), 65536)
+		if got, err := rand.Read(b[:size]); err != nil || got != size {
+			panic("crypto/rand: incomplete random read")
+		}
+		b = b[size:]
+	}
 }
 
 // SyncClock samples the wall clock only at SDK boundaries. A timer may

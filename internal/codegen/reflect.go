@@ -61,9 +61,23 @@ func (e *emitter) metaSlice(off, n, stride int) int {
 }
 
 func (e *emitter) metaDescriptor(t types.Type, r *typeRecord, boxed bool) error {
-	k, err := representation(t)
-	if err != nil {
-		return err
+	// TypeOf((*[N]T)(nil)).Elem() needs the array's layout even if its
+	// allocation would exceed the heap limit. Describing it does not copy
+	// a value. Keep the ordinary storage checks on actual value operations.
+	var k byte
+	if elem, size := largeHeapArray(t); elem != nil {
+		if _, err := storageSize(elem); err != nil {
+			return err
+		}
+		k = wasm.I32
+		e.metaWord(r.info-4, size)
+	} else {
+		var err error
+		k, err = representation(t)
+		if err != nil {
+			return err
+		}
+		e.metaWord(r.info-4, abi.Size(t))
 	}
 	var methods []*types.Selection
 	if boxed {
@@ -285,7 +299,6 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 			e.metaRef(at, c.info)
 		}
 	}
-	e.metaWord(base-4, abi.Size(t))
 	e.metaWord(base-8, int(abi.Sizes.Alignof(t)))
 	text := e.reflectName(t, false)
 	e.metaString(base-20, text)
@@ -445,19 +458,6 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 // become interface receivers through reflect.Value.Interface, even when
 // there is no direct SSA MakeInterface for the element itself.
 func (p *program) retainReflected(t types.Type, add func(*ssa.Function)) {
-	// Restrict roots, not their exported children. Direct boxes of library
-	// values already emit descriptors at the MakeInterface site.
-	receiver := types.Unalias(t)
-	if ptr, ok := receiver.(*types.Pointer); ok {
-		receiver = types.Unalias(ptr.Elem())
-	}
-	if n, ok := receiver.(*types.Named); ok && n.Obj().Pkg() != p.root.Pkg {
-		return
-	}
-	p.retainReflectedChild(t, add)
-}
-
-func (p *program) retainReflectedChild(t types.Type, add func(*ssa.Function)) {
 	t = types.Unalias(t)
 	if p.reflectedValues[t] || types.IsInterface(t) {
 		return
@@ -488,17 +488,17 @@ func (p *program) retainReflectedChild(t types.Type, add func(*ssa.Function)) {
 	case *types.Struct:
 		for i := range u.NumFields() {
 			if u.Field(i).Exported() {
-				p.retainReflectedChild(u.Field(i).Type(), add)
+				p.retainReflected(u.Field(i).Type(), add)
 			}
 		}
 	case *types.Pointer:
-		p.retainReflectedChild(u.Elem(), add)
+		p.retainReflected(u.Elem(), add)
 	case *types.Array:
-		p.retainReflectedChild(u.Elem(), add)
+		p.retainReflected(u.Elem(), add)
 	case *types.Slice:
-		p.retainReflectedChild(u.Elem(), add)
+		p.retainReflected(u.Elem(), add)
 	case *types.Map:
-		p.retainReflectedChild(u.Key(), add)
-		p.retainReflectedChild(u.Elem(), add)
+		p.retainReflected(u.Key(), add)
+		p.retainReflected(u.Elem(), add)
 	}
 }

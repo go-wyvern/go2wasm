@@ -16,7 +16,7 @@ go2wasm 是一个纯 Go 编译器，提供命令行工具和 SDK，能从 Go SSA
 
 打开[在线编辑器](https://go-wyvern.github.io/go2wasm/play/?lang=zh)，点击「运行」即可编译 Go 源码并执行。也可以[直接运行已经编译好的模块](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=wasm)。两条路径都在浏览器本地完成。
 
-[试用标准库示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=stdlib)。`Score(7)` 用 `slices` 排序，打印均值 `5.75`，返回 `6`。离线 SDK 在 Go 1.26.0 的 176 个公开标准库包中通过了 67 个包的导入与初始化检查。[兼容性清单](docs/zh-CN/compatibility.md)列出具体 API 限制和 Go 官方样本结果。
+[试用标准库示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=stdlib)。`Score(7)` 用 `slices` 排序，打印均值 `5.75`，返回 `6`。离线 SDK 在 Go 1.26.0 的 176 个公开标准库包中通过了 160 个包的导入与初始化检查。[兼容性清单](docs/zh-CN/compatibility.md)列出具体 API 限制和 Go 官方样本结果。
 
 试试[通道与 select 示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=channels)。一个 goroutine 从无缓冲通道接收数字，计算平方。调用方用 `select` 发送任务，同时从有缓冲通道收集结果。`Pipeline(4)` 返回 `30`，把参数改成 `10` 就能得到 `385`，无需重新编译。也可以试试[异常恢复](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=unwind)和[泛型与路径计数](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=walk)。
 
@@ -210,25 +210,25 @@ func step(ctx context.Context, hostFiles, guestFiles map[string][]byte) (uint64,
 
 ### 标准库支持
 
-| 包 | 包级公开名称 | 官方示例通过 / 适用 | 支持的操作 |
-| --- | ---: | ---: | --- |
-| `syscall/js` | 20 / 20 | — | 属性、构造器、同步回调和字节数组复制 |
-| `encoding/json` | 25 / 25 | 13 / 13 | 对象、结构体、流和 `RawMessage` |
-| `encoding/xml` | 32 / 32 | 5 / 5 | 结构体标签、属性与流式编解码 |
-| `math/big` | 25 / 25 | 14 / 14 | 任意精度整数、有理数与浮点数 |
-| `log` | 27 / 27 | 2 / 2 | 标准日志、自定义记录器、文件与行号、`Fatal` 和 `Panic` |
-| `runtime/debug` | 13 / 19 | — | 调用栈、GC 统计、内存与影子栈限制、解析构建信息 |
-| `context` | 17 / 17 | 4 / 5 | 取消与原因、截止时间、超时、键值传递、`AfterFunc` |
-| `runtime` | 33 / 51 | 2 / 2 | `Goexit`、异常展开、堆采样、终结器和调用栈 |
-| `reflect` | 72 / 76 | 8 / 8 | `TypeAssert`、动态类型、`MakeFunc`、`MakeChan`、阻塞与非阻塞收发、关闭、`Select` |
-| `os` | 86 / 119 | 5 / 9 | 内存文件、只读 Go 源码树、环境变量、标准输入输出和退出码 |
-| `fmt` | 29 / 29 | 17 / 17 | 复合类型打印、`Formatter`、`Scanner` 和 `Scan` 系列 |
-| `time` | 73 / 73 | 36 / 39 | 日期、格式化、解析、时区数据库和虚拟定时器 |
-| `runtime/trace` | 10 / 13 | — | 用户任务、区间和日志事件 |
-| `flag` | 44 / 44 | 1 / 5 | 命令行参数、`FlagSet` 和自定义值 |
-| `math/rand` | 23 / 23 | 2 / 2 | 伪随机数源和可复现的有种子序列 |
+| 包 | 包级公开名称 | 支持的操作 |
+| --- | ---: | --- |
+| `syscall/js` | 20 / 20 | 属性、构造器、同步回调和字节数组复制 |
+| `encoding/json` | 25 / 25 | 对象、结构体、流和 `RawMessage` |
+| `encoding/xml` | 32 / 32 | 结构体标签、属性与流式编解码 |
+| `math/big` | 25 / 25 | 任意精度整数、有理数与浮点数 |
+| `log` | 27 / 27 | 标准日志、自定义记录器、文件与行号、`Fatal` 和 `Panic` |
+| `runtime/debug` | 13 / 19 | 调用栈、GC 统计、内存与影子栈限制、解析构建信息 |
+| `context` | 17 / 17 | 取消与原因、截止时间、超时、键值传递、`AfterFunc` |
+| `runtime` | 33 / 51 | `Goexit`、异常展开、堆采样、终结器和调用栈 |
+| `reflect` | 72 / 76 | `TypeAssert`、动态类型、`MakeFunc`、`MakeChan`、阻塞与非阻塞收发、关闭、`Select` |
+| `os` | 99 / 119 | 内存文件、只读 Go 源码树、环境变量、标准输入输出和退出码 |
+| `fmt` | 29 / 29 | 复合类型打印、`Formatter`、`Scanner` 和 `Scan` 系列 |
+| `time` | 73 / 73 | 日期、格式化、解析、时区数据库和虚拟定时器 |
+| `runtime/trace` | 10 / 13 | 用户任务、区间和日志事件 |
+| `flag` | 44 / 44 | 命令行参数、`FlagSet` 和自定义值 |
+| `math/rand` | 23 / 23 | 伪随机数源和可复现的有种子序列 |
 
-包级名称统计不包括方法。示例按 Go 1.26.0 的预期输出检查。破折号表示没有带预期输出的适用示例。`runtime/debug` 的堆限制作用于 Wasm 分配器，`context` 超时使用模块内的逻辑时钟。
+名称统计不包括方法。有些包仅支持部分 API，例如 `net/http` 可解析请求并执行处理函数，尚不支持客户端传输与 TLS。
 
 <details>
 <summary>用 Goexit 触发取消，唤醒 reflect.Select</summary>
@@ -307,15 +307,16 @@ func main() {
 
 ### Go 1.26.0 官方用例
 
-CI 按提交调用 [go2wasm-bench](https://github.com/go-wyvern/go2wasm-bench)，下载并核对与当前提交相符的报告。`benchmark` 徽章显示 Go 1.26.0 单文件运行用例的通过数，`wasm` 显示这些通过项的模块体积中位数。下表是 [10c1d44](https://github.com/go-wyvern/go2wasm/commit/10c1d44) 的基线，最新结果与明细见[基准网站](https://go-wyvern.github.io/go2wasm-bench/?lang=zh)。
+CI 按提交调用 [go2wasm-bench](https://github.com/go-wyvern/go2wasm-bench)，下载并核对与当前提交相符的报告。`benchmark` 徽章显示 Go 1.26.0 单文件运行用例的通过数，`wasm` 显示这些通过项的模块体积中位数。[基准网站](https://go-wyvern.github.io/go2wasm-bench/?lang=zh) 标明每次运行对应的编译器提交，并提供四项测试的明细。
 
 | 测试范围 | 通过 / 适用 | 通过率 |
 | --- | ---: | ---: |
 | 单文件运行，输出与官方结果一致 | 946 / 946 | 100% |
-| 仅编译，生成的 Wasm 通过校验 | 454 / 476 | 95.4% |
-| 已内置包的标准库示例，输出一致 | 584 / 610 | 95.7% |
+| 仅编译，生成的 Wasm 通过校验 | 475 / 476 | 99.8% |
+| 标准库导入与初始化 | 160 / 176 | 90.9% |
+| 有参考输出的标准库示例 | [最新结果](https://go-wyvern.github.io/go2wasm-bench/api/examples.csv) | 共 610 条 |
 
-本轮保留了上轮全部 944 个通过项。`winbatch.go` 从真实的 Go 源码树读取批处理文件并检查换行符。`fixedbugs/issue38093.go` 通过 `syscall/js` 构造 JavaScript 函数并回调 Go。
+原来的 610 条示例保留相同编号和预期输出，新增包的示例单独统计。每条示例的实例化和执行合计限时 5 秒，结果会受 Runner 负载影响。仅编译用例中，`fixedbugs/issue6036.go` 所需的数组偏移超出了当前 wasm32 后端的表示范围。
 
 **100% 仅指上表的单文件运行样本。** 按 `js/wasm` 构建条件筛选后，946 个程序的输出均符合预期。其中 3 个程序提前返回或走了错误路径，若将它们计为失败，结果为 943 / 946（99.7%）。[查看测试范围、限制和逐项结果](docs/zh-CN/compatibility.md)。
 

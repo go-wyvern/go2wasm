@@ -53,31 +53,6 @@ func (e Errno) Timeout() bool {
 	return e == EAGAIN || e == EWOULDBLOCK || e == ETIMEDOUT
 }
 
-type Signal int
-
-const (
-	_ Signal = iota
-	SIGCHLD
-	SIGINT
-	SIGKILL
-	SIGTRAP
-	SIGQUIT
-	SIGTERM
-)
-
-func (s Signal) Signal() {}
-func (s Signal) String() string {
-	if 0 <= s && int(s) < len(signals) {
-		str := signals[s]
-		if str != "" {
-			return str
-		}
-	}
-	return "signal " + strconv.Itoa(int(s))
-}
-
-var signals = [...]string{}
-
 const (
 	Stdin  = 0
 	Stdout = 1

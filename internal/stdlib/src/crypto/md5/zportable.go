@@ -7,12 +7,18 @@
 // See internal/stdlib/LICENSE.go.txt and LICENSE.math.txt for license terms.
 package md5
 
+import "crypto"
+import "crypto/internal/fips140only"
 import "errors"
 import "hash"
 import "internal/byteorder"
 import "math/bits"
 
 // md5.go
+func init() {
+	crypto.RegisterHash(crypto.MD5, New)
+}
+
 const Size = 16
 const BlockSize = 64
 const maxAsmIters = 1024
@@ -94,7 +100,7 @@ func New() hash.Hash {
 func (d *digest) Size() int      { return Size }
 func (d *digest) BlockSize() int { return BlockSize }
 func (d *digest) Write(p []byte) (nn int, err error) {
-	if fipsRequired() {
+	if fips140only.Enforced() {
 		return 0, errors.New("crypto/md5: use of MD5 is not allowed in FIPS 140-only mode")
 	}
 
@@ -139,7 +145,7 @@ func (d *digest) Sum(in []byte) []byte {
 	return append(in, hash[:]...)
 }
 func (d *digest) checkSum() [Size]byte {
-	if fipsRequired() {
+	if fips140only.Enforced() {
 		panic("crypto/md5: use of MD5 is not allowed in FIPS 140-only mode")
 	}
 

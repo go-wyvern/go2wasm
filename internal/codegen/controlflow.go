@@ -13,7 +13,13 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 	// Split a block immediately before each potentially suspending call.
 	// The resume PC retries only the innermost call at each stack depth.
 	e.starts = make([]int, len(fn.Blocks))
+	dispatch := e.handles() || e.suspends[fn]
 	for _, b := range fn.Blocks {
+		for _, to := range b.Succs {
+			if to.Index <= b.Index {
+				dispatch = true
+			}
+		}
 		e.starts[b.Index] = e.cases
 		e.cases++
 		for _, i := range b.Instrs {
@@ -28,15 +34,15 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 		e.cases += 1 + len(e.sites)
 	}
 	n := e.cases
-	dispatch := n > 1 || len(fn.Blocks[0].Succs) > 0
 	if dispatch {
-		// A loop around nested blocks handles arbitrary CFGs, including goto.
-		// The zero-initialized pc selects entry block 0. br_table exits i+1
-		// nested blocks to reach the code for block i.
+		// Only backward edges, suspension and defer need a re-entry point.
+		// Keep all cycles interruptible via the dispatch loop. The initial
+		// pc selects entry block 0, unless restore sets a resume pc.
 		e.pc = len(e.Params) + len(e.Locals)
 		e.Locals = append(e.Locals, wasm.I32)
 		if e.suspends[fn] {
 			e.restore()
+			e.Code.Op(wasm.Block, wasm.Empty) // shared suspension exit
 		}
 		e.Code.Op(wasm.Loop, wasm.Empty)
 		for range n {
@@ -49,9 +55,15 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 			e.Code.Index(i)
 		}
 		e.Code.Index(0) // default (pc only receives valid block indices)
+	} else {
+		// Enter the first block directly. Each later block has one label
+		// immediately before it, just like the dispatched cases.
+		for range n - 1 {
+			e.Code.Op(wasm.Block, wasm.Empty)
+		}
 	}
 	for _, block := range fn.Blocks {
-		if dispatch {
+		if dispatch || block.Index != 0 {
 			e.Code.Op(wasm.End)
 		}
 		e.current = e.starts[block.Index]
@@ -94,6 +106,10 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 	}
 	if dispatch {
 		e.Code.Op(wasm.End, wasm.Unreachable)
+		if e.suspends[fn] {
+			e.Code.Op(wasm.End)
+			e.saveFrame()
+		}
 	}
 	e.Code.Op(wasm.End) // end function
 	return nil
@@ -101,7 +117,7 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 
 // edge implements parallel Phi copies by stacking every source before writing
 // any destination. This also handles cycles like a,b = b,a on a back edge.
-func (e *emitter) edge(from, to *ssa.BasicBlock) error {
+func (e *emitter) edge(from, to *ssa.BasicBlock, extra int) error {
 	for _, id := range e.edgeDrops[[2]int{from.Index, to.Index}] {
 		e.i32(0)
 		e.set(id)
@@ -122,32 +138,30 @@ func (e *emitter) edge(from, to *ssa.BasicBlock) error {
 		phi := to.Instrs[i].(*ssa.Phi)
 		e.set(e.locals[phi])
 	}
-	e.Code.Op(wasm.I32Const)
-	e.Code.Int(int64(e.starts[to.Index]))
-	e.local(wasm.LocalSet, e.pc)
+	// Jump directly to a forward label. Its depth counts the intervening
+	// cases (including suspension points) and any enclosing conditional.
+	target := e.starts[to.Index]
+	if target > e.current {
+		e.Code.Op(wasm.Br)
+		e.Code.Index(target - e.current - 1 + extra)
+	} else {
+		e.i32(target)
+		e.jumpPC(extra)
+	}
 	return nil
 }
 
-// branch updates the program counter before returning to the dispatch loop.
-// An unconditional jump has a single successor and a nil condition.
 func (e *emitter) branch(block *ssa.BasicBlock, cond ssa.Value) error {
-	if cond != nil {
-		if err := e.load(cond); err != nil {
-			return err
-		}
-		e.Code.Op(wasm.If, wasm.Empty)
+	if cond == nil {
+		return e.edge(block, block.Succs[0], 0)
 	}
-	if err := e.edge(block, block.Succs[0]); err != nil {
+	if err := e.load(cond); err != nil {
 		return err
 	}
-	if cond != nil {
-		e.Code.Op(wasm.Else)
-		if err := e.edge(block, block.Succs[1]); err != nil {
-			return err
-		}
-		e.Code.Op(wasm.End)
+	e.Code.Op(wasm.If, wasm.Empty)
+	if err := e.edge(block, block.Succs[0], 1); err != nil {
+		return err
 	}
-	e.Code.Op(wasm.Br)
-	e.Code.Index(e.cases - 1 - e.current)
-	return nil
+	e.Code.Op(wasm.End)
+	return e.edge(block, block.Succs[1], 0)
 }

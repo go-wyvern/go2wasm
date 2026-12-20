@@ -68,6 +68,20 @@ func traceName(f *ssa.Function) string {
 	return name
 }
 
+// Package variable initializers run in the synthetic init function.
+// Calls in their expressions have source positions, while dependency
+// initialization alone should not add a frame to runtime.Caller.
+func initPosition(fn *ssa.Function) token.Pos {
+	for _, b := range fn.Blocks {
+		for _, ins := range b.Instrs {
+			if _, ok := ins.(*ssa.Call); ok && ins.Pos().IsValid() {
+				return ins.Pos()
+			}
+		}
+	}
+	return token.NoPos
+}
+
 func makeTrace(funcs []*ssa.Function) *traceInfo {
 	t := &traceInfo{entries: map[*ssa.Function]int{}, sites: map[ssa.Instruction]int{}}
 	type location struct {
@@ -76,8 +90,15 @@ func makeTrace(funcs []*ssa.Function) *traceInfo {
 	}
 	var locs []location
 	for _, fn := range funcs {
-		if strings.Contains(fn.Synthetic, "wrapper") || fn.Name() == "init" || fn.Pkg != nil && fn.Pkg.Pkg.Path() == "runtime" && fn.Name() == "word" {
+		if strings.Contains(fn.Synthetic, "wrapper") || fn.Pkg != nil && fn.Pkg.Pkg.Path() == "runtime" && fn.Name() == "word" {
 			continue
+		}
+		pos := fn.Pos()
+		if fn.Name() == "init" {
+			pos = initPosition(fn)
+			if !pos.IsValid() {
+				continue
+			}
 		}
 		name := traceName(fn)
 		entry := 2 * (len(locs) + 1)
@@ -100,7 +121,7 @@ func makeTrace(funcs []*ssa.Function) *traceInfo {
 			byPos[at] = pc
 			return pc
 		}
-		t.entries[fn] = add(fn.Pos())
+		t.entries[fn] = add(pos)
 		for _, b := range fn.Blocks {
 			for _, ins := range b.Instrs {
 				if _, ok := ins.(*ssa.RunDefers); ok && fn.Syntax() != nil {

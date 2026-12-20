@@ -38,6 +38,10 @@ func (e *emitter) mathIntrinsic(fn *ssa.Function, args []ssa.Value) (bool, error
 	if fn.Pkg == nil || fn.Blocks != nil {
 		return false, nil
 	}
+	if fn.Pkg.Pkg.Path() == "crypto/internal/constanttime" && fn.Name() == "boolToUint8" {
+		// Comparisons already return i32 0 or 1. Keep the conversion branchless.
+		return true, e.load(args[0])
+	}
 	op, ok := mathInstructions[fn.Pkg.Pkg.Path()][fn.Name()]
 	if !ok {
 		return false, nil

@@ -16,7 +16,7 @@ go2wasm is a pure Go compiler, CLI and SDK that translates Go SSA directly to We
 
 Open the [playground](https://go-wyvern.github.io/go2wasm/play/) and click Run to compile Go and execute it in your browser. You can also [try a saved module](https://go-wyvern.github.io/go2wasm/play/?example=wasm) without downloading the compiler.
 
-[Try the standard library example](https://go-wyvern.github.io/go2wasm/play/?example=stdlib). `Score(7)` sorts with `slices`, prints a mean of `5.75` and returns `6`. The offline SDK passed import and initialization checks for 67 of 176 public Go 1.26.0 packages. See the [compatibility report](docs/compatibility.md) for API limits and results on upstream Go programs.
+[Try the standard library example](https://go-wyvern.github.io/go2wasm/play/?example=stdlib). `Score(7)` sorts with `slices`, prints a mean of `5.75` and returns `6`. The offline SDK passed import and initialization checks for 160 of 176 public Go 1.26.0 packages. See the [compatibility report](docs/compatibility.md) for API limits and results on upstream Go programs.
 
 Try [Pipeline](https://go-wyvern.github.io/go2wasm/play/?example=channels). A goroutine squares numbers received over an unbuffered channel. The caller uses `select` to send work and collect results from a buffered channel. `Pipeline(4)` returns `30`. Change the input to `10` to get `385` without recompiling. You can also explore [panic recovery](https://go-wyvern.github.io/go2wasm/play/?example=unwind) or [generics and maps](https://go-wyvern.github.io/go2wasm/play/?example=walk).
 
@@ -210,25 +210,25 @@ A host supports up to 63 simultaneous guests with 255 function slots per module.
 
 ### Standard library support
 
-| Package | Exported names | Examples passed / eligible | Supported operations |
-| --- | ---: | ---: | --- |
-| `syscall/js` | 20 / 20 | — | Properties, constructors, synchronous callbacks and byte array copies |
-| `encoding/json` | 25 / 25 | 13 / 13 | Objects, structs, streams and `RawMessage` |
-| `encoding/xml` | 32 / 32 | 5 / 5 | Struct tags, attributes and streaming codecs |
-| `math/big` | 25 / 25 | 14 / 14 | Arbitrary-precision integers, rationals and floats |
-| `log` | 27 / 27 | 2 / 2 | Loggers, output flags, file and line numbers, `Fatal` and `Panic` |
-| `runtime/debug` | 13 / 19 | — | Stack traces, GC statistics, heap and shadow stack limits, build info parsing |
-| `context` | 17 / 17 | 4 / 5 | Cancellation causes, deadlines, timeouts, values and `AfterFunc` |
-| `runtime` | 33 / 51 | 2 / 2 | `Goexit`, unwinding, heap samples, finalizers and stack frames |
-| `reflect` | 72 / 76 | 8 / 8 | `TypeAssert`, dynamic types, `MakeFunc`, `MakeChan`, blocking and nonblocking sends and receives, close and `Select` |
-| `os` | 86 / 119 | 5 / 9 | In-memory files, read-only Go tree, environment, streams and exit codes |
-| `fmt` | 29 / 29 | 17 / 17 | Composite values, `Formatter`, `Scanner` and the `Scan` family |
-| `time` | 73 / 73 | 36 / 39 | Dates, formatting, parsing, time zones and virtual timers |
-| `runtime/trace` | 10 / 13 | — | User tasks, regions and log events |
-| `flag` | 44 / 44 | 1 / 5 | Command-line flags, `FlagSet` and user-defined values |
-| `math/rand` | 23 / 23 | 2 / 2 | Pseudorandom sources and reproducible seeded sequences |
+| Package | Exported names | Supported operations |
+| --- | ---: | --- |
+| `syscall/js` | 20 / 20 | Properties, constructors, synchronous callbacks and byte array copies |
+| `encoding/json` | 25 / 25 | Objects, structs, streams and `RawMessage` |
+| `encoding/xml` | 32 / 32 | Struct tags, attributes and streaming codecs |
+| `math/big` | 25 / 25 | Arbitrary-precision integers, rationals and floats |
+| `log` | 27 / 27 | Loggers, output flags, file and line numbers, `Fatal` and `Panic` |
+| `runtime/debug` | 13 / 19 | Stack traces, GC statistics, heap and shadow stack limits, build info parsing |
+| `context` | 17 / 17 | Cancellation causes, deadlines, timeouts, values and `AfterFunc` |
+| `runtime` | 33 / 51 | `Goexit`, unwinding, heap samples, finalizers and stack frames |
+| `reflect` | 72 / 76 | `TypeAssert`, dynamic types, `MakeFunc`, `MakeChan`, blocking and nonblocking sends and receives, close and `Select` |
+| `os` | 99 / 119 | In-memory files, read-only Go tree, environment, streams and exit codes |
+| `fmt` | 29 / 29 | Composite values, `Formatter`, `Scanner` and the `Scan` family |
+| `time` | 73 / 73 | Dates, formatting, parsing, time zones and virtual timers |
+| `runtime/trace` | 10 / 13 | User tasks, regions and log events |
+| `flag` | 44 / 44 | Command-line flags, `FlagSet` and user-defined values |
+| `math/rand` | 23 / 23 | Pseudorandom sources and reproducible seeded sequences |
 
-Name counts exclude methods. Examples check the expected output in Go 1.26.0. A dash means there is no eligible example with reference output. Heap limits apply to the Wasm allocator. Context deadlines use the module’s virtual clock.
+Export counts exclude methods. Some packages support a subset of their upstream API. For example, `net/http` supports request parsing and handlers while client transport and TLS remain unavailable.
 
 <details>
 <summary>Wake reflect.Select by canceling a context on Goexit</summary>
@@ -307,15 +307,16 @@ Each commit on `main` triggers the [SPX workflow](https://github.com/go-wyvern/g
 
 ### Go 1.26.0 upstream results
 
-CI calls [go2wasm-bench](https://github.com/go-wyvern/go2wasm-bench), downloads its report and checks the compiler commit. The `benchmark` badge counts passing Go 1.26.0 single-file runs. The `wasm` badge shows the median module size of those passes. The table records the [10c1d44](https://github.com/go-wyvern/go2wasm/commit/10c1d44) baseline. See the [dashboard](https://go-wyvern.github.io/go2wasm-bench/) for current results and downloads.
+CI calls [go2wasm-bench](https://github.com/go-wyvern/go2wasm-bench), downloads its report and checks the compiler commit. The `benchmark` badge counts passing Go 1.26.0 single-file runs. The `wasm` badge shows the median module size of those passes. The [dashboard](https://go-wyvern.github.io/go2wasm-bench/) shows the exact compiler commit and downloads for all four checks.
 
 | Test scope | Passed / eligible | Pass rate |
 | --- | ---: | ---: |
 | Single-file runs matching expected output | 946 / 946 | 100% |
-| Compile-only fixtures emitting valid Wasm | 454 / 476 | 95.4% |
-| Standard library examples from bundled packages matching expected output | 584 / 610 | 95.7% |
+| Compile-only fixtures emitting valid Wasm | 475 / 476 | 99.8% |
+| Standard library imports and initialization | 160 / 176 | 90.9% |
+| Go examples with reference output | [Latest run](https://go-wyvern.github.io/go2wasm-bench/api/examples.csv) | 610 eligible |
 
-All 944 previous run passes still match. `winbatch.go` reads batch files from a real Go tree and checks their line endings. `fixedbugs/issue38093.go` constructs JavaScript functions through `syscall/js` and calls back into Go.
+The original 610 examples keep the same identities and expected outputs. CI reports examples from newly bundled packages separately. Each example has five seconds to instantiate and run, so results can vary with runner load. `fixedbugs/issue6036.go` requires larger array offsets than the wasm32 backend can represent.
 
 **100% applies only to the single-file run sample.** All 946 programs selected under `js/wasm` build constraints matched their expected output. Three programs return early or take error paths. Counting them as failures would give 943 / 946 (99.7%). [See the scope, limits and per-case results](docs/compatibility.md).
 

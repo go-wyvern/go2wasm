@@ -99,6 +99,7 @@ type Type interface {
 	ConvertibleTo(Type) bool
 	FieldByIndex([]int) StructField
 	FieldByName(string) (StructField, bool)
+	FieldByNameFunc(func(string) bool) (StructField, bool)
 	NumIn() int
 	NumOut() int
 	In(int) Type
@@ -254,10 +255,68 @@ func (t *rtype) FieldByIndex(index []int) (f StructField) {
 }
 func (t *rtype) FieldByName(name string) (StructField, bool) {
 	t.check(Struct)
+	embedded := false
 	for i, f := range t.fields {
 		if f.name == name {
 			return t.Field(i), true
 		}
+		embedded = embedded || f.embedded
+	}
+	if !embedded {
+		return StructField{}, false
+	}
+	return t.FieldByNameFunc(func(n string) bool { return n == name })
+}
+
+// Search an entire depth before descending. Multiple paths to the same
+// embedded type make a matching field ambiguous, even if its type is unique.
+func (t *rtype) FieldByNameFunc(match func(string) bool) (StructField, bool) {
+	t.check(Struct)
+	type path struct {
+		typ   *rtype
+		index []int
+	}
+	level := []path{{typ: t}}
+	seen := make(map[*rtype]bool)
+	ambiguous := make(map[*rtype]bool)
+	for len(level) != 0 {
+		var found StructField
+		var next []path
+		queued := make(map[*rtype]bool)
+		for _, p := range level {
+			seen[p.typ] = true
+		}
+		for _, p := range level {
+			for i, f := range p.typ.fields {
+				if match(f.name) {
+					if found.Index != nil || ambiguous[p.typ] {
+						return StructField{}, false
+					}
+					found = p.typ.Field(i)
+					found.Index = append(append([]int(nil), p.index...), i)
+					continue
+				}
+				if !f.embedded || found.Index != nil {
+					continue
+				}
+				u := f.typ
+				if u.kind == Pointer {
+					u = u.elem
+				}
+				if u.kind != Struct || seen[u] {
+					continue
+				}
+				ambiguous[u] = queued[u] || ambiguous[p.typ]
+				if !queued[u] {
+					queued[u] = true
+					next = append(next, path{u, append(append([]int(nil), p.index...), i)})
+				}
+			}
+		}
+		if found.Index != nil {
+			return found, true
+		}
+		level = next
 	}
 	return StructField{}, false
 }

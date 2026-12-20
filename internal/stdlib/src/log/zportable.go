@@ -7,6 +7,7 @@ package log
 
 import "fmt"
 import "io"
+import "log/internal"
 import "os"
 import "runtime"
 import "sync"
@@ -180,6 +181,13 @@ func (l *Logger) output(pc uintptr, calldepth int, appendOutput func([]byte) []b
 	defer l.outMu.Unlock()
 	_, err := l.out.Write(*buf)
 	return err
+}
+func init() {
+	internal.DefaultOutput = func(pc uintptr, data []byte) error {
+		return std.output(pc, 0, func(buf []byte) []byte {
+			return append(buf, data...)
+		})
+	}
 }
 func (l *Logger) Print(v ...any) {
 	l.output(0, 2, func(b []byte) []byte {

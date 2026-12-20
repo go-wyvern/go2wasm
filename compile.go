@@ -19,8 +19,11 @@ func (e *Engine) Compile(filename string, src []byte) ([]byte, error) {
 
 // CompileFiles builds all supplied Go files as one package. Callers are
 // responsible for selecting files, including any build constraints.
+// Bodyless declarations in this package become typed "go2wasm.extern"
+// imports. A Wasm host must provide them before instantiation. The built-in
+// runner does not supply implementations of external declarations.
 func (e *Engine) CompileFiles(files map[string][]byte) ([]byte, error) {
-	pkg, err := frontend.BuildPackage(files, e.Packages, "", "")
+	pkg, err := frontend.BuildStandalone(files, e.Packages)
 	if err != nil {
 		return nil, err
 	}

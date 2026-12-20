@@ -86,7 +86,7 @@ Added `log`, `context`, `runtime/debug`, `runtime.Goexit`, `reflect.MakeChan` an
 
 The offline bundle adds 13 public packages. The runtime drops dead roots earlier, indexes dense heaps, groups free blocks by size and reuses saved frames. It supports deeper recursion, finalizer resurrection and bounded heap sampling.
 
-[Go 1.26.0 results](compatibility.md) include 946 / 946 single-file run fixtures, 454 / 476 compile-only fixtures and 584 / 610 eligible library examples passing. Standalone modules now support synchronous `syscall/js` callbacks. The native CLI and Go SDK also support an explicit read-only GOROOT mount.
+[Go 1.26.0 results](compatibility.md) include 946 / 946 single-file run fixtures, 475 / 476 compile-only fixtures and 160 / 176 import and initialization checks passing. Standalone modules now support synchronous `syscall/js` callbacks. The native CLI and Go SDK also support an explicit read-only GOROOT mount.
 
 ### Future performance work
 

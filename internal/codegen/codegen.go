@@ -19,7 +19,7 @@ import (
 )
 
 type program struct {
-	mountRoot, javascript     bool
+	mountRoot, deferredStart  bool
 	profile                   bool
 	finalizerShapes           map[string]wasm.Function
 	finalizerAdapters         map[string]int
@@ -139,6 +139,11 @@ func Lower(pkg *ssa.Package, contract linker.Contract, mountRoot bool) (wasm.Mod
 	funcs, err = p.services(&m, funcs)
 	if err != nil {
 		return m, err
+	}
+	if p.hostPath == "" {
+		if err := p.importFunctions(&m, wasm.ExternModule); err != nil {
+			return m, err
+		}
 	}
 	end := runtime.StaticBase
 	maxBytes := abi.MaxBytes
@@ -277,7 +282,10 @@ func (p *program) services(m *wasm.Module, funcs []*ssa.Function) ([]*ssa.Functi
 		switch {
 		case serviceFunc(fn, "syscall/js", "hostCall"):
 			module, name = wasm.JSModule, "call"
-			p.javascript = true
+			p.deferredStart = true
+		case serviceFunc(fn, "crypto/internal/sysrand", "hostRandom"):
+			module, name = wasm.RandomModule, "fill"
+			p.deferredStart = true
 		case p.mountRoot && serviceFunc(fn, "os", "hostFS"):
 			module, name = wasm.FSModule, "read"
 		default:
@@ -354,6 +362,10 @@ func (p *program) needsMemory(fn *ssa.Function) bool {
 func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 	p.module = m
 	funcs = p.prepareTrace(funcs)
+	for _, fn := range p.extern {
+		// A traced entry point may use a wrapper instead of re-exporting main.
+		m.Imports[p.indices[fn]].ReExport = p.exports[fn] != ""
+	}
 	if p.indices == nil {
 		p.indices = make(map[*ssa.Function]int)
 	}

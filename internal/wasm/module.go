@@ -5,6 +5,7 @@ package wasm
 type Function struct {
 	Module                  string // import module for a standalone service, otherwise use ImportFrom
 	Export                  string // import name for Imports, empty for a private definition
+	ReExport                bool   // also expose the import under its original name
 	Params, Results, Locals []byte
 	Code                    Buf // instruction stream including the final end
 }
@@ -29,10 +30,12 @@ type Module struct {
 // Optional standalone host services use function imports only. They
 // never replace the standalone module's own memory or table.
 const (
-	JSModule   = "go2wasm.js"
-	FSModule   = "go2wasm.fs"
-	JSCallback = "__go2wasm_js_callback"
-	JSStart    = "__go2wasm_start"
+	ExternModule = "go2wasm.extern"
+	JSModule     = "go2wasm.js"
+	FSModule     = "go2wasm.fs"
+	RandomModule = "go2wasm.random"
+	JSCallback   = "__go2wasm_js_callback"
+	ServiceStart = "__go2wasm_start"
 )
 
 const (

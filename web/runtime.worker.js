@@ -24,6 +24,20 @@ async function start(wasm, host, javascript) {
     throw new Error('A GOROOT mount requires the native Go SDK or CLI')
   }
   const usesJS = required.some(i => i.module === 'go2wasm.js' && i.name === 'call' && i.kind === 'function')
+  const usesRandom = required.some(i => i.module === 'go2wasm.random' && i.name === 'fill' && i.kind === 'function')
+  if (usesRandom) {
+    if (host !== undefined) throw new Error('crypto/rand requires a standalone module')
+    if (typeof globalThis.crypto?.getRandomValues !== 'function') throw new Error('crypto/rand requires Web Crypto')
+    const fill = globalThis.crypto.getRandomValues.bind(globalThis.crypto)
+    imports['go2wasm.random'] = {
+      fill(ptr, size) {
+        // Web Crypto accepts at most 65,536 bytes per call. Recreate the
+        // view for each request because Go allocations can grow memory.
+        const bytes = new Uint8Array(program.memory.buffer, ptr >>> 0, size >>> 0)
+        for (let i = 0; i < bytes.length; i += 65536) fill(bytes.subarray(i, i + 65536))
+      },
+    }
+  }
   if (usesJS) {
     if (javascript !== true) throw new Error('syscall/js requires javascript: true for trusted programs')
     if (host !== undefined) throw new Error('syscall/js requires a standalone module')
@@ -42,9 +56,8 @@ async function start(wasm, host, javascript) {
     imports.host = parentExports
   }
   program = (await WebAssembly.instantiate(module, imports)).exports
-  // Package initializers can call JavaScript, which needs the instance's
-  // memory and callback entry point even during the first call.
-  if (usesJS) program.__go2wasm_start()
+  // Initializers may already need access to instance memory for services.
+  if (usesJS || usesRandom) program.__go2wasm_start()
 }
 
 self.onmessage = async ({ data: { id, op, wasm, host, javascript, entry, args } }) => {

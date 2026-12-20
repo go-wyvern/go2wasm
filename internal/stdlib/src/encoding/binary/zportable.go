@@ -10,7 +10,9 @@ package binary
 import "errors"
 import "io"
 import "math"
+import "reflect"
 import "slices"
+import "sync"
 
 // binary.go
 var errBufferTooSmall = errors.New("buffer too small")
@@ -171,7 +173,7 @@ func (nativeEndian) String() string   { return "NativeEndian" }
 func (nativeEndian) GoString() string { return "binary.NativeEndian" }
 func Read(r io.Reader, order ByteOrder, data any) error {
 
-	if n, _ := intDataSize(data); n >= 0 {
+	if n, _ := intDataSize(data); n != 0 {
 		bs := make([]byte, n)
 		if _, err := io.ReadFull(r, bs); err != nil {
 			return err
@@ -182,10 +184,28 @@ func Read(r io.Reader, order ByteOrder, data any) error {
 		}
 	}
 
-	return errors.New("encoding/binary: unsupported data type")
+	v := reflect.ValueOf(data)
+	size := -1
+	switch v.Kind() {
+	case reflect.Pointer:
+		v = v.Elem()
+		size = dataSize(v)
+	case reflect.Slice:
+		size = dataSize(v)
+	}
+	if size < 0 {
+		return errors.New("binary.Read: invalid type " + reflect.TypeOf(data).String())
+	}
+
+	d := &decoder{order: order, buf: make([]byte, size)}
+	if _, err := io.ReadFull(r, d.buf); err != nil {
+		return err
+	}
+	d.value(v)
+	return nil
 }
 func Decode(buf []byte, order ByteOrder, data any) (int, error) {
-	if n, _ := intDataSize(data); n >= 0 {
+	if n, _ := intDataSize(data); n != 0 {
 		if len(buf) < n {
 			return 0, errBufferTooSmall
 		}
@@ -195,7 +215,25 @@ func Decode(buf []byte, order ByteOrder, data any) (int, error) {
 		}
 	}
 
-	return 0, errors.New("encoding/binary: unsupported data type")
+	v := reflect.ValueOf(data)
+	size := -1
+	switch v.Kind() {
+	case reflect.Pointer:
+		v = v.Elem()
+		size = dataSize(v)
+	case reflect.Slice:
+		size = dataSize(v)
+	}
+	if size < 0 {
+		return 0, errors.New("binary.Decode: invalid type " + reflect.TypeOf(data).String())
+	}
+
+	if len(buf) < size {
+		return 0, errBufferTooSmall
+	}
+	d := &decoder{order: order, buf: buf[:size]}
+	d.value(v)
+	return size, nil
 }
 func decodeFast(bs []byte, order ByteOrder, data any) bool {
 	switch data := data.(type) {
@@ -270,7 +308,7 @@ func decodeFast(bs []byte, order ByteOrder, data any) bool {
 }
 func Write(w io.Writer, order ByteOrder, data any) error {
 
-	if n, bs := intDataSize(data); n >= 0 {
+	if n, bs := intDataSize(data); n != 0 {
 		if bs == nil {
 			bs = make([]byte, n)
 			encodeFast(bs, order, data)
@@ -280,11 +318,21 @@ func Write(w io.Writer, order ByteOrder, data any) error {
 		return err
 	}
 
-	return errors.New("encoding/binary: unsupported data type")
+	v := reflect.Indirect(reflect.ValueOf(data))
+	size := dataSize(v)
+	if size < 0 {
+		return errors.New("binary.Write: some values are not fixed-sized in type " + reflect.TypeOf(data).String())
+	}
+
+	buf := make([]byte, size)
+	e := &encoder{order: order, buf: buf}
+	e.value(v)
+	_, err := w.Write(buf)
+	return err
 }
 func Encode(buf []byte, order ByteOrder, data any) (int, error) {
 
-	if n, _ := intDataSize(data); n >= 0 {
+	if n, _ := intDataSize(data); n != 0 {
 		if len(buf) < n {
 			return 0, errBufferTooSmall
 		}
@@ -293,17 +341,37 @@ func Encode(buf []byte, order ByteOrder, data any) (int, error) {
 		return n, nil
 	}
 
-	return 0, errors.New("encoding/binary: unsupported data type")
+	v := reflect.Indirect(reflect.ValueOf(data))
+	size := dataSize(v)
+	if size < 0 {
+		return 0, errors.New("binary.Encode: some values are not fixed-sized in type " + reflect.TypeOf(data).String())
+	}
+
+	if len(buf) < size {
+		return 0, errBufferTooSmall
+	}
+	e := &encoder{order: order, buf: buf}
+	e.value(v)
+	return size, nil
 }
 func Append(buf []byte, order ByteOrder, data any) ([]byte, error) {
 
-	if n, _ := intDataSize(data); n >= 0 {
+	if n, _ := intDataSize(data); n != 0 {
 		buf, pos := ensure(buf, n)
 		encodeFast(pos, order, data)
 		return buf, nil
 	}
 
-	return nil, errors.New("encoding/binary: unsupported data type")
+	v := reflect.Indirect(reflect.ValueOf(data))
+	size := dataSize(v)
+	if size < 0 {
+		return nil, errors.New("binary.Append: some values are not fixed-sized in type " + reflect.TypeOf(data).String())
+	}
+
+	buf, pos := ensure(buf, size)
+	e := &encoder{order: order, buf: pos}
+	e.value(v)
+	return buf, nil
 }
 func encodeFast(bs []byte, order ByteOrder, data any) {
 	switch v := data.(type) {
@@ -499,7 +567,270 @@ func Size(v any) int {
 	case []float64:
 		return 8 * len(data)
 	}
+	return dataSize(reflect.Indirect(reflect.ValueOf(v)))
+}
+
+var structSize sync.Map
+
+func dataSize(v reflect.Value) int {
+	switch v.Kind() {
+	case reflect.Slice, reflect.Array:
+		t := v.Type().Elem()
+		if size, ok := structSize.Load(t); ok {
+			return size.(int) * v.Len()
+		}
+
+		size := sizeof(t)
+		if size >= 0 {
+			if t.Kind() == reflect.Struct {
+				structSize.Store(t, size)
+			}
+			return size * v.Len()
+		}
+
+	case reflect.Struct:
+		t := v.Type()
+		if size, ok := structSize.Load(t); ok {
+			return size.(int)
+		}
+		size := sizeof(t)
+		structSize.Store(t, size)
+		return size
+
+	default:
+		if v.IsValid() {
+			return sizeof(v.Type())
+		}
+	}
+
 	return -1
+}
+func sizeof(t reflect.Type) int {
+	switch t.Kind() {
+	case reflect.Array:
+		if s := sizeof(t.Elem()); s >= 0 {
+			return s * t.Len()
+		}
+
+	case reflect.Struct:
+		sum := 0
+		for i, n := 0, t.NumField(); i < n; i++ {
+			s := sizeof(t.Field(i).Type)
+			if s < 0 {
+				return -1
+			}
+			sum += s
+		}
+		return sum
+
+	case reflect.Bool,
+		reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Float32, reflect.Float64, reflect.Complex64, reflect.Complex128:
+		return int(t.Size())
+	}
+
+	return -1
+}
+
+type coder struct {
+	order  ByteOrder
+	buf    []byte
+	offset int
+}
+type decoder coder
+type encoder coder
+
+func (d *decoder) bool() bool {
+	x := d.buf[d.offset]
+	d.offset++
+	return x != 0
+}
+func (e *encoder) bool(x bool) {
+	if x {
+		e.buf[e.offset] = 1
+	} else {
+		e.buf[e.offset] = 0
+	}
+	e.offset++
+}
+func (d *decoder) uint8() uint8 {
+	x := d.buf[d.offset]
+	d.offset++
+	return x
+}
+func (e *encoder) uint8(x uint8) {
+	e.buf[e.offset] = x
+	e.offset++
+}
+func (d *decoder) uint16() uint16 {
+	x := d.order.Uint16(d.buf[d.offset : d.offset+2])
+	d.offset += 2
+	return x
+}
+func (e *encoder) uint16(x uint16) {
+	e.order.PutUint16(e.buf[e.offset:e.offset+2], x)
+	e.offset += 2
+}
+func (d *decoder) uint32() uint32 {
+	x := d.order.Uint32(d.buf[d.offset : d.offset+4])
+	d.offset += 4
+	return x
+}
+func (e *encoder) uint32(x uint32) {
+	e.order.PutUint32(e.buf[e.offset:e.offset+4], x)
+	e.offset += 4
+}
+func (d *decoder) uint64() uint64 {
+	x := d.order.Uint64(d.buf[d.offset : d.offset+8])
+	d.offset += 8
+	return x
+}
+func (e *encoder) uint64(x uint64) {
+	e.order.PutUint64(e.buf[e.offset:e.offset+8], x)
+	e.offset += 8
+}
+func (d *decoder) int8() int8    { return int8(d.uint8()) }
+func (e *encoder) int8(x int8)   { e.uint8(uint8(x)) }
+func (d *decoder) int16() int16  { return int16(d.uint16()) }
+func (e *encoder) int16(x int16) { e.uint16(uint16(x)) }
+func (d *decoder) int32() int32  { return int32(d.uint32()) }
+func (e *encoder) int32(x int32) { e.uint32(uint32(x)) }
+func (d *decoder) int64() int64  { return int64(d.uint64()) }
+func (e *encoder) int64(x int64) { e.uint64(uint64(x)) }
+func (d *decoder) value(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Array:
+		l := v.Len()
+		for i := 0; i < l; i++ {
+			d.value(v.Index(i))
+		}
+
+	case reflect.Struct:
+		t := v.Type()
+		l := v.NumField()
+		for i := 0; i < l; i++ {
+
+			if v := v.Field(i); v.CanSet() || t.Field(i).Name != "_" {
+				d.value(v)
+			} else {
+				d.skip(v)
+			}
+		}
+
+	case reflect.Slice:
+		l := v.Len()
+		for i := 0; i < l; i++ {
+			d.value(v.Index(i))
+		}
+
+	case reflect.Bool:
+		v.SetBool(d.bool())
+
+	case reflect.Int8:
+		v.SetInt(int64(d.int8()))
+	case reflect.Int16:
+		v.SetInt(int64(d.int16()))
+	case reflect.Int32:
+		v.SetInt(int64(d.int32()))
+	case reflect.Int64:
+		v.SetInt(d.int64())
+
+	case reflect.Uint8:
+		v.SetUint(uint64(d.uint8()))
+	case reflect.Uint16:
+		v.SetUint(uint64(d.uint16()))
+	case reflect.Uint32:
+		v.SetUint(uint64(d.uint32()))
+	case reflect.Uint64:
+		v.SetUint(d.uint64())
+
+	case reflect.Float32:
+		v.SetFloat(float64(math.Float32frombits(d.uint32())))
+	case reflect.Float64:
+		v.SetFloat(math.Float64frombits(d.uint64()))
+
+	case reflect.Complex64:
+		v.SetComplex(complex(
+			float64(math.Float32frombits(d.uint32())),
+			float64(math.Float32frombits(d.uint32())),
+		))
+	case reflect.Complex128:
+		v.SetComplex(complex(
+			math.Float64frombits(d.uint64()),
+			math.Float64frombits(d.uint64()),
+		))
+	}
+}
+func (e *encoder) value(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Array:
+		l := v.Len()
+		for i := 0; i < l; i++ {
+			e.value(v.Index(i))
+		}
+
+	case reflect.Struct:
+		t := v.Type()
+		l := v.NumField()
+		for i := 0; i < l; i++ {
+
+			if v := v.Field(i); v.CanSet() || t.Field(i).Name != "_" {
+				e.value(v)
+			} else {
+				e.skip(v)
+			}
+		}
+
+	case reflect.Slice:
+		l := v.Len()
+		for i := 0; i < l; i++ {
+			e.value(v.Index(i))
+		}
+
+	case reflect.Bool:
+		e.bool(v.Bool())
+
+	case reflect.Int8:
+		e.int8(int8(v.Int()))
+	case reflect.Int16:
+		e.int16(int16(v.Int()))
+	case reflect.Int32:
+		e.int32(int32(v.Int()))
+	case reflect.Int64:
+		e.int64(v.Int())
+
+	case reflect.Uint8:
+		e.uint8(uint8(v.Uint()))
+	case reflect.Uint16:
+		e.uint16(uint16(v.Uint()))
+	case reflect.Uint32:
+		e.uint32(uint32(v.Uint()))
+	case reflect.Uint64:
+		e.uint64(v.Uint())
+
+	case reflect.Float32:
+		e.uint32(math.Float32bits(float32(v.Float())))
+	case reflect.Float64:
+		e.uint64(math.Float64bits(v.Float()))
+
+	case reflect.Complex64:
+		x := v.Complex()
+		e.uint32(math.Float32bits(float32(real(x))))
+		e.uint32(math.Float32bits(float32(imag(x))))
+	case reflect.Complex128:
+		x := v.Complex()
+		e.uint64(math.Float64bits(real(x)))
+		e.uint64(math.Float64bits(imag(x)))
+	}
+}
+func (d *decoder) skip(v reflect.Value) {
+	d.offset += dataSize(v)
+}
+func (e *encoder) skip(v reflect.Value) {
+	n := dataSize(v)
+	clear(e.buf[e.offset : e.offset+n])
+	e.offset += n
 }
 func intDataSize(data any) (int, []byte) {
 	switch data := data.(type) {
@@ -538,7 +869,7 @@ func intDataSize(data any) (int, []byte) {
 	case []float64:
 		return 8 * len(data), nil
 	}
-	return -1, nil
+	return 0, nil
 }
 func ensure(buf []byte, n int) (buf2, pos []byte) {
 	l := len(buf)

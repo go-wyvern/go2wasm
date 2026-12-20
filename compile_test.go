@@ -3,15 +3,25 @@ package go2wasm_test
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/pbkdf2"
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/sha3"
+	"crypto/sha512"
 	"fmt"
 	"math"
 	"math/bits"
+	randv2 "math/rand/v2"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/go-wyvern/go2wasm"
+	"github.com/tetratelabs/wazero"
 )
 
 func ExampleEngine_Compile() {
@@ -86,6 +96,111 @@ func TestLargeModule(t *testing.T) {
 	}
 }
 
+func TestCompileExternalDeclarations(t *testing.T) {
+	src := []byte(`package example
+type Scale int32
+func (Scale) Add(int32) int32
+func Add(int32) (int32, int64)
+func _()
+func _()
+func Apply(x int32) int64 {
+	n, y := Add(x)
+	var v interface{ Add(int32) int32 } = Scale(n)
+	return y + int64(v.Add(x))
+}`)
+	ctx := t.Context()
+	e := go2wasm.New()
+	m, err := e.Compile("extern.go", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Call(ctx, m, "Apply", 5); err == nil || !strings.Contains(err.Error(), "go2wasm.extern") {
+		t.Fatalf("expected unresolved import, got %v", err)
+	}
+	if _, err := e.CompileHost(map[string][]byte{"host.go": src}); err == nil {
+		t.Fatal("allowed unresolved symbols in a linked host")
+	}
+	rt := wazero.NewRuntime(ctx)
+	defer rt.Close(ctx)
+	code, err := rt.CompileModule(ctx, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(code.ImportedFunctions()) != 2 || code.ExportedFunctions()["Add"] == nil {
+		t.Fatal("expected a function, its re-export and a distinct method import")
+	}
+	host := rt.NewHostModuleBuilder("go2wasm.extern")
+	host.NewFunctionBuilder().WithFunc(func(x int32) (int32, int64) { return x + 2, 30 }).Export("Add")
+	host.NewFunctionBuilder().WithFunc(func(n, x int32) int32 { return n + x }).Export("(Scale).Add")
+	if _, err := host.Instantiate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	instance, err := rt.InstantiateModule(ctx, code, wazero.NewModuleConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := instance.ExportedFunction("Apply").Call(ctx, 5); err != nil || !slices.Equal(got, []uint64{42}) {
+		t.Fatalf("external call returned %v, %v", got, err)
+	}
+}
+
+func TestCompileLargeArrayAllocation(t *testing.T) {
+	const src = `package arrays
+import "reflect"
+var sink []byte
+func Layout() (uintptr, int, uintptr) {
+	t := reflect.TypeOf((*[1<<30+1]byte)(nil)).Elem()
+	u := reflect.TypeOf((*[1<<29+1]uint16)(nil)).Elem()
+	return t.Size(), t.Len(), u.Size()
+}
+func Allocate(request bool) int {
+	if request {
+		sink = []byte{1 << 30: 1}
+	}
+	return len(sink)
+}
+func Zero(request bool) {
+	if request {
+		var data [1<<30]byte
+		data = [1<<30]byte{}
+		sink = data[:]
+	}
+}
+func Clear() byte {
+	data := [128]byte{0:1, 127:2}
+	data = [128]byte{}
+	return data[0] + data[127]
+}`
+	e := go2wasm.New()
+	m, err := e.Compile("arrays.go", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.Call(t.Context(), m, "Layout"); err != nil || !slices.Equal(got, []uint64{1<<30 + 1, 1<<30 + 1, 1<<30 + 2}) {
+		t.Fatalf("large array metadata returned %v, %v", got, err)
+	}
+	if got, err := e.Call(t.Context(), m, "Clear"); err != nil || !slices.Equal(got, []uint64{0}) {
+		t.Fatalf("cleared array returned %v, %v", got, err)
+	}
+	for _, name := range []string{"Allocate", "Zero"} {
+		if _, err := e.Call(t.Context(), m, name, 0); err != nil {
+			t.Fatal("unused allocation reserved static space", err)
+		}
+		if _, err := e.Call(t.Context(), m, name, 1); err == nil {
+			t.Fatal("allocation exceeded the runtime memory limit")
+		}
+	}
+	for _, decl := range []string{
+		"var Global [1<<30+1]byte",
+		"func Oversize() *[1<<31]byte { return nil }",
+		"func Oversize() *[1<<30]uint32 { return nil }",
+	} {
+		if _, err := e.Compile("large.go", []byte("package arrays\nfunc OK() {}\n"+decl)); err == nil {
+			t.Fatalf("accepted unrepresentable layout %s", decl)
+		}
+	}
+}
+
 func TestUnsupportedPrograms(t *testing.T) {
 	e := go2wasm.New()
 	if _, err := e.Compile("hidden.go", []byte("package p; func hidden(){println(1)}")); err == nil {
@@ -123,6 +238,12 @@ func Count(n int32) int32 {
 }
 func Odd(n int32) bool { return n != 0 && even(n-1) }
 func even(n int32) bool { return n == 0 || Odd(n-1) }
+func Join(n int32) int32 {
+	x, y := n, n+1
+	if n&1 != 0 { x, y = y, x }
+	if x > 2 { y += x }
+	return 10*x + y
+}
 `
 	e := go2wasm.New()
 	m, err := e.Compile("flow.go", []byte(src))
@@ -135,6 +256,7 @@ func even(n int32) bool { return n == 0 || Odd(n-1) }
 	}{
 		{"Count", 0, 0}, {"Count", 10, 16},
 		{"Odd", 0, 0}, {"Odd", 27, 1}, {"Odd", 52, 0},
+		{"Join", 0, 1}, {"Join", 1, 21}, {"Join", 3, 47},
 	} {
 		got, err := e.Call(t.Context(), m, tc.name, tc.arg)
 		if err != nil || len(got) != 1 || got[0] != tc.want {
@@ -949,6 +1071,16 @@ import "runtime"
 type queue chan int
 type inbox = <-chan int
 func put[T any](dst chan<- T, v T) { dst <- v }
+func forward(use bool) int {
+    n:=5
+    if use {
+        ch:=make(chan int)
+        go put(ch,7)
+        n=<-ch
+    }
+    return n
+}
+func Forward() bool { return forward(false)==5 && forward(true)==7 }
 func drain(src inbox) int {
     n:=0
     for v:=range src { n=n*10+v }
@@ -1012,7 +1144,7 @@ func Empty() bool {
 	if got, err := e.Call(t.Context(), m, "FIFO", 2); err != nil || !slices.Equal(got, []uint64{23}) {
 		t.Fatalf("FIFO(2) = %v, %v, want 23", got, err)
 	}
-	for _, name := range []string{"Identity", "Values", "Empty"} {
+	for _, name := range []string{"Identity", "Values", "Empty", "Forward"} {
 		if got, err := e.Call(t.Context(), m, name); err != nil || !slices.Equal(got, []uint64{1}) {
 			t.Errorf("%s() = %v, %v, want true", name, got, err)
 		}
@@ -1536,6 +1668,9 @@ import (
 type key struct { name string; index int16 }
 type payload [129]byte
 func check(ok bool) { if !ok { panic("reflect map check failed") } }
+func boxed() any {
+	return reflect.ValueOf(map[int]int{7:42}).Interface()
+}
 func rejected(f func()) (failed bool) {
 	defer func() { failed = recover() != nil }()
 	f()
@@ -1543,6 +1678,9 @@ func rejected(f func()) (failed bool) {
 }
 
 func main() {
+	nested := boxed()
+	runtime.GC()
+	check(nested.(map[int]int)[7] == 42)
 	v := reflect.ValueOf
 	m := reflect.MakeMapWithSize(reflect.TypeFor[map[key]payload](), 1)
 	raw := m.Interface().(map[key]payload)
@@ -1769,7 +1907,247 @@ func main() {
 }
 
 func TestCompilePortablePackages(t *testing.T) {
+	abc := []byte("abc")
+	long := bytes.Repeat(abc, 50)
+	mac := hmac.New(crypto.SHA3_256.New, long)
+	mac.Write(abc)
+	key, err := hkdf.Key(sha3.New256, long, abc, "context", 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	derived, err := pbkdf2.Key(sha256.New, "password", long, 2, 48)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pcg := randv2.NewPCG(1, 2)
+	stream := randv2.NewChaCha8([32]byte{42})
+	for range 127 {
+		stream.Uint64()
+	}
 	for _, tc := range []struct{ name, src, want string }{
+		{"maphash", `package main
+import "hash/maphash"
+func main() {
+	seed:=maphash.MakeSeed()
+	var h maphash.Hash
+	h.SetSeed(seed)
+	h.WriteString("abc")
+	h.Write([]byte("def"))
+	println(h.Sum64()==maphash.String(seed,"abcdef"))
+	type pair struct { A int; B string }
+	p:=pair{12,"abc"}
+	h.Reset()
+	maphash.WriteComparable(&h,p)
+	println(h.Sum64()==maphash.Comparable(seed,p))
+}`, "true\ntrue\n"},
+		{"signal", `package main
+import ("context"; "os"; "os/signal"; "syscall")
+func main() {
+	println(os.Interrupt==syscall.SIGINT,os.Kill==syscall.SIGKILL)
+	c:=make(chan os.Signal,1)
+	signal.Notify(c,os.Interrupt)
+	signal.Ignore(os.Interrupt)
+	signal.Reset()
+	signal.Stop(c)
+	ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt)
+	println(ctx.Err()==nil)
+	stop()
+	println(ctx.Err()==context.Canceled)
+	defer func(){println(recover()!=nil)}()
+	signal.Ignored(os.Interrupt)
+}`, "true true\ntrue\ntrue\ntrue\n"},
+		{"coverage", `package main
+import ("bytes";"runtime/coverage")
+func main() {
+	var b bytes.Buffer
+	println(coverage.WriteMeta(nil).Error())
+	println(coverage.WriteCounters(nil).Error())
+	println(coverage.WriteMeta(&b).Error())
+	println(coverage.WriteCounters(&b).Error())
+	println(coverage.WriteMetaDir(".").Error()==coverage.WriteMeta(&b).Error())
+	println(coverage.WriteCountersDir(".").Error())
+	println(coverage.ClearCounters().Error(),b.Len())
+}`, `error: nil writer in WriteMeta
+error: nil writer in WriteCounters
+error: no meta-data available (binary not built with -cover?)
+WriteCounters invoked for program built with -covermode=<invalid> (please use -covermode=atomic)
+true
+WriteCountersDir invoked for program built with -covermode=<invalid> (please use -covermode=atomic)
+program not built with -cover 0
+`},
+		{"slog", `package main
+import ("bytes"; "encoding/json"; "log"; "log/slog"; "testing/slogtest")
+func main(){
+	var b bytes.Buffer
+	log.SetOutput(&b)
+	log.SetFlags(0)
+	slog.Info("hello","id",42)
+	print(b.String())
+	b.Reset()
+	err:=slogtest.TestHandler(slog.NewJSONHandler(&b,nil),func() []map[string]any{
+		var records []map[string]any
+		for _,line:=range bytes.Split(bytes.TrimSpace(b.Bytes()),[]byte{'\n'}) {
+			var record map[string]any
+			if err:=json.Unmarshal(line,&record);err!=nil {panic(err)}
+			records=append(records,record)
+		}
+		return records
+	})
+	if err!=nil {panic(err)}
+}`, "INFO hello id=42\n"},
+		{"user", `package main
+import ("os";"os/user")
+func main(){
+	if err:=os.MkdirAll("/etc",0755);err!=nil {panic(err)}
+	if err:=os.WriteFile("/etc/passwd",[]byte("sam:x:42:9:Sam:/home/sam:/bin/sh\n"),0644);err!=nil {panic(err)}
+	if err:=os.WriteFile("/etc/group",[]byte("users:x:9:sam\n"),0644);err!=nil {panic(err)}
+	u,err:=user.Lookup("sam")
+	if err!=nil {panic(err)}
+	g,err:=user.LookupGroupId(u.Gid)
+	if err!=nil {panic(err)}
+	println(u.Uid,u.HomeDir,g.Name)
+}`, "42 /home/sam users\n"},
+		{"wasm_platform", `package main
+import ("plugin"; _ "runtime/race"; "time"; _ "time/tzdata")
+func main(){
+	_,err:=plugin.Open("native.so")
+	println(err.Error())
+	loc,err:=time.LoadLocation("America/New_York")
+	if err!=nil {panic(err)}
+	for _,month:=range []time.Month{time.January,time.July} {
+		name,offset:=time.Date(2025,month,1,12,0,0,0,loc).Zone()
+		println(name,offset)
+	}
+}`, "plugin: not implemented\nEST -18000\nEDT -14400\n"},
+		{"randv2", `package main
+import "math/rand/v2"
+func main(){
+	pcg:=rand.NewPCG(1,2)
+	r:=rand.NewChaCha8([32]byte{42})
+	for range 127 { r.Uint64() }
+	data,err:=r.MarshalBinary()
+	if err!=nil { panic(err) }
+	var other rand.ChaCha8
+	if err:=other.UnmarshalBinary(data); err!=nil { panic(err) }
+	x:=r.Uint64()
+	if x!=other.Uint64() || rand.IntN(7)>=7 { panic("state") }
+	println(pcg.Uint64(),x)
+}`, fmt.Sprintf("%d %d\n", pcg.Uint64(), stream.Uint64())},
+		{"sql", `package main
+import ("context"; "database/sql"; "database/sql/driver"; "errors"; "io")
+type db struct{}
+type rows struct{ done bool }
+func (db) Open(string)(driver.Conn,error){ return db{},nil }
+func (db) Close()error { return nil }
+func (db) Begin()(driver.Tx,error){ return nil,errors.New("no transactions") }
+func (db) Prepare(string)(driver.Stmt,error){ return nil,errors.New("no statements") }
+func (db) QueryContext(ctx context.Context, q string, args []driver.NamedValue)(driver.Rows,error){
+	if q!="select ?" || args[0].Value!=int64(42) { return nil,errors.New("query") }
+	return new(rows),nil
+}
+func (*rows) Columns()[]string {return []string{"number","name"}}
+func (*rows) Close()error {return nil}
+func (r *rows) Next(values []driver.Value) error {
+	if r.done { return io.EOF }
+	r.done=true
+	values[0],values[1]=int64(42),nil
+	return nil
+}
+func main(){
+	sql.Register("memory",db{})
+	c,err:=sql.Open("memory","")
+	if err!=nil { panic(err) }
+	defer c.Close()
+	var number int
+	var name sql.NullString
+	if err:=c.QueryRow("select ?",42).Scan(&number,&name); err!=nil { panic(err) }
+	println(number,name.Valid,c.Stats().InUse)
+}`, "42 false 0\n"},
+		{"cipher", `package main
+import ("bytes"; "crypto/aes"; "crypto/cipher"; "crypto/des"; "encoding/hex"; "fmt")
+func decode(s string) []byte {
+	b,err:=hex.DecodeString(s)
+	if err!=nil {panic(err)}
+	return b
+}
+func check(c cipher.Block, err error, p []byte) {
+	if err!=nil {panic(err)}
+	buf:=make([]byte,len(p))
+	c.Encrypt(buf,p)
+	fmt.Printf("%x\n",buf)
+	c.Decrypt(buf,buf)
+	if !bytes.Equal(buf,p) {panic("block round trip")}
+}
+func main() {
+	a,err:=aes.NewCipher(decode("000102030405060708090a0b0c0d0e0f"))
+	check(a,err,decode("00112233445566778899aabbccddeeff"))
+	d,err:=des.NewCipher(decode("133457799bbcdff1"))
+	check(d,err,decode("0123456789abcdef"))
+	block,err:=aes.NewCipher(make([]byte,16))
+	if err!=nil {panic(err)}
+	g,err:=cipher.NewGCM(block)
+	if err!=nil {panic(err)}
+	p,nonce:=make([]byte,16),make([]byte,12)
+	sealed:=g.Seal(nil,nonce,p,nil)
+	fmt.Printf("%x\n",sealed)
+	sealed[0]^=1
+	if _,err=g.Open(nil,nonce,sealed,nil); err==nil {panic("accepted altered ciphertext")}
+	random,err:=cipher.NewGCMWithRandomNonce(block)
+	if err!=nil {panic(err)}
+	sealed=random.Seal(nil,nil,p,nil)
+	got,err:=random.Open(nil,nil,sealed,nil)
+	if err!=nil || !bytes.Equal(got,p) {panic("random nonce round trip")}
+}`, "69c4e0d86a7b0430d8cdb78070b4c55a\n85e813540f0ab405\n0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf\n"},
+		{"macs", `package main
+import ("bytes"; "crypto"; "crypto/hkdf"; "crypto/hmac"; "crypto/pbkdf2"; "crypto/sha256"; "crypto/sha3"; "fmt")
+func main() {
+	b:=[]byte("abc")
+	long:=bytes.Repeat(b,50)
+	fmt.Printf("%x %x\n",sha3.Sum256(long),sha3.SumSHAKE128(b,32))
+	m:=hmac.New(crypto.SHA3_256.New,long)
+	m.Write(b)
+	tag:=m.Sum(nil)
+	m.Reset()
+	m.Write(b)
+	if !hmac.Equal(m.Sum(nil),tag) || hmac.Equal(tag,b) {panic("invalid MAC")}
+	k,err:=hkdf.Key(sha3.New256,long,b,"context",42)
+	if err!=nil {panic(err)}
+	d,err:=pbkdf2.Key(sha256.New,"password",long,2,48)
+	if err!=nil {panic(err)}
+	fmt.Printf("%x %x %x\n",tag,k,d)
+}`, fmt.Sprintf("%x %x\n%x %x %x\n", sha3.Sum256(long), sha3.SumSHAKE128(abc, 32), mac.Sum(nil), key, derived)},
+		{"subtle", `package main
+import ("crypto/subtle"; "crypto/rc4"; "fmt")
+func main() {
+	src, dst := []byte{1,2,3,4,5}, make([]byte,5)
+	subtle.WithDataIndependentTiming(func(){ subtle.ConstantTimeCopy(1,dst,src) })
+	if subtle.ConstantTimeCompare(dst,src)!=1 || subtle.ConstantTimeLessOrEq(1,1)!=1 ||
+		subtle.ConstantTimeSelect(0,4,7)!=7 || subtle.ConstantTimeEq(4,-4)!=0 { panic("compare") }
+	if subtle.XORBytes(dst,src,dst)!=5 || subtle.ConstantTimeCompare(dst,src)!=0 || subtle.ConstantTimeByteEq(dst[4],0)!=1 { panic("xor") }
+	c,err:=rc4.NewCipher([]byte("Key"))
+	if err!=nil { panic(err) }
+	p:=[]byte("Plaintext")
+	c.XORKeyStream(p,p)
+	fmt.Printf("%x\n",p)
+}`, "bbf316e8d940af0ad3\n"},
+		{"hashes", `package main
+import ("crypto"; "crypto/sha1"; "crypto/sha256"; "crypto/sha512"; "fmt"; "os")
+func main() {
+	b:=[]byte("abc")
+	fmt.Printf("%x %x %x\n", sha1.Sum(b), sha256.Sum256(b), sha512.Sum512(b))
+	for _, id:=range []crypto.Hash{crypto.SHA1, crypto.SHA224, crypto.SHA256, crypto.SHA384, crypto.SHA512, crypto.SHA512_224, crypto.SHA512_256} {
+		if !id.Available() {panic("missing registration")}
+		h:=id.New()
+		for i:=0; i<50; i++ {h.Write(b)}
+		fmt.Printf("%x\n", h.Sum(nil))
+	}
+	os.Setenv("GODEBUG","fips140=on")
+	defer func(){ if recover()==nil { panic("accepted unsupported FIPS mode") } }()
+	sha256.Sum256(b)
+}`, fmt.Sprintf("%x %x %x\n%x\n%x\n%x\n%x\n%x\n%x\n%x\n",
+			sha1.Sum(abc), sha256.Sum256(abc), sha512.Sum512(abc),
+			sha1.Sum(long), sha256.Sum224(long), sha256.Sum256(long), sha512.Sum384(long),
+			sha512.Sum512(long), sha512.Sum512_224(long), sha512.Sum512_256(long))},
 		{"numbers", `package main
 import ("crypto/md5"; "encoding/hex"; "fmt"; "math/big")
 func main(){

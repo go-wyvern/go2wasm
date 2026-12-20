@@ -37,6 +37,15 @@ func Build(sources map[string][]byte) (*ssa.Package, error) {
 	return BuildPackage(sources, nil, "", "")
 }
 
+// BuildStandalone allows the entry package to declare functions supplied by
+// the embedding Wasm host. Dependencies and linked packages still require
+// bodies so a source override cannot introduce new runtime intrinsics.
+func BuildStandalone(files map[string][]byte, packages map[string]map[string][]byte) (*ssa.Package, error) {
+	i := newImporter(packages)
+	i.externRoot = true
+	return i.root(files, false)
+}
+
 // BuildRuntime accepts body-less declarations for the private Wasm intrinsics.
 func BuildRuntime(sources map[string][]byte) (*ssa.Package, error) {
 	return newImporter(nil).root(sources, true)
@@ -99,10 +108,11 @@ func PrepareGuest(packages map[string]map[string][]byte, hostPath, hostAPI strin
 }
 
 type importer struct {
-	prog    *ssa.Program
-	sources map[string]map[string][]byte
-	checked map[string]*types.Package // nil entry marks an import in progress
-	order   []*ssa.Package
+	externRoot bool
+	prog       *ssa.Program
+	sources    map[string]map[string][]byte
+	checked    map[string]*types.Package // nil entry marks an import in progress
+	order      []*ssa.Package
 }
 
 func newImporter(packages map[string]map[string][]byte) *importer {
@@ -166,7 +176,7 @@ func (i *importer) Import(path string) (*types.Package, error) {
 		return nil, fmt.Errorf("no source for import %q", path)
 	}
 	i.checked[path] = nil
-	private := !provided && (path == "math" || path == "math/bits" || path == "reflect")
+	private := !provided && (path == "math" || path == "math/bits" || path == "reflect" || path == "crypto/internal/constanttime")
 	pkg, err := i.source(path, files, private, true)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
@@ -227,7 +237,7 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 			return nil, err
 		}
 		for _, decl := range f.Decls {
-			if d, ok := decl.(*ast.FuncDecl); ok && d.Body == nil && !runtime {
+			if d, ok := decl.(*ast.FuncDecl); ok && d.Body == nil && !runtime && (importable || !i.externRoot) {
 				return nil, fmt.Errorf("%s: %s: external declarations are unsupported", fset.Position(d.Pos()), d.Name)
 			}
 		}

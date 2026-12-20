@@ -164,7 +164,11 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 		}
 		seen[fn] = true
 		if fn.Blocks == nil {
-			if p.guest && fn.Pkg != nil && fn.Pkg.Pkg.Path() == p.hostPath {
+			if p.hostPath == "" && fn.Pkg == p.root && fn.Name() != "_" {
+				// RelString includes the receiver of a method. A package may
+				// declare several methods and a function with the same name.
+				p.extern[fn.RelString(p.root.Pkg)] = fn
+			} else if p.guest && fn.Pkg != nil && fn.Pkg.Pkg.Path() == p.hostPath {
 				p.extern[symbol(fn.Object().(*types.Func))] = fn
 			}
 			return

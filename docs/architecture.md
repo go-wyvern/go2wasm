@@ -117,7 +117,9 @@ Standalone modules export public Go functions and the main package entry point. 
 
 ### Optional services for standalone modules
 
-Only reachable service calls add imports. Ordinary modules need neither service. A program can request both. The runtime cache is keyed by the number of function imports so that the emitted function indices stay aligned. Host and guest modules retain the v4 linking ABI and do not use these services.
+Only reachable service calls add imports. A program can combine services. The runtime cache is keyed by the number of function imports so that the emitted function indices stay aligned. Host and guest modules retain the v4 linking ABI and do not use these services.
+
+**Random bytes** come from the host through `go2wasm.random.fill(ptr, size)`. Native runs use Go's `crypto/rand.Read`. Browser Workers call Web Crypto's `getRandomValues` in chunks of at most 65,536 bytes, without enabling `javascript: true`. The SDK calls `__go2wasm_start` after instantiation so package initializers can request randomness. Missing or failed entropy sources stop execution. Custom embedders must fill the entire requested range in the instance's exported memory or trap.
 
 **Read-only Go tree**. Supply `-goroot` in the native CLI or set `engine.GOROOT` before both compilation and execution in the Go SDK. The default is empty. With a mount, `runtime.GOROOT()` returns the virtual path `/goroot`. The `go2wasm.fs.read` import takes relative paths. It uses `os.OpenRoot` to confine reads of file data, metadata and directory entries to the selected directory. Directory listings are limited to 16 MiB and read offsets to 2³¹−1. The module embeds neither the files nor the host path. Saved Wasm can use another tree on the next run. Loading fails if a required mount is missing. Browsers cannot mount a local GOROOT.
 

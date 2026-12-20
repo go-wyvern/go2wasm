@@ -3,6 +3,7 @@ package codegen
 import (
 	"fmt"
 	"go/types"
+	"math"
 
 	"github.com/go-wyvern/go2wasm/internal/abi"
 	"github.com/go-wyvern/go2wasm/internal/runtime"
@@ -93,6 +94,30 @@ func storageSize(t types.Type) (int, error) {
 	return abi.Size(t), nil
 }
 
+// A heap array may have a valid wasm32 length and byte count but exceed
+// this runtime's memory limit. Keep that limit for static data and values
+// copied by value. A pointer and its array's stride are still representable,
+// so the allocator can check the full request if execution reaches it.
+func largeHeapArray(t types.Type) (elem types.Type, size int) {
+	a, ok := t.Underlying().(*types.Array)
+	if !ok || a.Len() > math.MaxInt32 {
+		return nil, 0
+	}
+	stride := abi.Size(a.Elem())
+	if stride <= 0 || a.Len() <= abi.MaxBytes/int64(stride) || a.Len() > math.MaxInt32/int64(stride) {
+		return nil, 0
+	}
+	return a.Elem(), int(a.Len()) * stride
+}
+
+func allocationSize(t types.Type) (int, error) {
+	if elem, size := largeHeapArray(t); elem != nil {
+		_, err := storageSize(elem)
+		return size, err
+	}
+	return storageSize(t)
+}
+
 func checkStorage(t types.Type, seen map[types.Type]bool) error {
 	if seen[t] {
 		return nil
@@ -117,6 +142,9 @@ func checkStorage(t types.Type, seen map[types.Type]bool) error {
 	case *types.Slice:
 		return checkStorage(u.Elem(), seen)
 	case *types.Pointer:
+		if elem, _ := largeHeapArray(u.Elem()); elem != nil {
+			return checkStorage(elem, seen)
+		}
 		return checkStorage(u.Elem(), seen)
 	case *types.Interface:
 		return nil
@@ -208,10 +236,22 @@ func (e *emitter) store(x *ssa.Store) error {
 	if err := e.checkedPointer(x.Addr); err != nil {
 		return err
 	}
+	t := x.Addr.Type().Underlying().(*types.Pointer).Elem()
+	if c, ok := x.Val.(*ssa.Const); ok && c.Value == nil && aggregate(t) {
+		// Zero stores need no source bytes. In particular, do not reserve
+		// a second array of the same size in the static zero pool.
+		size, err := allocationSize(t)
+		if err != nil {
+			return err
+		}
+		e.i32(0)
+		e.i32(size)
+		e.Code.Fill()
+		return nil
+	}
 	if err := e.load(x.Val); err != nil {
 		return err
 	}
-	t := x.Addr.Type().Underlying().(*types.Pointer).Elem()
 	if aggregate(t) {
 		e.i32(abi.Size(t))
 		e.Code.Copy()

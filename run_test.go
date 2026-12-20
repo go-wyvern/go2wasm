@@ -529,6 +529,278 @@ func TestLibraryCompatibility(t *testing.T) {
 	}
 }
 
+func TestPortableLibraryIO(t *testing.T) {
+	m := gcModule(t, `package probe
+import ("encoding/binary"; "os")
+func Links() bool {
+    if os.Mkdir("/tmp/d",0700)!=nil || os.Symlink("d","/tmp/dir")!=nil ||
+        os.Symlink("../file","/tmp/dir/link")!=nil { return false }
+    name:="/tmp/dir/link"
+    if _,err:=os.Stat(name); !os.IsNotExist(err) { return false }
+    if os.WriteFile(name,[]byte("hello"),0600)!=nil { return false }
+    d,err:=os.Readlink("/tmp/d/link")
+    if err!=nil || d!="../file" { return false }
+    st,err:=os.Stat(name)
+    if err!=nil || st.Name()!="link" || !st.Mode().IsRegular() {return false}
+    st,err=os.Lstat(name)
+    if err!=nil || st.Mode()&os.ModeSymlink==0 {return false}
+    if _,err:=os.OpenFile(name,os.O_CREATE|os.O_EXCL,0600); !os.IsExist(err) {return false}
+    if os.Remove(name)!=nil || os.Symlink("loop","/tmp/loop")!=nil {return false}
+    if _,err:=os.Stat("/tmp/loop"); err==nil {return false}
+    b,err:=os.ReadFile("/tmp/file")
+    return err==nil && string(b)=="hello"
+}
+func Directories() bool {
+    os.Clearenv()
+    if _,err:=os.UserCacheDir();err==nil {return false}
+    os.Setenv("HOME","/home/user")
+    if p,err:=os.UserCacheDir();err!=nil || p!="/home/user/.cache" {return false}
+    if p,err:=os.UserConfigDir();err!=nil || p!="/home/user/.config" {return false}
+    os.Setenv("XDG_CACHE_HOME","/tmp/cache")
+    os.Setenv("XDG_CONFIG_HOME","relative")
+    if p,err:=os.UserCacheDir();err!=nil || p!="/tmp/cache" {return false}
+    _,err:=os.UserConfigDir()
+    return err!=nil
+}
+func Packed() bool {
+    type record struct { Tag byte; _ uint16; Vector [2]int32; Temp float64 }
+    x:=record{Tag:5,Vector:[2]int32{-1,42},Temp:3.5}
+    data,err:=binary.Append(nil,binary.BigEndian,x)
+    if err!=nil || binary.Size(x)!=19 || len(data)!=19 || data[0]!=5 || data[1]!=0 || data[2]!=0 || data[10]!=42 {return false}
+    var y record
+    n,err:=binary.Decode(data,binary.BigEndian,&y)
+    return err==nil && n==len(data) && x==y && binary.Size(struct{ S string }{})==-1
+}`)
+	for _, name := range []string{"Links", "Directories", "Packed"} {
+		gcCheck(t, m, name, 1)
+	}
+}
+
+func TestPortableNetwork(t *testing.T) {
+	m := gcModule(t, `package probe
+import ("net"; "io"; "os"; "errors"; "time")
+func Transfer() bool {
+    l,err:=net.Listen("tcp6","[::1]:0")
+    if err!=nil {return false}
+    a:=l.Addr().String()
+    if _,err=net.Listen("tcp",a);err==nil{return false}
+    client,err:=net.Dial("tcp",a)
+    if err!=nil{return false}
+    defer client.Close()
+    server,err:=l.Accept()
+    if err!=nil{return false}
+    defer server.Close()
+    if server.RemoteAddr().String()!=client.LocalAddr().String(){return false}
+    if l.Close()!=nil {return false}
+    if _,err=l.Accept();!errors.Is(err,net.ErrClosed){return false}
+    if _,err=net.Dial("tcp",a);err==nil{return false}
+    go func(){client.Write([]byte("hello"))}()
+    var b [5]byte
+    if _,err=io.ReadFull(server,b[:]);err!=nil || string(b[:])!="hello"{return false}
+    server.SetReadDeadline(time.Now())
+    _,err=server.Read(b[:])
+    if !errors.Is(err,os.ErrDeadlineExceeded){return false}
+    if server.SetReadDeadline(time.Time{})!=nil{return false}
+    go func(){client.Write([]byte("world"))}()
+    _,err=io.ReadFull(server,b[:])
+    return err==nil && string(b[:])=="world"
+}
+func Isolated() bool {
+    if _,err:=net.Dial("tcp","192.0.2.1:80");!errors.Is(err,errors.ErrUnsupported){return false}
+    if _,err:=net.Listen("tcp","example.invalid:80");!errors.Is(err,errors.ErrUnsupported){return false}
+    _,network,err:=net.ParseCIDR("192.0.2.1/24")
+    return err==nil && network.String()=="192.0.2.0/24" && network.Contains(net.ParseIP("192.0.2.9"))
+}`)
+	gcCheck(t, m, "Transfer", 1)
+	gcCheck(t, m, "Isolated", 1)
+}
+
+func TestPortableStandardLibrary(t *testing.T) {
+	for _, tc := range []struct{ name, program string }{
+		{"metrics", `package main
+import ("runtime"; "runtime/metrics")
+func main() {
+	var list []metrics.Sample
+	for _, d := range metrics.All() {
+		list = append(list, metrics.Sample{Name:d.Name})
+	}
+	list = append(list, metrics.Sample{Name:"/unknown:count"})
+	metrics.Read(list)
+	found := false
+	for i, d := range metrics.All() {
+		v := list[i].Value
+		if v.Kind()!=d.Kind { panic(d.Name) }
+		if d.Name=="/sched/goroutines:goroutines" {
+			found = v.Uint64()==uint64(runtime.NumGoroutine())
+		}
+	}
+	if !found || list[len(list)-1].Value.Kind()!=metrics.KindBad { panic("metrics") }
+}`},
+		{"public key", `package main
+import ("crypto/rsa"; "crypto/x509"; "math/big")
+func main(){
+	p:=&rsa.PublicKey{N:big.NewInt(3233), E:17}
+	b,err:=x509.MarshalPKIXPublicKey(p)
+	if err!=nil { panic(err) }
+	got,err:=x509.ParsePKIXPublicKey(b)
+	if err!=nil || !p.Equal(got) {panic("round trip")}
+	if _,err=x509.ParsePKIXPublicKey(append(b,0));err==nil {panic("trailing data")}
+}`},
+		{"template", `package main
+import ("bytes"; "html/template"; "reflect")
+type Text struct { Message string }
+type Page struct { *Text }
+func main() {
+	if _,err:=reflect.ValueOf(Page{}).FieldByIndexErr([]int{0,0});err==nil {panic("nil embedded pointer")}
+	var out bytes.Buffer
+	t,err:=template.New("page").Parse("{{.Message}}")
+	if err!=nil {panic(err)}
+	err=t.Execute(&out,Page{&Text{"<go>"}})
+	if err!=nil {panic(err)}
+	if out.String()!="&lt;go&gt;" {panic(out.String())}
+}`},
+		{"source importer", `package main
+import ("go/importer"; "go/token"; "go/types"; "os")
+func main(){
+	if err:=os.MkdirAll("/tmp/adder",0755);err!=nil {panic(err)}
+	if err:=os.WriteFile("/tmp/adder/adder.go",[]byte("package adder; const Answer = 42"),0644);err!=nil {panic(err)}
+	im:=importer.ForCompiler(token.NewFileSet(),"source",nil)
+	p,err:=im.(types.ImporterFrom).ImportFrom("./adder","/tmp",0)
+	if err!=nil {panic(err)}
+	if p.Scope().Lookup("Answer").(*types.Const).Val().String()!="42" {panic("missing const")}
+}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := go2wasm.New()
+			b, err := e.Compile("main.go", []byte(tc.program))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			if _, err := e.Call(ctx, b, "main"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestPortableHTTP(t *testing.T) {
+	// multipart.NewWriter obtains a random boundary through the SDK.
+	e := go2wasm.New()
+	module, err := e.Compile("http.go", []byte(`package main
+import (
+    "bufio"
+    "bytes"
+    "context"
+    "io"
+    "mime/multipart"
+    "net/http"
+    "net/http/cookiejar"
+    "net/http/httptest"
+    "net/http/httptrace"
+    "net/http/httputil"
+    "strings"
+)
+func Request() bool {
+    var fields int
+    trace:=&httptrace.ClientTrace{WroteHeaderField:func(name string,values []string){fields++}}
+    ctx:=httptrace.WithClientTrace(context.Background(),trace)
+    req,err:=http.NewRequestWithContext(ctx,"POST","http://example.org/user/n?item=3",strings.NewReader("v=25"))
+    if err!=nil{return false}
+    req.Header.Set("content-type","application/x-www-form-urlencoded")
+    req.SetBasicAuth("me","pw")
+    var msg bytes.Buffer
+    if err:=req.Write(&msg);err!=nil||fields==0{return false}
+    req,err=http.ReadRequest(bufio.NewReader(&msg))
+    if err!=nil{return false}
+    u,p,ok:=req.BasicAuth()
+    return ok && u=="me" && p=="pw" && req.FormValue("v")=="25" && req.FormValue("item")=="3"
+}
+func Handler() bool {
+    mux:=http.NewServeMux()
+    mux.HandleFunc("GET /user/{name}",func(w http.ResponseWriter,r *http.Request) {
+        http.SetCookie(w,&http.Cookie{Name:"sid",Value:"123",Path:"/user"})
+        w.Header().Set("X-Test","yes")
+        w.WriteHeader(http.StatusCreated)
+        io.WriteString(w,r.PathValue("name"))
+    })
+    r:=httptest.NewRequest("GET","http://example.org/user/pat",nil)
+    rr:=httptest.NewRecorder()
+    mux.ServeHTTP(rr,r)
+    res:=rr.Result()
+    dump,err:=httputil.DumpResponse(res,true)
+    if err!=nil||!strings.HasSuffix(string(dump),"pat"){return false}
+    b,err:=io.ReadAll(res.Body)
+    if err!=nil||res.StatusCode!=201||res.Header.Get("x-test")!="yes"||string(b)!="pat"{return false}
+    jar,err:=cookiejar.New(nil)
+    if err!=nil{return false}
+    jar.SetCookies(r.URL,res.Cookies())
+    c:=jar.Cookies(r.URL)
+    if len(c)!=1||c[0].Value!="123"{return false}
+    r.URL.Path="/other"
+    return len(jar.Cookies(r.URL))==0
+}
+func Multipart() bool {
+    var body bytes.Buffer
+    writer:=multipart.NewWriter(&body)
+    if writer.WriteField("k","value")!=nil{return false}
+    file,err:=writer.CreateFormFile("file","hello.txt")
+    if err!=nil{return false}
+    if _,err:=io.WriteString(file,"hello");err!=nil||writer.Close()!=nil{return false}
+    m,err:=http.NewRequest("POST","http://example.org/",&body)
+    if err!=nil{return false}
+    m.Header.Set("Content-Type",writer.FormDataContentType())
+    if m.FormValue("k")!="value"{return false}
+    f,h,err:=m.FormFile("file")
+    if err!=nil{return false}
+    defer f.Close()
+    b,err:=io.ReadAll(f)
+    return err==nil && h.Filename=="hello.txt" && string(b)=="hello"
+}
+func main(){
+    if !Request(){panic("request")}
+    if !Handler(){panic("handler")}
+    if !Multipart(){panic("multipart")}
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	if _, err := e.Call(ctx, module, "main"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPortableRPC(t *testing.T) {
+	m := gcModule(t, `package probe
+import ("net";"net/rpc";"net/rpc/jsonrpc")
+type Calculator int
+type Args struct{ A,B int }
+func (Calculator) Add(a Args,out *int)error{ *out=a.A+a.B;return nil }
+func check(json bool)bool{
+    server:=rpc.NewServer()
+    if err:=server.Register(Calculator(0));err!=nil{return false}
+    a,b:=net.Pipe()
+    var client *rpc.Client
+    if json{
+        go server.ServeCodec(jsonrpc.NewServerCodec(a))
+        client=jsonrpc.NewClient(b)
+    }else{
+        go server.ServeConn(a)
+        client=rpc.NewClient(b)
+    }
+    var n int
+    if err:=client.Call("Calculator.Add",Args{12,30},&n);err!=nil{return false}
+    return client.Close()==nil && n==42
+}
+func Gob()bool{return check(false)}
+func JSON()bool{return check(true)}`)
+	gcCheck(t, m, "Gob", 1)
+	gcCheck(t, m, "JSON", 1)
+}
+
 func TestUnsafe(t *testing.T) {
 	m := gcModule(t, `package test
 import ("runtime"; "unsafe")
@@ -1194,6 +1466,29 @@ func Ticks() bool {
 }`)
 	for _, name := range []string{"Zones", "Timers", "Ticks"} {
 		gcCheck(t, m, name, 1)
+	}
+}
+
+func TestReflectedImportedField(t *testing.T) {
+	e := go2wasm.New()
+	e.Packages = map[string]map[string][]byte{
+		"model": {"model.go": []byte(`package model
+type Status int
+func (Status) String() string { return "ready" }
+type Record struct { State Status }`)},
+	}
+	module, err := e.Compile("probe.go", []byte(`package probe
+import ("reflect"; "model")
+func Check() bool {
+    field := reflect.ValueOf(model.Record{}).Field(0).Interface()
+    s, ok := field.(interface{ String() string })
+    return ok && s.String() == "ready"
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.Call(t.Context(), module, "Check"); err != nil || len(got) != 1 || got[0] != 1 {
+		t.Fatalf("reflected field lost its method: %v, %v", got, err)
 	}
 }
 
@@ -2165,6 +2460,68 @@ func main(){}`
 	}
 }
 
+func TestRandomService(t *testing.T) {
+	const src = `package sample
+import ("bytes"; "crypto/rand"; "math/big")
+var token = rand.Text()
+func Check() bool {
+	if len(token) < 26 || token == rand.Text() { return false }
+	if n,err:=rand.Read(nil); n!=0 || err!=nil {return false}
+	b:=make([]byte,65536+32)
+	if n,err:=rand.Reader.Read(b); n!=len(b) || err!=nil || bytes.Equal(b[65536:],make([]byte,32)){return false}
+	v,err:=rand.Int(bytes.NewReader([]byte{7}),big.NewInt(13))
+	if err!=nil || v.Int64()!=7 {return false}
+	rand.Reader = bytes.NewReader([]byte{4,2})
+	n,err:=rand.Read(b[:2])
+	return n==2 && err==nil && b[0]==4 && b[1]==2
+}
+func FailedReader() {
+	defer func(){ recover() }()
+	rand.Reader = bytes.NewReader(nil)
+	rand.Read(make([]byte,1))
+}`
+	ctx := t.Context()
+	e := go2wasm.New()
+	code, err := e.Compile("random.go", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := wazero.NewRuntime(ctx)
+	defer rt.Close(ctx)
+	m, err := rt.CompileModule(ctx, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if imports := m.ImportedFunctions(); len(imports) != 1 {
+		t.Fatalf("want one entropy service, got %d imports", len(imports))
+	} else if mod, name, _ := imports[0].Import(); mod != "go2wasm.random" || name != "fill" {
+		t.Fatalf("unexpected import %s.%s", mod, name)
+	}
+	if _, err := rt.InstantiateModule(ctx, m, wazero.NewModuleConfig()); err == nil {
+		t.Fatal("loaded without an entropy provider")
+	}
+	if got, err := e.Call(ctx, code, "Check"); err != nil || len(got) != 1 || got[0] != 1 {
+		t.Fatalf("crypto/rand: %v, %v", got, err)
+	}
+	if _, err := e.Call(ctx, code, "FailedReader"); err == nil {
+		t.Fatal("recovered a failed random read")
+	}
+	if _, err := e.CompileHost(map[string][]byte{"random.go": []byte(src)}); err == nil || !strings.Contains(err.Error(), "standalone") {
+		t.Fatalf("unexpected host result: %v", err)
+	}
+	// cipher also provides random-nonce GCM. Merely importing it must
+	// leave unrelated modules free of the entropy service.
+	host, err := e.CompileHost(map[string][]byte{"host.go": []byte(`package host
+import _ "crypto/cipher"
+func Value() int { return 1 }`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.CompileGuest(map[string][]byte{"random.go": []byte(src)}, host); err == nil || !strings.Contains(err.Error(), "standalone") {
+		t.Fatalf("unexpected guest result: %v", err)
+	}
+}
+
 func TestCombinedServices(t *testing.T) {
 	if runtime.GOOS == "js" {
 		t.Skip("native host services")
@@ -2172,8 +2529,10 @@ func TestCombinedServices(t *testing.T) {
 	e := go2wasm.New()
 	e.GOROOT = t.TempDir()
 	code, err := e.Compile("services.go", []byte(`package main
-import ("syscall/js";"runtime";"os")
+import ("syscall/js";"runtime";"os";"crypto/rand")
+var token = rand.Text()
 func Read() int {
+	if len(token)<26 {panic("entropy")}
 	b,err:=os.ReadFile(runtime.GOROOT()+"/number")
 	if err!=nil{panic(err)}
 	return js.Global().Get("Number").Invoke(string(b)).Int()

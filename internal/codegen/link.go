@@ -91,12 +91,18 @@ func (p *program) link(m *wasm.Module, c linker.Contract) error {
 
 	// Only reference host functions used by this guest. Include functions
 	// taken as values as well as direct call targets.
+	return p.importFunctions(m, m.ImportFrom)
+}
+
+// Standalone externals and guest imports use the same calling convention,
+// including the explicit receiver argument and multi-value results.
+func (p *program) importFunctions(m *wasm.Module, module string) error {
 	used := p.extern
 	for _, name := range slices.Sorted(maps.Keys(used)) {
 		fn := used[name]
 		f, err := signature(fn.Signature)
 		if err != nil {
-			return fmt.Errorf("import host.%s: %w", name, err)
+			return fmt.Errorf("import %s.%s: %w", module, name, err)
 		}
 		if r := fn.Signature.Recv(); r != nil {
 			k, err := representation(r.Type())
@@ -105,7 +111,7 @@ func (p *program) link(m *wasm.Module, c linker.Contract) error {
 			}
 			f.Params = append([]byte{k}, f.Params...)
 		}
-		f.Export = name
+		f.Module, f.Export = module, name
 		p.indices[fn] = len(m.Imports)
 		m.Imports = append(m.Imports, f)
 	}
@@ -221,10 +227,10 @@ func (p *program) start(m *wasm.Module, end int, memory bool) {
 	}
 	e.Code.Op(wasm.End)
 	start := len(m.Imports) + len(m.Functions)
-	if p.javascript {
-		// The JS adapter needs the instance's memory and callback export
-		// before package initializers may make their first JavaScript call.
-		e.Export = wasm.JSStart
+	if p.deferredStart {
+		// Browser service adapters need the instance's memory before
+		// package initializers may call JavaScript or request randomness.
+		e.Export = wasm.ServiceStart
 	} else {
 		m.Start = &start
 	}

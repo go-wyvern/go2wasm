@@ -12,6 +12,11 @@ type Value struct {
 	addr, ro bool
 }
 
+// A Wasm SSA slot holds eight bytes. Maps, pointers and function values
+// need a scanned slot even when their dynamic type is only known at run time.
+// A uint64 backing word would be allocated in a pointer-free block.
+type valueSlot [2]unsafe.Pointer
+
 func fromSlot(t *rtype, p unsafe.Pointer) Value {
 	if t == nil {
 		return Value{}
@@ -78,11 +83,11 @@ func (v Value) Interface() any {
 	if v.typ.flags&1 != 0 {
 		slot = unsafe.Pointer(&p)
 	} else {
-		var word uint64
+		var word valueSlot
 		slot = unsafe.Pointer(&word)
 		switch v.Kind() {
 		case Int8, Int16:
-			word = uint64(v.Int())
+			*(*uint64)(slot) = uint64(v.Int())
 		default:
 			move(slot, p, v.typ.size)
 		}
@@ -225,6 +230,31 @@ func (v Value) FieldByIndex(index []int) Value {
 		v = v.Field(j)
 	}
 	return v
+}
+
+type fieldError string
+
+func (e fieldError) Error() string { return string(e) }
+
+// FieldByIndexErr walks an embedded field path without dereferencing nil.
+func (v Value) FieldByIndexErr(index []int) (Value, error) {
+	v.typ.check(Struct)
+	for i, j := range index {
+		if i != 0 && v.Kind() == Pointer && v.typ.elem.Kind() == Struct {
+			if v.IsNil() {
+				return Value{}, fieldError("reflect: indirection through nil pointer to embedded struct field " + v.typ.elem.String())
+			}
+			v = v.Elem()
+		}
+		v = v.Field(j)
+	}
+	return v, nil
+}
+func (v Value) FieldByNameFunc(match func(string) bool) Value {
+	if f, ok := v.typ.FieldByNameFunc(match); ok {
+		return v.FieldByIndex(f.Index)
+	}
+	return Value{}
 }
 func (v Value) FieldByName(name string) Value {
 	f, ok := v.typ.FieldByName(name)

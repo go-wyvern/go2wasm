@@ -95,14 +95,49 @@ func info(name string, n *node) FileInfo {
 	return &fileStat{path.Base(name), n, n.mode, n.length(), n.mod}
 }
 
-func absolute(name string) string {
+// Walk before cleaning "..": a relative link is anchored at its parent.
+// Mounted paths still go through the read-only GOROOT operations below.
+func resolve(name string, followFinal bool) (string, error) {
 	if name == "" || strings.IndexByte(name, 0) >= 0 {
-		return ""
+		return "", ErrInvalid
 	}
+	dir := wd
 	if path.IsAbs(name) {
-		return path.Clean(name)
+		dir = "/"
 	}
-	return path.Join(wd, name)
+	links := 0
+	for name != "" {
+		part, rest, _ := strings.Cut(name, "/")
+		name = rest
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			dir = path.Dir(dir)
+			continue
+		}
+		key := path.Join(dir, part)
+		obj := nodes[key]
+		if obj != nil && obj.mode&ModeSymlink != 0 && (followFinal || rest != "") {
+			links++
+			if links > 40 {
+				return "", errors.New("too many levels of symbolic links")
+			}
+			name = string(obj.data)
+			if path.IsAbs(name) {
+				dir = "/"
+			}
+			if rest != "" {
+				name += "/" + rest
+			}
+			continue
+		}
+		if rest != "" && obj != nil && !obj.mode.IsDir() {
+			return "", ErrInvalid
+		}
+		dir = key
+	}
+	return dir, nil
 }
 
 func parent(key string) error {
@@ -126,16 +161,19 @@ func Stat(name string) (FileInfo, error)  { return stat(name, rootStat, "stat") 
 func Lstat(name string) (FileInfo, error) { return stat(name, rootLstat, "lstat") }
 
 func stat(name string, op uint32, label string) (FileInfo, error) {
-	key := absolute(name)
+	key, err := resolve(name, op == rootStat)
+	if err != nil {
+		return nil, &PathError{label, name, err}
+	}
 	if mounted(key) {
 		obj, err := statRoot(key, op)
 		if err != nil {
 			return nil, &PathError{label, name, err}
 		}
-		return info(key, obj), nil
+		return info(name, obj), nil
 	}
 	if n := nodes[key]; n != nil {
-		return info(key, n), nil
+		return info(name, n), nil
 	}
 	return nil, &PathError{label, name, ErrNotExist}
 }
@@ -149,7 +187,7 @@ func Chdir(name string) error {
 	if !s.IsDir() {
 		return &PathError{"chdir", name, ErrInvalid}
 	}
-	wd = absolute(name)
+	wd, _ = resolve(name, true)
 	return nil
 }
 
@@ -183,7 +221,10 @@ func (f *File) Sync() error             { return f.check() }
 func Open(name string) (*File, error)   { return OpenFile(name, O_RDONLY, 0) }
 func Create(name string) (*File, error) { return OpenFile(name, O_RDWR|O_CREATE|O_TRUNC, 0666) }
 func OpenFile(name string, flag int, perm FileMode) (*File, error) {
-	key := absolute(name)
+	key, err := resolve(name, flag&(O_CREATE|O_EXCL) != O_CREATE|O_EXCL)
+	if err != nil {
+		return nil, &PathError{"open", name, err}
+	}
 	obj := nodes[key]
 	write := flag&(O_WRONLY|O_RDWR) != 0
 	switch {
@@ -367,7 +408,10 @@ func (f *File) Chmod(mode FileMode) error {
 }
 
 func Chmod(name string, mode FileMode) error {
-	key := absolute(name)
+	key, err := resolve(name, true)
+	if err != nil {
+		return &PathError{"chmod", name, err}
+	}
 	if mounted(key) {
 		return &PathError{"chmod", name, ErrPermission}
 	}
@@ -381,7 +425,10 @@ func Chmod(name string, mode FileMode) error {
 
 // Only modification time is recorded in this filesystem.
 func Chtimes(name string, atime, mtime time.Time) error {
-	key := absolute(name)
+	key, err := resolve(name, true)
+	if err != nil {
+		return &PathError{"chtimes", name, err}
+	}
 	if mounted(key) {
 		return &PathError{"chtimes", name, ErrPermission}
 	}
@@ -417,7 +464,10 @@ func WriteFile(name string, data []byte, perm FileMode) error {
 }
 
 func Mkdir(name string, perm FileMode) error {
-	key := absolute(name)
+	key, err := resolve(name, false)
+	if err != nil {
+		return &PathError{"mkdir", name, err}
+	}
 	if mounted(key) {
 		return &PathError{"mkdir", name, ErrPermission}
 	}
@@ -432,7 +482,10 @@ func Mkdir(name string, perm FileMode) error {
 }
 
 func MkdirAll(name string, perm FileMode) error {
-	key := absolute(name)
+	key, err := resolve(name, true)
+	if err != nil {
+		return &PathError{"mkdir", name, err}
+	}
 	if mounted(key) {
 		if info, err := Stat(name); err == nil && info.IsDir() {
 			return nil
@@ -465,7 +518,14 @@ func (e *LinkError) Error() string { return e.Op + " " + e.Old + " " + e.New + "
 func (e *LinkError) Unwrap() error { return e.Err }
 
 func Rename(oldpath, newpath string) error {
-	old, newName := absolute(oldpath), absolute(newpath)
+	old, err := resolve(oldpath, false)
+	if err != nil {
+		return &LinkError{"rename", oldpath, newpath, err}
+	}
+	newName, err := resolve(newpath, false)
+	if err != nil {
+		return &LinkError{"rename", oldpath, newpath, err}
+	}
 	if mounted(old) || mounted(newName) {
 		return &LinkError{"rename", oldpath, newpath, ErrPermission}
 	}
@@ -485,7 +545,7 @@ func Rename(oldpath, newpath string) error {
 	if err := parent(newName); err != nil {
 		return &LinkError{"rename", oldpath, newpath, err}
 	}
-	if dst := nodes[newName]; dst != nil && (!dst.mode.IsRegular() || n.mode.IsDir()) {
+	if dst := nodes[newName]; dst != nil && (dst.mode&(ModeDir|ModeDevice) != 0 || n.mode.IsDir()) {
 		return &LinkError{"rename", oldpath, newpath, ErrExist}
 	}
 	if n.mode.IsDir() {
@@ -511,7 +571,13 @@ func Rename(oldpath, newpath string) error {
 func Remove(name string) error    { return remove(name, false) }
 func RemoveAll(name string) error { return remove(name, true) }
 func remove(name string, all bool) error {
-	key := absolute(name)
+	if all && name == "" {
+		return nil
+	}
+	key, err := resolve(name, false)
+	if err != nil {
+		return &PathError{"remove", name, err}
+	}
 	if mounted(key) {
 		return &PathError{"remove", name, ErrPermission}
 	}
@@ -626,15 +692,45 @@ func (f *File) Readdirnames(n int) ([]string, error) {
 	return names, err
 }
 
-// The module filesystem stores ordinary files and directories only.
-func Readlink(name string) (string, error) {
-	if _, err := Lstat(name); err != nil {
-		if e, ok := err.(*PathError); ok {
-			err = e.Err
+func Symlink(oldname, newname string) error {
+	key, err := resolve(newname, false)
+	if err == nil {
+		switch {
+		case oldname == "" || strings.IndexByte(oldname, 0) >= 0:
+			err = ErrInvalid
+		case mounted(key):
+			err = ErrPermission
+		case nodes[key] != nil:
+			err = ErrExist
+		default:
+			err = parent(key)
 		}
-		return "", &PathError{"readlink", name, err}
 	}
-	return "", &PathError{"readlink", name, ErrInvalid}
+	if err != nil {
+		return &LinkError{"symlink", oldname, newname, err}
+	}
+	nodes[key] = &node{mode: ModeSymlink | 0777, data: []byte(oldname), mod: time.Now()}
+	return nil
+}
+
+func Readlink(name string) (string, error) {
+	key, err := resolve(name, false)
+	if err == nil {
+		switch obj := nodes[key]; {
+		case mounted(key):
+			_, err = statRoot(key, rootLstat)
+			if err == nil {
+				err = ErrInvalid
+			}
+		case obj == nil:
+			err = ErrNotExist
+		case obj.mode&ModeSymlink == 0:
+			err = ErrInvalid
+		default:
+			return string(obj.data), nil
+		}
+	}
+	return "", &PathError{"readlink", name, err}
 }
 
 type dirFS string
@@ -668,7 +764,11 @@ func tempName(dir, pattern string) (string, error) {
 	for {
 		tempSeq++
 		name := path.Join(dir, pre+strconv.Itoa(tempSeq)+post)
-		if nodes[absolute(name)] == nil {
+		key, err := resolve(name, false)
+		if err != nil {
+			return "", err
+		}
+		if nodes[key] == nil {
 			return name, nil
 		}
 	}

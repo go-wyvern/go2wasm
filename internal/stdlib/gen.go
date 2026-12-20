@@ -22,60 +22,177 @@ import (
 // Explicit lists keep architecture-specific files and the system runtime
 // out of the bundle. The originals remain available in the pinned GOROOT.
 var packages = map[string]string{
-	"encoding/json":            "decode encode fold indent scanner stream tables tags",
-	"encoding/xml":             "marshal read typeinfo xml",
-	"runtime/debug":            "mod",
-	"encoding/csv":             "reader writer",
-	"encoding/pem":             "pem",
-	"go/version":               "version",
-	"hash":                     "hash",
-	"hash/adler32":             "adler32",
-	"hash/crc64":               "crc64",
-	"hash/fnv":                 "fnv",
-	"internal/gover":           "gover",
-	"regexp":                   "backtrack exec onepass regexp",
-	"regexp/syntax":            "compile op_string parse perl_groups prog regexp simplify",
-	"text/scanner":             "scanner",
-	"text/tabwriter":           "tabwriter",
-	"time":                     "time format format_rfc3339 zoneinfo zoneinfo_read tzdata/tzdata tzdata/zzipdata",
-	"internal/oserror":         "errors",
-	"io/fs":                    "fs stat readdir readfile walk sub glob format readlink",
-	"os":                       "types env",
-	"cmp":                      "cmp",
-	"container/list":           "list",
-	"container/ring":           "ring",
-	"container/heap":           "heap",
-	"context":                  "context",
-	"log":                      "log",
-	"runtime/trace":            "annotation",
-	"math/rand":                "rand rng normal exp zipf",
-	"flag":                     "flag",
-	"encoding":                 "encoding",
-	"encoding/base32":          "base32",
-	"encoding/base64":          "base64",
-	"encoding/ascii85":         "ascii85",
-	"encoding/binary":          "binary native_endian_little varint",
-	"encoding/hex":             "hex",
-	"errors":                   "errors join wrap",
-	"internal/bytealg":         "bytealg compare_generic count_generic equal_generic indexbyte_generic lastindexbyte_generic",
-	"internal/byteorder":       "byteorder",
-	"internal/stringslite":     "strings",
-	"internal/strconv":         "atob atoc atof atofeisel atoi ctoa decimal deps ftoa ftoadbox ftoafixed itoa math pow10tab",
-	"io":                       "io multi pipe",
-	"maps":                     "iter maps",
-	"math/cmplx":               "abs asin conj exp isinf isnan log phase polar pow rect sin sqrt tan",
-	"path":                     "match path",
-	"slices":                   "iter slices sort zsortanyfunc zsortordered",
-	"sort":                     "search sort slice zsortinterface zsortfunc",
-	"strconv":                  "bytealg isprint number quote",
-	"strings":                  "builder clone compare iter reader replace search strings",
-	"bytes":                    "buffer bytes iter reader",
-	"bufio":                    "bufio scan",
-	"sync":                     "oncefunc",
-	"sync/atomic":              "type",
-	"unicode":                  "casetables digit graphic letter tables",
-	"unicode/utf16":            "utf16",
-	"crypto/md5":               "md5 md5block md5block_generic",
+	"crypto/dsa": "dsa",
+	"expvar":     "expvar",
+	"log/syslog": "doc syslog syslog_unix",
+
+	"runtime/metrics":            "description doc histogram sample value",
+	"go/importer":                "importer",
+	"go/internal/srcimporter":    "srcimporter",
+	"go/build":                   "build doc gc read",
+	"internal/goroot":            "gc",
+	"internal/platform":          "supported zosarch",
+	"internal/syslist":           "syslist",
+	"crypto/rsa":                 "rsa",
+	"crypto/x509":                "x509 pkcs1",
+	"crypto/x509/pkix":           "pkix",
+	"net/textproto":              "header pipeline reader textproto writer",
+	"net/mail":                   "message",
+	"reflect":                    "iter",
+	"internal/abi":               "symtab",
+	"archive/tar":                "common format reader strconv writer",
+	"archive/zip":                "reader register struct writer",
+	"go/types":                   "alias api api_predicates array assignments basic builtins call chan check const context conversions cycles decl errors errsupport eval expr exprstring format gccgosizes gcsizes generate index infer initorder instantiate interface iter labels literals lookup map methodset mono named object objset operand package pointer predicates range recording resolver return scope scope2 selection signature sizes slice stmt struct subst termlist tuple type typelists typeparam typeset typestring typeterm typexpr under unify union universe util validtype version",
+	"internal/nettrace":          "nettrace",
+	"mime/multipart":             "formdata multipart writer",
+	"net":                        "net ip iprawsock ipsock mac parse pipe port tcpsock",
+	"net/http":                   "client clone cookie header http jar mapping method pattern request response responsecontroller routing_index routing_tree server servemux121 sniff status transfer",
+	"net/http/cookiejar":         "jar punycode",
+	"net/http/httptest":          "httptest recorder",
+	"net/http/httptrace":         "trace",
+	"net/http/httputil":          "dump httputil persist",
+	"net/http/internal":          "chunked",
+	"net/http/internal/ascii":    "print",
+	"net/http/internal/httpguts": "guts httplex punycode",
+	"net/rpc":                    "client server debug",
+	"net/rpc/jsonrpc":            "client server",
+	"net/netip":                  "netip uint128",
+	"net/url":                    "encoding_table url",
+	"text/template":              "doc exec funcs helper option template",
+	"html/template":              "attr attr_string content context css delim_string doc element_string error escape html js jsctx_string state_string template transition url urlpart_string",
+	"debug/gosym":                "pclntab symtab",
+	"compress/bzip2":             "bit_reader bzip2 huffman move_to_front",
+	"compress/flate":             "deflate deflatefast dict_decoder huffman_bit_writer huffman_code inflate token",
+	"compress/gzip":              "gunzip gzip",
+	"compress/lzw":               "reader writer",
+	"compress/zlib":              "reader writer",
+	"crypto":                     "crypto",
+	"database/sql/driver":        "driver types",
+	"debug/dwarf":                "attr_string buf class_string const entry line open tag_string type typeunit unit",
+	"debug/macho":                "fat file macho reloctype reloctype_string",
+	"debug/pe":                   "file pe section string symbol",
+	"debug/plan9obj":             "file plan9obj",
+	"debug/elf":                  "elf file reader",
+	"embed":                      "embed",
+	"encoding/asn1":              "asn1 common marshal",
+	"encoding/gob":               "dec_helpers decode decoder doc enc_helpers encode encoder error type",
+	"go/build/constraint":        "expr vers",
+	"go/constant":                "kind_string value",
+	"go/doc":                     "comment doc example exports filter reader synopsis",
+	"go/doc/comment":             "doc html markdown parse print std text",
+	"go/format":                  "format internal",
+	"go/parser":                  "interface parser resolver",
+	"go/printer":                 "comment gobuild nodes printer",
+	"hash/crc32":                 "crc32 crc32_generic crc32_otherarch gen",
+	"html":                       "entity escape",
+	"image":                      "format geom image names ycbcr",
+	"image/color":                "color ycbcr",
+	"image/color/palette":        "generate palette",
+	"image/draw":                 "draw",
+	"image/gif":                  "reader writer",
+	"image/internal/imageutil":   "imageutil impl",
+	"image/jpeg":                 "dct huffman reader scan writer",
+	"image/png":                  "paeth reader writer",
+	"index/suffixarray":          "sais sais2 suffixarray",
+	"internal/fmtsort":           "sort",
+	"internal/goversion":         "goversion",
+	"internal/lazyregexp":        "lazyre",
+	"internal/saferio":           "io",
+	"internal/types/errors":      "code_string codes",
+	"internal/xcoff":             "ar file xcoff",
+	"internal/zstd":              "bits block fse huff literals window xxhash zstd",
+	"mime":                       "encodedword grammar mediatype type type_unix",
+	"mime/quotedprintable":       "reader writer",
+	"structs":                    "doc hostlayout",
+	"testing/fstest":             "mapfs testfs",
+	"testing/iotest":             "logger reader writer",
+	"testing/quick":              "quick",
+	"text/template/parse":        "lex node parse",
+	"debug/buildinfo":            "buildinfo",
+	"encoding/json":              "decode encode fold indent scanner stream tables tags",
+	"encoding/xml":               "marshal read typeinfo xml",
+	"runtime/debug":              "mod",
+	"encoding/csv":               "reader writer",
+	"encoding/pem":               "pem",
+	"go/version":                 "version",
+	"hash":                       "hash",
+	"hash/adler32":               "adler32",
+	"hash/crc64":                 "crc64",
+	"hash/fnv":                   "fnv",
+	"internal/gover":             "gover",
+	"regexp":                     "backtrack exec onepass regexp",
+	"regexp/syntax":              "compile op_string parse perl_groups prog regexp simplify",
+	"text/scanner":               "scanner",
+	"text/tabwriter":             "tabwriter",
+	"time":                       "time format format_rfc3339 zoneinfo zoneinfo_read",
+	"internal/oserror":           "errors",
+	"io/fs":                      "fs stat readdir readfile walk sub glob format readlink",
+	"os":                         "types env",
+	"cmp":                        "cmp",
+	"container/list":             "list",
+	"container/ring":             "ring",
+	"container/heap":             "heap",
+	"context":                    "context",
+	"log":                        "log",
+	"runtime/trace":              "annotation",
+	"math/rand":                  "rand rng normal exp zipf",
+	"flag":                       "flag",
+	"encoding":                   "encoding",
+	"encoding/base32":            "base32",
+	"encoding/base64":            "base64",
+	"encoding/ascii85":           "ascii85",
+	"encoding/binary":            "binary native_endian_little varint",
+	"encoding/hex":               "hex",
+	"errors":                     "errors join wrap",
+	"internal/bytealg":           "bytealg compare_generic count_generic equal_generic indexbyte_generic lastindexbyte_generic",
+	"internal/byteorder":         "byteorder",
+	"internal/stringslite":       "strings",
+	"internal/strconv":           "atob atoc atof atofeisel atoi ctoa decimal deps ftoa ftoadbox ftoafixed itoa math pow10tab",
+	"io":                         "io multi pipe",
+	"maps":                       "iter maps",
+	"math/cmplx":                 "abs asin conj exp isinf isnan log phase polar pow rect sin sqrt tan",
+	"path":                       "match path",
+	"slices":                     "iter slices sort zsortanyfunc zsortordered",
+	"sort":                       "search sort slice zsortinterface zsortfunc",
+	"strconv":                    "bytealg isprint number quote",
+	"strings":                    "builder clone compare iter reader replace search strings",
+	"bytes":                      "buffer bytes iter reader",
+	"bufio":                      "bufio scan",
+	"sync":                       "oncefunc",
+	"sync/atomic":                "type",
+	"unicode":                    "casetables digit graphic letter tables",
+	"unicode/utf16":              "utf16",
+	"crypto/aes":                 "aes",
+	"crypto/cipher":              "cbc cfb cipher ctr gcm io ofb",
+	"crypto/des":                 "block cipher const",
+	"crypto/hkdf":                "hkdf",
+	"crypto/hmac":                "hmac",
+	"crypto/md5":                 "md5 md5block md5block_generic",
+	"crypto/pbkdf2":              "pbkdf2",
+	"crypto/rand":                "rand text util",
+	"crypto/rc4":                 "rc4",
+	"crypto/sha1":                "sha1 sha1block sha1block_generic",
+	"crypto/sha256":              "sha256",
+	"crypto/sha3":                "sha3",
+	"crypto/sha512":              "sha512",
+	"crypto/subtle":              "constant_time dit xor",
+
+	"crypto/internal/constanttime":    "constant_time",
+	"crypto/internal/fips140hash":     "hash",
+	"crypto/internal/fips140only":     "fips140only",
+	"crypto/internal/fips140/aes":     "aes aes_generic aes_noasm cbc cbc_noasm const ctr ctr_noasm",
+	"crypto/internal/fips140/aes/gcm": "cmac ctrkdf gcm gcm_generic gcm_noasm gcm_nonces ghash",
+	"crypto/internal/fips140/alias":   "alias",
+	"crypto/internal/fips140/hkdf":    "hkdf",
+	"crypto/internal/fips140/hmac":    "hmac",
+	"crypto/internal/fips140/pbkdf2":  "pbkdf2",
+	"crypto/internal/fips140/sha256":  "sha256 sha256block sha256block_noasm",
+	"crypto/internal/fips140/sha3":    "hashes keccakf sha3 sha3_noasm shake",
+	"crypto/internal/fips140/sha512":  "sha512 sha512block sha512block_noasm",
+	"crypto/internal/fips140/subtle":  "constant_time xor xor_generic",
+	"crypto/internal/rand":            "rand",
+	"crypto/internal/randutil":        "randutil",
+
 	"go/ast":                   "ast commentmap directive filter import print resolve scope walk",
 	"go/internal/scannerhooks": "hooks",
 	"go/scanner":               "errors scanner",
@@ -87,6 +204,19 @@ var packages = map[string]string{
 	"syscall":                  "syscall_js tables_js",
 	"testing":                  "allocs",
 	"unicode/utf8":             "utf8",
+	"internal/chacha8rand":     "chacha8 chacha8_generic",
+	"math/rand/v2":             "rand chacha8 pcg normal exp zipf",
+	"database/sql":             "sql ctxutil convert",
+	"log/internal":             "internal",
+	"log/slog":                 "attr handler json_handler level logger multi_handler record text_handler value",
+	"log/slog/internal":        "ignorepc",
+	"log/slog/internal/buffer": "buffer",
+	"os/user":                  "listgroups_unix lookup lookup_stubs lookup_unix user",
+	"plugin":                   "plugin plugin_stubs",
+	"testing/slogtest":         "slogtest",
+	"time/tzdata":              "tzdata zzipdata",
+	"hash/maphash":             "maphash maphash_purego",
+	"os/signal":                "signal signal_unix",
 }
 
 func must(err error) {
@@ -94,16 +224,145 @@ func must(err error) {
 		panic(err)
 	}
 }
+
+// Keep the portable net interfaces, address parsers, errors and net.Pipe.
+// The platform socket drivers and DNS resolvers do not exist in the guest.
+func adaptNet(path, src string) string {
+	part := func(first, end string) string {
+		_, rest, ok := strings.Cut(src, first)
+		text, _, found := strings.Cut(rest, end)
+		if !ok || !found {
+			panic(path + ": missing declaration range " + first + " to " + end)
+		}
+		return first + text + "\n"
+	}
+	omit := func(first, end string) string {
+		return strings.Replace(src, strings.TrimSuffix(part(first, end), "\n"), "", 1)
+	}
+	switch path {
+	case "net/iprawsock":
+		return "package net\n" + part("type IPAddr struct", "func ResolveIPAddr(")
+	case "net/textproto/reader":
+		// Expose the same bounded reader multipart normally reaches by go:linkname.
+		return strings.ReplaceAll(src, "readMIMEHeader(", "ReadMIMEHeaderLimit(")
+	case "mime/multipart/multipart":
+		return strings.ReplaceAll(src, "readMIMEHeader(", "textproto.ReadMIMEHeaderLimit(")
+	case "net/rpc/client":
+		// Keep connections and codecs independent of HTTP CONNECT.
+		src = strings.Replace(src, `"net/http"`, "", 1)
+		return omit("func DialHTTP(", "func Dial(")
+	case "net/rpc/debug":
+		return "package rpc\n" + part("var debugLog =", "\n")
+	case "net/rpc/server":
+		return strings.Replace(src[:strings.Index(src, "var connected =")], `"net/http"`, "", 1)
+	case "net/http/internal/httpguts/httplex":
+		src = strings.Replace(src, `"golang.org/x/net/idna"`, "", 1)
+		return strings.Replace(src, "idna.ToASCII(", "toASCII(", 1)
+	case "net/http/httptest/httptest":
+		src = strings.Replace(src, `"crypto/tls"`, "", 1)
+		return src[:strings.Index(src, `if strings.HasPrefix(target, "https://")`)] + "return req\n}\n"
+	case "net/http/httputil/dump":
+		// DumpRequestOut runs a real Transport, unlike DumpRequest and DumpResponse.
+		src = omit("type dumpConn struct", "func valueOrDefault(")
+		src = strings.Replace(src, `"net/url"`, "", 1)
+		return strings.Replace(src, `"time"`, "", 1)
+	case "net/http/httptrace/trace":
+		src = strings.Replace(src, `"crypto/tls"`, "", 1)
+		return omit("TLSHandshakeStart func()", "WroteHeaderField func(")
+	case "net/http/transfer":
+		// There is no network transport wrapping requests for retries.
+		src = omit("if r, ok := t.Body.(*readTrackingBody);", "return t.Body")
+		src = omit("if r, ok := r.(*readTrackingBody);", "return false")
+	case "net/http/request", "net/http/response":
+		src = strings.Replace(src, `"crypto/tls"`, "", 1)
+		src = strings.Replace(src, "TLS *tls.ConnectionState", "", 1)
+		if path == "net/http/request" {
+			src = strings.Replace(src, `"golang.org/x/net/idna"`, "", 1)
+			src = omit("func idnaASCII(", "func removeZone(")
+		}
+	case "net/http/client":
+		return "package http\n" + part("type RoundTripper interface", "\n}") + "}\n" + part("func basicAuth(", "\n}") + "}\n"
+	case "net/http/server":
+		// The handler, ServeMux and middleware logic has no dependency on
+		// a host listener. Omit the HTTP server and its network operations.
+		return "package http\nimport (\"net\"; \"path\"; \"runtime\")\n" +
+			part("var (", "\n)") + ")\n" +
+			part("type Handler interface", "var (") +
+			part("type readResult struct", "\n}") + "}\n" +
+			part("const copyBufPoolSize =", "func bufioWriterPool(") +
+			part("const TrailerPrefix =", "\n") +
+			part("const TimeFormat =", "\n") +
+			part("const maxPostHandlerReadBytes =", "\n") +
+			part("func foreachHeaderElement(", "func writeStatusLine(") +
+			part("type HandlerFunc func(", "func Serve(l ") +
+			part("func MaxBytesHandler(", "\n}") + "}\n"
+	case "net/net":
+		return "package net\nimport \"time\"\n" +
+			part("type Addr interface", "type conn struct") +
+			part("type PacketConn interface", "var listenerBacklogCache") +
+			part("type Listener interface", "// Various errors contained") +
+			part("type OpError struct", "var (") +
+			part("type ParseError struct", "var errTimeout")
+	case "net/ipsock":
+		return "package net\nimport \"internal/bytealg\"\n" +
+			part("func SplitHostPort(", "func (r *Resolver) internetAddrList")
+	case "net/parse":
+		return "package net\n" + part("const big =", "func hasUpperCase(")
+	case "net/tcpsock":
+		return "package net\nimport \"internal/strconv\"\nimport \"net/netip\"\n" +
+			part("type TCPAddr struct", "func ResolveTCPAddr(") +
+			part("func TCPAddrFromAddrPort(", "type TCPConn struct")
+	}
+	return strings.ReplaceAll(src, `"golang.org/x/net/http/httpguts"`, `"net/http/internal/httpguts"`)
+}
+
 func main() {
 	if runtime.Version() != "go1.26.0" {
 		panic("use GOTOOLCHAIN=go1.26.0")
 	}
+	for _, pkg := range os.Args[1:] {
+		if _, ok := packages[pkg]; !ok {
+			panic("unknown package " + pkg)
+		}
+	}
 	for pkg, files := range packages {
+		if len(os.Args) > 1 && !slices.Contains(os.Args[1:], pkg) {
+			continue
+		}
 		generate(pkg, files)
 	}
 }
 
+// Only the data types and codecs for RSA public keys are portable here.
+// No private key or signing operations are provided by these packages.
+func publicKeySource(path, src string) string {
+	decl := func(prefix string) string {
+		_, body, ok := strings.Cut(src, prefix)
+		body, _, end := strings.Cut(body, "\n}")
+		if !ok || !end {
+			panic(path + ": missing " + prefix)
+		}
+		return prefix + body + "\n}\n"
+	}
+	switch path {
+	case "crypto/rsa/rsa":
+		return "package rsa\nimport \"math/big\"\nimport \"crypto\"\nimport \"crypto/subtle\"\n" +
+			decl("type PublicKey struct") + decl("func (pub *PublicKey) Size(") +
+			decl("func (pub *PublicKey) Equal(") + decl("func bigIntEqual(")
+	case "crypto/x509/x509":
+		return "package x509\nimport \"crypto/x509/pkix\"\nimport \"encoding/asn1\"\nimport \"errors\"\n" +
+			decl("type publicKeyInfo struct") + decl("func ParsePKIXPublicKey(")
+	case "crypto/x509/pkcs1":
+		return "package x509\nimport \"crypto/rsa\"\nimport \"math/big\"\n" +
+			decl("type pkcs1PublicKey struct") + decl("func ParsePKCS1PublicKey(") + decl("func MarshalPKCS1PublicKey(")
+	}
+	return src
+}
+
 func adapt(path, src string) string {
+	src = adaptHash(path, src)
+	src = adaptNet(path, src)
+	src = publicKeySource(path, src)
 	patch := func(from, to string) {
 		if !strings.Contains(src, from) {
 			panic(path + ": missing " + from)
@@ -117,14 +376,61 @@ func adapt(path, src string) string {
 		}
 		src = src[:i] + src[j:]
 	}
+	if strings.HasPrefix(path, "internal/chacha8rand/") || strings.HasPrefix(path, "math/rand/v2/") {
+		adaptRandV2(path, patch, cut)
+		return src
+	}
+	if strings.HasPrefix(path, "os/signal/") {
+		if path == "os/signal/signal_unix" {
+			src = src[:strings.Index(src, "func enableSignal(")]
+		}
+		adaptSignals(path, patch, cut)
+		return src
+	}
 	switch path {
-	case "crypto/md5/md5":
-		// Independent checksum package without the system crypto registry.
-		patch(`"crypto"`, "")
-		patch(`"crypto/internal/fips140only"`, "")
-		patch("fips140only.Enforced()", "fipsRequired()")
-		cut("func init() {", "const Size =")
+	case "hash/maphash/maphash":
+		// EscapeNonString is a compiler hint. Go2wasm already keeps
+		// addressable objects on the non-moving linear heap.
+		patch(`"internal/abi"`, "")
+		patch("abi.EscapeNonString(v)", "")
+		patch("abi.EscapeNonString(x)", "")
+	case "runtime/metrics/description":
+		patch(`import "internal/godebugs"`, "")
+		src = src[:strings.Index(src, "var allDesc =")]
+	case "runtime/metrics/sample":
+		cut("import (", "type Sample struct")
+		src = src[:strings.Index(src, "func runtime_readMetrics(")]
+	case "go/build/build":
+		// Use the standard Go source and file selection rules for js/wasm.
+		patch("c.Compiler = runtime.Compiler", `c.Compiler = "gc"`)
+	case "go/importer/importer":
+		// The module can read Go source from its virtual filesystem but
+		// cannot run the host toolchain or consume native export data.
+		cut(`"go/internal/gccgoimporter"`, `"go/internal/srcimporter"`)
+		cut(`case "gc":`, `case "source":`)
+		patch(`"runtime"`, "")
+		patch("For(runtime.Compiler, nil)", `For("source", nil)`)
+		src = src[:strings.Index(src, "type gcimports struct")]
+	case "go/internal/srcimporter/srcimporter":
+		patch(`"strings"`, "")
+		patch(`"os/exec"`, "")
+		cut("if len(bp.CgoFiles) > 0 {", "pkg, err = conf.Check(")
+		patch("pkg, err = conf.Check(", "if len(bp.CgoFiles) > 0 { return nil, fmt.Errorf(\"cgo unavailable in Wasm\") }\n pkg, err = conf.Check(")
+		cut("func (p *Importer) cgo(", "func (p *Importer) absPath(")
+		src = src[:strings.Index(src, "//go:linkname setUsesCgo")]
+	case "internal/abi/symtab":
+		// debug/gosym only needs the serialized PC/line table magic constants.
+		src = src[:strings.Index(src, "CurrentPCLnTabMagic = Go120PCLnTabMagic")+len("CurrentPCLnTabMagic = Go120PCLnTabMagic")] + "\n)\n"
+	case "reflect/iter":
+		patch("canRangeFunc(v.abiType())", "v.typ.iterator(1)")
+		patch("canRangeFunc2(v.abiType())", "v.typ.iterator(2)")
+		patch(".kind()", ".Kind()")
+	case "net/url/url":
+		// A linkname alias for non-Go callers, not a Go package API.
+		patch("func badSetPath(*URL, string) error", "")
 	case "syscall/syscall_js":
+		// Share the js/wasm signal type with os without an import cycle.
+		cut("type Signal int", "const (\n\tStdin")
 		// Use the actual js/wasm errno and signal implementations. A
 		// standalone guest has no Node.js process or kernel dirent ABI.
 		patch(`errorspkg "errors"`, `"errors"`)
@@ -153,11 +459,6 @@ func adapt(path, src string) string {
 	case "context/context":
 		patch(`"internal/reflectlite"`, `"reflect"`)
 		patch("reflectlite.TypeOf", "reflect.TypeOf")
-	case "log/log":
-		// The slog bridge uses a package-private hook. Direct log calls
-		// still use runtime.Caller for file and line information.
-		patch(`"log/internal"`, "")
-		cut("func init() {", "func (l *Logger) Print(")
 	case "os/types":
 		patch(`"syscall"`, "")
 		patch("syscall.Getpagesize()", "65536")
@@ -170,14 +471,14 @@ func adapt(path, src string) string {
 		cut("func Since(", "func (t Time) AddDate(")
 		cut("func now()", "func unixTime(")
 	case "time/zoneinfo":
-		patch(`"syscall"`, "")
+		patch(`"syscall"`, `"time/tzdata"`)
 		// The guest has no implicit access to /etc/localtime or the host
 		// environment. Local defaults to UTC and can be replaced by callers.
 		patch("var localLoc Location\nvar localOnce sync.Once", `var localLoc = Location{name: "UTC"}`)
 		cut("if l == &localLoc {", "return l\n}")
 		cut("var zoneinfo *string", "func LoadLocation(")
 		cut("zoneinfoOnce.Do(", "func containsDotDot(")
-		patch("func containsDotDot(", `data,err:=loadFromEmbeddedTZData(name)
+		patch("func containsDotDot(", `data,err:=tzdata.LoadFromEmbeddedTZData(name)
 			if err != nil { return nil,err }
 			return LoadLocationFromTZData(name,[]byte(data))
 		}
@@ -189,11 +490,13 @@ func adapt(path, src string) string {
 		cut("sec, _, _ := runtimeNow()", "return l, nil")
 		src = src[:strings.Index(src, "func findZone(")]
 	case "time/tzdata/tzdata":
-		// Link the toolchain's IANA database only if LoadLocation is used.
+		// Keep the toolchain's database available to time.LoadLocation
+		// without a host file system or go:linkname registration.
 		cut("import (", "func get4s(")
-		patch(`package tzdata`+"\n", `package time
+		patch(`package tzdata`+"\n", `package tzdata
 		import "errors"
 		`)
+		patch("func loadFromEmbeddedTZData(", "func LoadFromEmbeddedTZData(")
 		patch("syscall.ENOENT", `errors.New("unknown time zone " + name)`)
 	case "text/scanner/scanner":
 		patch(`"os"`, "")
@@ -216,20 +519,6 @@ func adapt(path, src string) string {
 	case "maps/maps":
 		patch("func clone(m any) any", "")
 		patch("return clone(m).(M)", "out:=make(M,len(m));Copy(out,m);return out")
-	case "encoding/binary/binary":
-		// Keep the fixed-width scalar/slice fast paths, including empty
-		// slices. Unsupported dynamic layouts must return an error.
-		patch(`"reflect"`, "")
-		patch(`"sync"`, "")
-		for _, prefix := range []string{"", "0, ", "", "0, ", "nil, "} {
-			start := strings.Index(src, "// Fallback to reflect-based")
-			end := strings.Index(src[start:], "\n}")
-			src = src[:start] + "return " + prefix + `errors.New("encoding/binary: unsupported data type")` + src[start+end:]
-		}
-		patch("return dataSize(reflect.Indirect(reflect.ValueOf(v)))", "return -1")
-		cut("var structSize sync.Map", "func intDataSize(")
-		patch("intDataSize(data); n != 0", "intDataSize(data); n >= 0")
-		patch("return 0, nil\n}\n\n// ensure", "return -1, nil\n}\n\n// ensure")
 	case "errors/wrap":
 		cut("import (", "func Unwrap(")
 		cut("func As(", "func AsType[")
@@ -241,13 +530,98 @@ func adapt(path, src string) string {
 	return src
 }
 
+// Keep Go's software implementations and crypto.RegisterHash initializers.
+// A standalone module has neither BoringCrypto nor a validated FIPS module.
+func adaptHash(path, src string) string {
+	switch path {
+	case "crypto/rand/rand":
+		// Use the same host entropy source as the default Reader. Keep the
+		// original ReadFull behavior for callers that replace Reader.
+		src = strings.ReplaceAll(src, `"crypto/internal/boring"`, `"crypto/internal/sysrand"`)
+		src = strings.ReplaceAll(src, `"crypto/internal/fips140/drbg"`, `"runtime"`)
+		src = strings.ReplaceAll(src, "func fatal(string)", "func fatal(msg string) { println(msg); runtime.Breakpoint() }")
+		return src[:strings.Index(src, "if boring.Enabled {")] + "sysrand.Read(b)" + src[strings.Index(src, "\n\t} else {"):]
+	case "crypto/internal/rand/rand":
+		// Host randomness replaces the platform DRBG and BoringCrypto.
+		// The default reader and the GODEBUG custom-reader policy remain.
+		src = strings.ReplaceAll(src, `"crypto/internal/boring"`, "")
+		src = strings.ReplaceAll(src, `"crypto/internal/fips140/drbg"`, `"crypto/internal/sysrand"`)
+		src = src[:strings.Index(src, "type reader struct")] + `type reader struct{}
+			func (reader) Read(b []byte) (int,error) { sysrand.Read(b); return len(b),nil }
+		` + src[strings.Index(src, "var Reader io.Reader"):]
+		src = src[:strings.Index(src, "func SetTestingReader(")] + src[strings.Index(src, "var cryptocustomrand"):]
+		return strings.ReplaceAll(src, "r.(drbg.DefaultReader)", "r.(reader)")
+	case "crypto/internal/constanttime/constant_time":
+		// Go lowers this helper as an intrinsic. Wasm also represents
+		// boolean comparison results as integer zero or one.
+		return src[:strings.Index(src, "func boolToUint8(")] + "func boolToUint8(b bool) uint8\n"
+	case "crypto/subtle/dit":
+		// The Go wasm target takes the path without ARM64 DIT support.
+		return src[:strings.Index(src, "import (")] + "func WithDataIndependentTiming(f func()) { f() }\n"
+	case "crypto/internal/fips140only/fips140only":
+		// Host randomness does not provide a validated DRBG.
+		src = src[:strings.Index(src, "func ApprovedRandomReader(")]
+		return strings.NewReplacer(
+			`"crypto/fips140"`, `"crypto/internal/fips140"`,
+			`"crypto/internal/fips140/drbg"`, "", `"io"`, "",
+		).Replace(src)
+	case "crypto/internal/fips140hash/hash":
+		// The Go linker normally unwraps SHA3 through go:linkname.
+		// In Go 1.26 its sole field is the embedded digest at offset zero.
+		src = strings.ReplaceAll(src, `_ "unsafe"`, `"unsafe"`)
+		return strings.ReplaceAll(src, "func sha3Unwrap(*sha3.SHA3) *fsha3.Digest", `
+			var _ [unsafe.Sizeof(sha3.SHA3{})]byte = [unsafe.Sizeof(fsha3.Digest{})]byte{}
+			func sha3Unwrap(s *sha3.SHA3) *fsha3.Digest { return (*fsha3.Digest)(unsafe.Pointer(s)) }`)
+	case "crypto/internal/fips140/sha3/keccakf":
+		// WebAssembly linear memory is little-endian.
+		src = strings.ReplaceAll(src, `"crypto/internal/fips140deps/cpu"`, "")
+		src = strings.ReplaceAll(src, "cpu.BigEndian", "false")
+	case "crypto/internal/fips140/aes/gcm/gcm_nonces":
+		// Random GCM nonces come from the same mandatory host entropy
+		// source as the default Reader, independent of crypto/rand.Reader overrides.
+		src = strings.ReplaceAll(src, `"crypto/internal/fips140/drbg"`, `"crypto/internal/sysrand"`)
+		src = strings.ReplaceAll(src, "drbg.Read(nonce)", "sysrand.Read(nonce)")
+		src = strings.ReplaceAll(src, "fips140.Enabled", "fips140.Enforced()")
+	case "crypto/aes/aes", "crypto/hmac/hmac", "crypto/sha1/sha1", "crypto/sha256/sha256", "crypto/sha512/sha512":
+		src = strings.ReplaceAll(src, `"crypto/internal/boring"`, "")
+		src = strings.ReplaceAll(src, "\n\tboring.Unreachable()", "")
+		for {
+			before, branch, ok := strings.Cut(src, "\n\tif boring.Enabled {")
+			if !ok {
+				return src
+			}
+			_, after, ok := strings.Cut(branch, "\n\t}")
+			if !ok {
+				panic(path + ": unexpected BoringCrypto dispatch")
+			}
+			src = before + after
+		}
+	}
+	if strings.HasPrefix(path, "crypto/internal/fips140/") {
+		return strings.NewReplacer(
+			`"crypto/internal/fips140deps/byteorder"`, `"internal/byteorder"`,
+			"fips140.RecordApproved()", "fips140.RequirePortable()",
+			"fips140.RecordNonApproved()", "fips140.RequirePortable()",
+		).Replace(src)
+	}
+	return src
+}
+
 func generate(pkg, files string) {
 	imports := map[string]bool{}
 	copyrights := map[string]bool{}
 	var decls bytes.Buffer
+	var packageName string
 	for _, file := range strings.Fields(files) {
 		path := pkg + "/" + file
-		raw, err := os.ReadFile(filepath.Join(runtime.GOROOT(), "src", path+".go"))
+		sourcePath := path
+		if pkg == "net/http/internal/httpguts" {
+			sourcePath = "vendor/golang.org/x/net/http/httpguts/" + file
+			if file == "punycode" {
+				sourcePath = "net/http/cookiejar/punycode"
+			}
+		}
+		raw, err := os.ReadFile(filepath.Join(runtime.GOROOT(), "src", sourcePath+".go"))
 		must(err)
 		for _, line := range strings.Split(string(raw), "\n") {
 			if strings.HasPrefix(line, "// Copyright ") {
@@ -257,14 +631,19 @@ func generate(pkg, files string) {
 		fset := token.NewFileSet()
 		f, err := parser.ParseFile(fset, path+".go", adapt(path, string(raw)), parser.SkipObjectResolution)
 		must(err)
+		if packageName == "" {
+			// Versioned import paths such as math/rand/v2 still declare package rand.
+			packageName = f.Name.Name
+		}
 		for _, imp := range f.Imports {
+			spec := imp.Path.Value
 			if imp.Name != nil {
 				if imp.Name.Name == "_" {
 					continue
 				}
-				panic(path + ": unexpected alias")
+				spec = imp.Name.Name + " " + spec
 			}
-			imports[imp.Path.Value] = true
+			imports[spec] = true
 		}
 		fmt.Fprintf(&decls, "\n// %s.go\n", file)
 		for _, decl := range f.Decls {
@@ -281,7 +660,7 @@ func generate(pkg, files string) {
 		fmt.Fprintln(&out, line)
 	}
 	fmt.Fprintln(&out, "// See internal/stdlib/LICENSE.go.txt and LICENSE.math.txt for license terms.")
-	fmt.Fprintln(&out, "package", filepath.Base(pkg))
+	fmt.Fprintln(&out, "package", packageName)
 	for _, imp := range slices.Sorted(maps.Keys(imports)) {
 		fmt.Fprintln(&out, "import", imp)
 	}
@@ -291,4 +670,60 @@ func generate(pkg, files string) {
 	dir := filepath.Join("internal/stdlib/src", pkg)
 	must(os.MkdirAll(dir, 0755))
 	must(os.WriteFile(filepath.Join(dir, "zportable.go"), src, 0644))
+}
+
+func adaptRandV2(path string, patch, cut func(string, string)) {
+	switch path {
+	case "internal/chacha8rand/chacha8":
+		// Select Go's portable implementation in place of architecture-specific assembly.
+		patch(`"internal/cpu"`, "")
+		patch(`"unsafe"`, "")
+		cut("// Offsets into internal/cpu", "const (\n\tctrInc")
+		patch("func block(seed *[4]uint64, blocks *[32]uint64, counter uint32)",
+			"func block(seed *[4]uint64, blocks *[32]uint64, counter uint32) { block_generic(seed,blocks,counter) }")
+	case "internal/chacha8rand/chacha8_generic":
+		patch(`"internal/goarch"`, "")
+		patch("goarch.BigEndian", "false") // Wasm loads always use little endian.
+	case "math/rand/v2/rand":
+		// No per-thread runtime.rand exists in a Wasm instance. The default
+		// source runs synchronously on the cooperative scheduler. Seed it on
+		// first use, after the host has had a chance to set the module clock.
+		patch(`_ "unsafe" // for go:linkname`, `"time"`)
+		patch("func runtime_rand() uint64", `var defaultSource *PCG
+		func runtime_rand() uint64 {
+			if defaultSource == nil {
+				seed := uint64(time.Now().UnixNano())
+				defaultSource = NewPCG(seed, ^seed)
+			}
+			return defaultSource.Uint64()
+		}`)
+	}
+}
+
+// js/wasm has no process signal source. Preserve Go's channel registry,
+// cancellation and NotifyContext without a runtime signal receiver.
+func adaptSignals(path string, patch, cut func(string, string)) {
+	switch path {
+	case "os/signal/signal":
+		patch(`"slices"`, "")
+		cut("ref [numSig]int64", "type handler struct")
+		patch("type handler struct", "}\ntype handler struct")
+		patch(", action func(int)", "")
+		patch("action(n)", "")
+		patch("handlers.ref[n]--", "")
+		patch("cancel(sig, ignoreSignal)", "cancel(sig)")
+		patch("cancel(sig, disableSignal)", "cancel(sig)")
+		cut("var (", "func Notify(")
+		cut("if handlers.ref[n] == 0", "handlers.ref[n]++")
+		patch("handlers.ref[n]++", "")
+		cut("func Stop(c chan<- os.Signal)", "func NotifyContext(")
+		patch("func NotifyContext(", `func Stop(c chan<- os.Signal) {
+			handlers.Lock()
+			delete(handlers.m, c)
+			handlers.Unlock()
+		}
+		func NotifyContext(`)
+	case "os/signal/signal_unix":
+		cut("func signal_disable(", "const (")
+	}
 }

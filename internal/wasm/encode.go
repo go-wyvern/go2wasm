@@ -84,12 +84,19 @@ func Encode(m Module) []byte {
 		}
 	}
 	imports.Index(count)
+	exports := 0
 	for i, fn := range m.Imports {
 		types.signature(fn)
 		imports.vector([]byte(cmp.Or(fn.Module, m.ImportFrom)))
 		imports.vector([]byte(fn.Export))
 		imports.Op(0)
 		imports.Index(i)
+		if fn.ReExport {
+			exports++
+			names.vector([]byte(fn.Export))
+			names.Op(0)
+			names.Index(i)
+		}
 	}
 	if guest {
 		imports.vector([]byte(m.ImportFrom))
@@ -104,7 +111,6 @@ func Encode(m Module) []byte {
 		}
 	}
 
-	exports := 0
 	for i, fn := range m.Functions {
 		index := i + len(m.Imports)
 		types.signature(fn)

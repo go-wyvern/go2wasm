@@ -212,8 +212,19 @@ func (e *emitter) restore() {
 
 func (e *emitter) unwind(pc int) {
 	e.phase(runtime.Yielding)
-	e.i32(8 + 8*len(e.live))
 	e.i32(pc)
+	e.local(wasm.LocalSet, e.pc)
+	// Exit the phase test, remaining case blocks and dispatch loop.
+	e.Code.Op(wasm.Br)
+	e.Code.Index(e.cases - e.current + 1)
+	e.Code.Op(wasm.End)
+}
+
+// Every suspension point saves the same locals. Emit the spill sequence
+// once per function, even if hundreds of different calls can suspend.
+func (e *emitter) saveFrame() {
+	e.i32(8 + 8*len(e.live))
+	e.local(wasm.LocalGet, e.pc)
 	e.helper("pushFrame")
 	ptr := e.scratch()
 	e.local(wasm.LocalSet, ptr)
@@ -225,7 +236,6 @@ func (e *emitter) unwind(pc int) {
 	}
 	e.leaveFrame()
 	e.zeroReturn()
-	e.Code.Op(wasm.End)
 }
 
 func (e *emitter) zeroReturn() {

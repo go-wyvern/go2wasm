@@ -88,7 +88,7 @@ func (v Value) MapIndex(k Value) Value {
 	// the returned copy even if the original map was exported.
 	ro := v.ro || k.ro
 	k.ro = false
-	var key uint64
+	var key valueSlot
 	p := unsafe.Pointer(&key)
 	putSlot(p, 0, v.typ.key, k)
 	entry := mapSlot(v.pointer(), p, v.typ.key.mapKey, mapLookup)
@@ -108,7 +108,7 @@ func (v Value) SetMapIndex(key, elem Value) {
 	}
 	// Validate both values and take independent snapshots before mutating
 	// the map. The backing slots root the snapshots through collection.
-	var slots [2]uint64
+	var slots [2]valueSlot
 	p := unsafe.Pointer(&slots)
 	putSlot(p, 0, v.typ.key, key)
 	if !elem.IsValid() {

@@ -7,6 +7,7 @@ package os
 
 import (
 	"errors"
+	syscall "internal/syscall/wasm"
 	"io/fs"
 	"runtime"
 	"strings"
@@ -20,6 +21,27 @@ const (
 )
 
 func IsPathSeparator(c uint8) bool { return c == PathSeparator }
+
+type Signal interface {
+	String() string
+	Signal()
+}
+
+var (
+	Interrupt Signal = syscall.SIGINT
+	Kill      Signal = syscall.SIGKILL
+)
+
+// Match the js/wasm syscall shim. No host process data is exposed.
+func Getpid() int               { return -1 }
+func Getppid() int              { return -1 }
+func Hostname() (string, error) { return "js", nil }
+
+// The js/wasm browser process has no host user or group identity.
+func Getuid() int  { return -1 }
+func Geteuid() int { return -1 }
+func Getgid() int  { return -1 }
+func Getegid() int { return -1 }
 
 var (
 	Args        = []string{"wasm"}
@@ -85,6 +107,22 @@ func UserHomeDir() (string, error) {
 		return "", errors.New("$HOME is not defined")
 	}
 	return d, nil
+}
+
+func UserCacheDir() (string, error)  { return userDir("XDG_CACHE_HOME", "/.cache") }
+func UserConfigDir() (string, error) { return userDir("XDG_CONFIG_HOME", "/.config") }
+
+func userDir(key, suffix string) (string, error) {
+	if dir := Getenv(key); dir != "" {
+		if dir[0] != '/' {
+			return "", errors.New("path in $" + key + " is relative")
+		}
+		return dir, nil
+	}
+	if home := Getenv("HOME"); home != "" {
+		return home + suffix, nil
+	}
+	return "", errors.New("neither $" + key + " nor $HOME are defined")
 }
 
 // Exit must not unwind defers or let recover intercept it. Publish a status
