@@ -2635,6 +2635,42 @@ func Panic() (ok bool) {
 	gcCheck(t, m, "Panic", 1)
 }
 
+func TestScalarStructLocals(t *testing.T) {
+	m := gcModule(t, `package test
+import "runtime"
+type point struct { x int8; y float64; n int64 }
+type ref struct { data []int }
+func wrap(s []int) ref { return ref{s} }
+func addr(p *point) *int8 { return &p.x }
+func run(i int) int64 {
+    var p point
+    if i%2==0 {p.x=int8(i)}
+    p.y=float64(i)+0.5
+    p.n=int64(i)<<36
+    return p.n+int64(p.x)+int64(p.y)
+}
+func Check() bool {
+    a:=wrap(nil)
+    if a.data!=nil {return false}
+    v:=[]int{1,2}
+    r:=wrap(v)
+    v=v[:1]
+    var p point
+    *addr(&p)=7
+    if len(r.data)!=2 || p.x!=7{return false}
+    var before,after runtime.MemStats
+    runtime.ReadMemStats(&before)
+    for i:=0;i<256;i++{
+        var q point
+        if i&1==0 { q.x=int8(i) }
+        if run(i)!=int64(i)<<36+int64(q.x)+int64(i) || i&1!=0 && q.x!=0 {return false}
+    }
+    runtime.ReadMemStats(&after)
+    return after.Mallocs==before.Mallocs
+}`)
+	gcCheck(t, m, "Check", 1)
+}
+
 func TestStructSnapshots(t *testing.T) {
 	m := gcModule(t, `package example
 import "runtime"
@@ -2663,6 +2699,54 @@ func Check() bool {
             wrap(nil).read()==nil && a.b==7 && first.a==2 && first.b==3
 }`)
 	gcCheck(t, m, "Check", 1)
+}
+
+func TestNonEscapingHeaders(t *testing.T) {
+	m := gcModule(t, `package example
+import "runtime"
+type cell struct{ value any }
+func (c cell) Value() any {return c.value}
+func (c cell) Escape() *any {return &c.value}
+type buffer struct{ s []int }
+func position(v int) int { return v-1 }
+func index(v int) int {return position(v)}
+func reset(b *buffer) int { b.s=[]int{99}; return 0 }
+func alias(b *buffer) int { return reset(b) }
+func recursive(n int,b *buffer) int { if n>0 {return recursive(n-1,b)}; return reset(b) }
+func NoCopies() bool {
+    c:=cell{42}
+    b:=buffer{[]int{44}}
+    var before,after runtime.MemStats
+    runtime.ReadMemStats(&before)
+    for i:=0;i<128;i++ {
+        if c.Value().(int)!=42 || b.s[index(1)]!=44 {return false}
+    }
+    runtime.ReadMemStats(&after)
+    return after.Mallocs-before.Mallocs<16
+}
+func Check() bool {
+    n:=42
+    c:=cell{&n}
+    old:=c.Value()
+    *c.Escape()=nil
+    if c.Value()==nil {return false}
+    c.value=nil
+    runtime.GC()
+    if *old.(*int)!=42 {return false}
+    b:=buffer{make([]int,1,4)}
+    b.s[0]=7
+    b.s=append(b.s,index(10))
+    if b.s[index(1)]!=7 || b.s[index(2)]!=9 {return false}
+    saved:=b.s
+    if b.s[alias(&b)]!=7 || b.s[0]!=99 {return false}
+    b.s=saved
+    b.s=append(b.s,alias(&b))
+    if len(b.s)!=3 || b.s[0]!=7 || b.s[1]!=9 || b.s[2]!=0 {return false}
+    if b.s[recursive(3,&b)]!=7 || b.s[0]!=99 {return false}
+    return true
+}`)
+	gcCheck(t, m, "Check", 1)
+	gcCheck(t, m, "NoCopies", 1)
 }
 
 func TestSingleAppend(t *testing.T) {
@@ -2702,5 +2786,118 @@ func Check() bool {
     return true
 }
 `)
+	gcCheck(t, m, "Check", 1)
+}
+
+func TestLocalInterfaces(t *testing.T) {
+	m := gcModule(t, `package local
+import "runtime"
+type number int64
+func take(v any) bool { return v.(string)=="constant" }
+func NoAlloc() bool {
+    var stats runtime.MemStats
+    runtime.ReadMemStats(&stats)
+    n:=stats.Mallocs
+    for i:=0;i<200;i++ {
+        a:=any(number(i))
+        v,ok:=a.(number)
+        zero,bad:=a.(int64)
+        if !ok || bad || zero!=0 || int(v)!=i || a==nil || !take("constant") || any(float64(i)).(float64)!=float64(i) { return false }
+    }
+    runtime.ReadMemStats(&stats)
+    return n==stats.Mallocs
+}
+func box() any {
+    p:=new(int)
+    *p=42
+    return *p
+}
+func Check() bool {
+    var p *int
+    var a any=p
+    if nil==a || !(a!=nil) || a.(*int)!=nil { return false }
+    data:=[]int{1,2}
+    b:=any(data)
+    data[1]=9
+    data=nil
+    runtime.GC()
+    v,ok:=b.([2]int)
+    return !ok && v==[2]int{} && b.([]int)[1]==9 && box().(int)==42
+}
+func Panic() (ok bool) {
+    defer func(){ok=recover()!=nil}()
+    _=any(number(42)).(int64)
+    return false
+}`)
+	gcCheck(t, m, "NoAlloc", 1)
+	gcCheck(t, m, "Check", 1)
+	gcCheck(t, m, "Panic", 1)
+}
+
+func TestNumericInterfaceBoxes(t *testing.T) {
+	m := gcModule(t, `package main
+import ("runtime";"math";_ "reflect")
+type index int
+func boxInt(v int) any {return v}
+func boxFloat(v float64) any {return v}
+func boxIndex(v index) any {return v}
+func Check() bool {
+    var m runtime.MemStats
+    runtime.ReadMemStats(&m)
+    n:=m.Mallocs
+    for i:=0;i<128;i++{
+        if boxInt(i%16).(int)!=i%16 || boxFloat(float64(i%16)).(float64)!=float64(i%16) {return false}
+    }
+    runtime.ReadMemStats(&m)
+    if m.Mallocs!=n{return false}
+    x:=boxIndex(3)
+    if _,ok:=x.(int);ok || x.(index)!=3{return false}
+    for _,v:=range []float64{math.Copysign(0,-1),math.NaN(),math.Inf(1),math.Inf(-1),0.5,-1,16,1e100}{
+        if math.Float64bits(boxFloat(v).(float64))!=math.Float64bits(v){return false}
+    }
+    return boxInt(-1).(int)==-1 && boxInt(16).(int)==16
+}`)
+	gcCheck(t, m, "Check", 1)
+}
+
+func TestClosureStorage(t *testing.T) {
+	m := gcModule(t, `package captures
+import "runtime"
+func makeRead(p *int, n int) func()int {
+    return func()int {runtime.GC();return *p+n}
+}
+func makeWrite(n int) func()int {
+    return func()int {n++;return n}
+}
+func makeAddress(n int)func()*int {
+    return func()*int{return &n}
+}
+func registrations(p *int) {
+    for i:=0;i<4;i++{
+        n:=i+2
+        defer func(j int){runtime.GC();*p=*p*10+j+n}(i)
+    }
+    runtime.GC()
+}
+func caught(n int)(result int) {
+    defer func(){
+        runtime.GC()
+        if recover()!=nil {result=n}
+    }()
+    panic(42)
+}
+func Check() bool {
+    value:=new(int)
+    *value=1234
+    read:=makeRead(value,33)
+    write:=makeWrite(10)
+    addr:=makeAddress(41)
+    p:=addr()
+    *p=42
+    var total int
+    registrations(&total)
+    runtime.GC()
+    return read()==1267 && write()==11 && write()==12 && *addr()==42 && addr()==p && total==8642 && caught(-1)==-1
+}`)
 	gcCheck(t, m, "Check", 1)
 }

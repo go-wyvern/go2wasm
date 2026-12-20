@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"go/token"
 	"go/types"
 	"math"
 
@@ -395,4 +396,75 @@ func (e *emitter) index(v, i ssa.Value, addr bool) error {
 		return e.read(elem)
 	}
 	return nil
+}
+
+// promoteFields replaces a private struct with Wasm locals. Prove
+// non-escape from all uses, including aliases of each field address.
+// An address passed to another instruction needs real storage. A
+// suspension would also need to save these extra locals.
+func (e *emitter) promoteFields(a *ssa.Alloc) bool {
+	t, ok := a.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Struct)
+	if !ok || len(*a.Referrers()) == 0 || e.validateStorage(t) != nil {
+		return false
+	}
+	for _, r := range *a.Referrers() {
+		f, ok := r.(*ssa.FieldAddr)
+		if !ok {
+			return false
+		}
+		field := t.Field(f.Field)
+		if field.Name() == "_" || aggregate(field.Type()) || reference(field.Type()) || isFunc(field.Type()) {
+			return false
+		}
+		if _, err := scalar(field.Type()); err != nil {
+			return false
+		}
+		for _, use := range *f.Referrers() {
+			switch x := use.(type) {
+			case *ssa.UnOp:
+				if x.Op != token.MUL {
+					return false
+				}
+			case *ssa.Store:
+				if x.Addr != f {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+	}
+	if e.fields == nil {
+		e.fields = make(map[*ssa.FieldAddr]int)
+		e.resets = make(map[*ssa.Alloc][]*ssa.FieldAddr)
+	}
+	slots := make(map[int]int)
+	for _, r := range *a.Referrers() {
+		f := r.(*ssa.FieldAddr)
+		id, ok := slots[f.Field]
+		if !ok {
+			id, _ = e.addLocal(t.Field(f.Field).Type())
+			slots[f.Field] = id
+			// The allocation may be in a loop, so each execution must
+			// start with fresh zero values, even on a partial write.
+			e.resets[a] = append(e.resets[a], f)
+		}
+		e.fields[f] = id
+	}
+	return true
+}
+
+// After initializedStruct has proved the initializer is the only write,
+// a struct wrapping one immutable aggregate parameter can reuse its
+// snapshot directly. Never forward an address into mutable storage.
+func wrapperInit(a *ssa.Alloc, after []ssa.Instruction) *ssa.Store {
+	t, ok := a.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Struct)
+	if !ok || t.NumFields() != 1 || t.Field(0).Name() == "_" || len(*a.Referrers()) != 2 {
+		return nil
+	}
+	s := after[1].(*ssa.Store)
+	if _, ok := s.Val.(*ssa.Parameter); !ok || !aggregate(s.Val.Type()) || abi.Size(t) != abi.Size(s.Val.Type()) {
+		return nil
+	}
+	return s
 }

@@ -20,6 +20,9 @@ const (
 	StaticBase       = heapStatic
 	ShadowBytes      = heapStack
 	ShadowTop        = heapShadow
+	ShadowCapacity   = shadowCapacity
+	ShadowLimit      = shadowLimit
+	HeapBase         = heapBase
 	Collections      = heapCycles
 	LiveBlocks       = heapLive
 	Reclaimed        = heapFreed

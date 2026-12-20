@@ -419,42 +419,50 @@ func truncateInPlace(s *ssa.Slice, ins []ssa.Instruction) bool {
 // A single variadic append may use a scratch slice in the scanned shadow
 // frame. Require a complete initializer and immediate consumption with no
 // intervening calls, side exits or other uses of either address.
-func (e *emitter) matchAppend(a *ssa.Alloc, rest []ssa.Instruction) {
+func singleAppend(a *ssa.Alloc, rest []ssa.Instruction) (*ssa.Slice, int) {
 	if len(rest) < 4 || len(*a.Referrers()) != 2 {
-		return
+		return nil, 0
 	}
 	arr, ok := a.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Array)
 	if !ok || arr.Len() != 1 {
-		return
+		return nil, 0
 	}
 	index, ok := rest[0].(*ssa.IndexAddr)
 	if !ok || index.X != a || len(*index.Referrers()) != 1 {
-		return
+		return nil, 0
 	}
 	n, ok := index.Index.(*ssa.Const)
 	if !ok || n.Uint64() != 0 {
-		return
+		return nil, 0
 	}
 	store, ok := rest[1].(*ssa.Store)
 	if !ok || store.Addr != index {
-		return
+		return nil, 0
 	}
 	s, ok := rest[2].(*ssa.Slice)
 	if !ok || s.X != a || s.Low != nil || s.High != nil || s.Max != nil || len(*s.Referrers()) != 1 {
-		return
+		return nil, 0
 	}
 	call, ok := rest[3].(*ssa.Call)
 	if !ok || len(call.Call.Args) != 2 || call.Call.Args[1] != s {
-		return
+		return nil, 0
 	}
 	b, ok := call.Call.Value.(*ssa.Builtin)
 	if !ok || b.Name() != "append" {
-		return
+		return nil, 0
 	}
 	// Share one aligned slot across appends, bounding the extra stack
 	// space for recursive functions, even for large element types.
 	size := abi.Size(arr)
 	if size <= 0 || size > 32 {
+		return nil, 0
+	}
+	return s, size
+}
+
+func (e *emitter) matchAppend(a *ssa.Alloc, rest []ssa.Instruction) {
+	s, size := singleAppend(a, rest)
+	if s == nil {
 		return
 	}
 	if e.appendTemps == nil {

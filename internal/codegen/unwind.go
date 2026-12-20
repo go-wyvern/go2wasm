@@ -169,8 +169,18 @@ func (e *emitter) pushDefer(x *ssa.Defer) error {
 	}
 	args := callArgs(&x.Call)
 	node := e.scratch()
-	e.i32(8 + 8*len(args))
-	e.helper("alloc")
+	if off := e.deferEnv[x]; off != 0 {
+		// An immediately deferred closure and its registration have
+		// the same lifetime. Both pointers root the combined record.
+		if err := e.load(x.Call.Value); err != nil {
+			return err
+		}
+		e.i32(off)
+		e.Code.Op(wasm.I32Add)
+	} else {
+		e.i32(8 + 8*len(args))
+		e.helper("alloc")
+	}
 	e.local(wasm.LocalTee, node)
 	if x.DeferStack != nil {
 		if err := e.load(x.DeferStack); err != nil {

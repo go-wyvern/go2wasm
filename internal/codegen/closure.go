@@ -2,6 +2,8 @@ package codegen
 
 import (
 	"fmt"
+	"go/token"
+	"go/types"
 
 	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
@@ -29,17 +31,82 @@ func slotOps(kind byte) (load, store byte, align int) {
 	}
 }
 
+// An address initialized once and consumed by just one closure can
+// live in the high word of the eight-byte capture slot. The low word
+// still points at the cell, preserving the normal closure ABI. Only
+// accept whole-word values and a callee that never observes the address.
+func inlineCapture(a *ssa.Alloc, after []ssa.Instruction) bool {
+	if len(*a.Referrers()) != 2 {
+		return false
+	}
+	var init *ssa.Store
+	var cl *ssa.MakeClosure
+	for _, r := range *a.Referrers() {
+		switch x := r.(type) {
+		case *ssa.Store:
+			init = x
+		case *ssa.MakeClosure:
+			cl = x
+		}
+	}
+	if init == nil || init.Addr != a || cl == nil || init.Block() != a.Block() || cl.Block() != a.Block() {
+		return false
+	}
+	t := a.Type().Underlying().(*types.Pointer).Elem()
+	if aggregate(t) || narrow(t) {
+		return false
+	}
+	if k, err := representation(t); err != nil || k != wasm.I32 {
+		return false
+	}
+	fn, ok := cl.Fn.(*ssa.Function)
+	if !ok || len(fn.FreeVars) != len(cl.Bindings) {
+		return false
+	}
+	// Bounded work even in large basic blocks.
+	for _, i := range after[:min(len(after), 32)] {
+		if i == cl {
+			return false
+		}
+		if i == init {
+			for n, b := range cl.Bindings {
+				if b != a {
+					continue
+				}
+				for _, use := range *fn.FreeVars[n].Referrers() {
+					if u, ok := use.(*ssa.UnOp); !ok || u.Op != token.MUL {
+						return false
+					}
+				}
+				return true
+			}
+			return false
+		}
+	}
+	return false
+}
+
 func (e *emitter) makeClosure(x *ssa.MakeClosure) error {
 	fn, ok := x.Fn.(*ssa.Function)
 	if !ok {
 		return fmt.Errorf("invalid closure %s", x)
 	}
-	return e.environment(x.Bindings, func() error { return e.rawCallback(fn) })
+	extra := 0
+	if len(*x.Referrers()) == 1 {
+		if d, ok := (*x.Referrers())[0].(*ssa.Defer); ok && e.deferEnv[d] != 0 {
+			extra = 8 + 8*len(callArgs(&d.Call))
+		}
+	}
+	return e.makeEnvironment(x.Bindings, func() error { return e.rawCallback(fn) }, extra)
 }
 
 func (e *emitter) environment(bindings []ssa.Value, handle func() error) error {
+	return e.makeEnvironment(bindings, handle, 0)
+}
+
+func (e *emitter) makeEnvironment(bindings []ssa.Value, handle func() error, extra int) error {
 	env := e.scratch()
-	e.i32(8 + 8*len(bindings))
+	e.i32(8 + 8*len(bindings) + extra)
 	e.helper("alloc")
 	e.local(wasm.LocalTee, env)
 	if err := handle(); err != nil {
@@ -47,6 +114,18 @@ func (e *emitter) environment(bindings []ssa.Value, handle func() error) error {
 	}
 	e.Code.Mem(wasm.I32Store, 2, 0)
 	for i, v := range bindings {
+		if a, ok := v.(*ssa.Alloc); ok && e.inlineCells[a] {
+			off := 8 + i*8
+			e.local(wasm.LocalGet, env)
+			e.local(wasm.LocalGet, env)
+			e.i32(off + 4)
+			e.Code.Op(wasm.I32Add)
+			e.Code.Mem(wasm.I32Store, 2, off)
+			e.local(wasm.LocalGet, env)
+			e.local(wasm.LocalGet, e.locals[a])
+			e.Code.Mem(wasm.I32Store, 2, off+4)
+			continue
+		}
 		e.local(wasm.LocalGet, env)
 		if err := e.load(v); err != nil {
 			return err

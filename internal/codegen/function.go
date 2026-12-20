@@ -11,11 +11,17 @@ import (
 )
 
 type emitter struct {
-	dead      map[ssa.Instruction][]int
-	edgeDrops map[[2]int][]int
+	inlineCells map[*ssa.Alloc]bool
+	deferEnv    map[*ssa.Defer]int
+	unboxed     map[*ssa.MakeInterface]bool
+	dead        map[ssa.Instruction][]int
+	edgeDrops   map[[2]int][]int
 	wasm.Function
 	unwindState
 	*program
+	fields            map[*ssa.FieldAddr]int
+	resets            map[*ssa.Alloc][]*ssa.FieldAddr
+	wrappers          map[*ssa.Alloc]*ssa.Store
 	tables            map[*ssa.Alloc]tableInit
 	borrowed          map[*ssa.UnOp]bool
 	truncations       map[*ssa.Slice]bool
@@ -69,7 +75,8 @@ func (e *emitter) function(fn *ssa.Function) error {
 	for _, block := range fn.Blocks {
 		for i := 0; i < len(block.Instrs); i++ {
 			inst := block.Instrs[i]
-			if x, ok := inst.(*ssa.UnOp); ok && i+1 < len(block.Instrs) && borrowHeader(x, block.Instrs[i+1]) {
+			if x, ok := inst.(*ssa.UnOp); ok && i+1 < len(block.Instrs) &&
+				(borrowHeader(x, block.Instrs[i+1]) || e.borrowArgument(x, block.Instrs[i+1:])) {
 				if e.borrowed == nil {
 					e.borrowed = make(map[*ssa.UnOp]bool)
 				}
@@ -81,7 +88,24 @@ func (e *emitter) function(fn *ssa.Function) error {
 				}
 				e.truncations[x] = true
 			}
+			if cl, ok := inst.(*ssa.MakeClosure); ok && i+1 < len(block.Instrs) {
+				if d, ok := block.Instrs[i+1].(*ssa.Defer); ok && d.Call.Value == cl && len(*cl.Referrers()) == 1 {
+					if e.deferEnv == nil {
+						e.deferEnv = make(map[*ssa.Defer]int)
+					}
+					e.deferEnv[d] = 8 + 8*len(cl.Bindings)
+				}
+			}
 			if alloc, ok := inst.(*ssa.Alloc); ok {
+				if inlineCapture(alloc, block.Instrs[i+1:]) {
+					if e.inlineCells == nil {
+						e.inlineCells = make(map[*ssa.Alloc]bool)
+					}
+					e.inlineCells[alloc] = true
+				}
+				if !e.suspends[fn] && e.promoteFields(alloc) {
+					continue
+				}
 				if store := readOnlyParam(alloc, block.Instrs[i+1:]); store != nil {
 					if e.paramInits == nil {
 						e.paramInits = make(map[*ssa.Alloc]*ssa.Store)
@@ -92,9 +116,20 @@ func (e *emitter) function(fn *ssa.Function) error {
 						e.borrowed = make(map[*ssa.UnOp]bool)
 					}
 					e.borrowed[load] = true
+					if init := wrapperInit(alloc, block.Instrs[i+1:]); init != nil {
+						if e.wrappers == nil {
+							e.wrappers = make(map[*ssa.Alloc]*ssa.Store)
+						}
+						e.wrappers[alloc] = init
+					}
 				} else {
 					e.matchAppend(alloc, block.Instrs[i+1:])
 					i += e.matchTable(alloc, block.Instrs[i+1:])
+				}
+			}
+			if f, ok := inst.(*ssa.FieldAddr); ok {
+				if _, promoted := e.fields[f]; promoted {
+					continue
 				}
 			}
 			v, ok := inst.(ssa.Value)
@@ -115,6 +150,13 @@ func (e *emitter) function(fn *ssa.Function) error {
 				continue
 			}
 			typ := v.Type()
+			if box, ok := v.(*ssa.MakeInterface); ok && localInterface(box) {
+				if e.unboxed == nil {
+					e.unboxed = make(map[*ssa.MakeInterface]bool)
+				}
+				e.unboxed[box] = true
+				typ = box.X.Type()
+			}
 			if _, ok := v.(*ssa.Range); ok {
 				// SSA uses an opaque iterator type. Its state lives on the GC heap.
 				typ = types.NewPointer(types.Typ[types.Byte])
@@ -154,9 +196,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 	if size > 0 {
 		e.frame = len(e.Params) + len(e.Locals)
 		e.Locals = append(e.Locals, wasm.I32)
-		e.i32(size)
-		e.helper("enterFrame")
-		e.local(wasm.LocalSet, e.frame)
+		e.enterFrame(size)
 		if e.traced {
 			e.enterTrace(e.trace.entries[fn])
 		}
@@ -171,6 +211,50 @@ func (e *emitter) function(fn *ssa.Function) error {
 	e.enterUnwind()
 	e.captures(fn)
 	return e.blocks(fn)
+}
+
+const smallFrameLimit = 64
+
+func (e *emitter) enterFrame(size int) {
+	if e.smallFrames == 0 || size > smallFrameLimit || size%4 != 0 {
+		e.i32(size)
+		e.helper("enterFrame")
+	} else {
+		e.Code.Op(wasm.Call)
+		e.Code.Index(e.smallFrames + size/4 - 1)
+	}
+	e.local(wasm.LocalSet, e.frame)
+}
+
+func (e *emitter) smallFrame(size int) {
+	// Check base <= limit-size before advancing the top. Even a zero
+	// stack limit leaves the reserved static prefix below the stack.
+	e.word(runtime.ShadowTop)
+	e.local(wasm.LocalTee, e.frame)
+	e.word(runtime.HeapBase)
+	e.word(runtime.ShadowCapacity)
+	e.Code.Op(wasm.I32Sub)
+	e.word(runtime.ShadowLimit)
+	e.Code.Op(wasm.I32Add)
+	e.i32(size)
+	e.Code.Op(wasm.I32Sub, wasm.I32GtU, wasm.If, wasm.Empty, wasm.Unreachable, wasm.End)
+	e.i32(runtime.ShadowTop)
+	e.local(wasm.LocalGet, e.frame)
+	e.i32(size)
+	e.Code.Op(wasm.I32Add)
+	e.Code.Mem(wasm.I32Store, 2, 0)
+
+	off := 0
+	for ; off+8 <= size; off += 8 {
+		e.local(wasm.LocalGet, e.frame)
+		e.integer(wasm.I64, 0)
+		e.Code.Mem(wasm.I64Store, 2, off)
+	}
+	if off < size {
+		e.local(wasm.LocalGet, e.frame)
+		e.i32(0)
+		e.Code.Mem(wasm.I32Store, 2, off)
+	}
 }
 
 func (e *emitter) addLocal(t types.Type) (int, error) {
@@ -213,6 +297,23 @@ func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error
 		}
 	}
 	switch x := inst.(type) {
+	case *ssa.Alloc:
+		if e.inlineCells[x] {
+			return nil
+		}
+		if fields, ok := e.resets[x]; ok {
+			for _, f := range fields {
+				if err := e.load(ssa.NewConst(nil, f.Type().Underlying().(*types.Pointer).Elem())); err != nil {
+					return err
+				}
+				e.set(e.fields[f])
+			}
+			return nil
+		}
+	case *ssa.FieldAddr:
+		if _, ok := e.fields[x]; ok {
+			return nil
+		}
 	case *ssa.Send:
 		return e.send(x)
 	case *ssa.Go:
@@ -253,6 +354,25 @@ func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error
 	case *ssa.MapUpdate:
 		return e.mapUpdate(x)
 	case *ssa.Store:
+		if a, ok := x.Addr.(*ssa.Alloc); ok && e.inlineCells[a] {
+			if err := e.load(x.Val); err != nil {
+				return err
+			}
+			e.set(e.locals[a])
+			return nil
+		}
+		if f, ok := x.Addr.(*ssa.FieldAddr); ok {
+			if id, ok := e.fields[f]; ok {
+				if err := e.load(x.Val); err != nil {
+					return err
+				}
+				e.set(id)
+				return nil
+			}
+			if a, ok := f.X.(*ssa.Alloc); ok && e.wrappers[a] == x {
+				return nil
+			}
+		}
 		if a, ok := x.Addr.(*ssa.Alloc); ok && e.paramInits[a] == x {
 			return nil
 		}
@@ -334,6 +454,12 @@ func (e *emitter) value(v ssa.Value) error {
 			return e.receive(x)
 		}
 		if x.Op == token.MUL {
+			if f, ok := x.X.(*ssa.FieldAddr); ok {
+				if id, ok := e.fields[f]; ok {
+					e.local(wasm.LocalGet, id)
+					return nil
+				}
+			}
 			if err := e.checkedPointer(x.X); err != nil {
 				return err
 			}
@@ -355,6 +481,24 @@ func (e *emitter) value(v ssa.Value) error {
 	case *ssa.Extract:
 		e.local(wasm.LocalGet, e.tuples[x.Tuple][x.Index])
 	case *ssa.Alloc:
+		if init := e.wrappers[x]; init != nil {
+			// Nil interfaces and slices use address zero. A struct must
+			// still have an address on which field selection is valid.
+			if err := e.load(init.Val); err != nil {
+				return err
+			}
+			n, err := e.allocationSize(init.Val.Type())
+			if err != nil {
+				return err
+			}
+			e.zeroSize = max(e.zeroSize, n, 1)
+			e.address(e.zeroBase)
+			if err := e.load(init.Val); err != nil {
+				return err
+			}
+			e.Code.Op(wasm.Select)
+			return nil
+		}
 		if e.appendTemps[x] {
 			e.appendAddress(12)
 			return nil
@@ -433,6 +577,90 @@ func borrowHeader(x *ssa.UnOp, next ssa.Instruction) bool {
 		return ok && (b.Name() == "len" || b.Name() == "cap")
 	}
 	return false
+}
+
+// A single-field aggregate parameter consumes an immutable SSA snapshot.
+// readOnlyParam rules out writes and escaping field addresses. The field
+// starts at offset zero, so forwarding its header also cannot pin siblings.
+// For a slice loaded from mutable storage, only let a nonescaping consumer
+// borrow the header across a proven read-only call.
+func (e *emitter) borrowArgument(x *ssa.UnOp, tail []ssa.Instruction) bool {
+	if x.Op != token.MUL {
+		return false
+	}
+	if field, ok := x.X.(*ssa.FieldAddr); ok && field.Field == 0 {
+		if a, ok := field.X.(*ssa.Alloc); ok && e.paramInits[a] != nil &&
+			e.paramInits[a].Val.Type().Underlying().(*types.Struct).NumFields() == 1 && aggregate(x.Type()) {
+			return true
+		}
+	}
+	if _, ok := x.Type().Underlying().(*types.Slice); !ok || len(tail) < 2 || len(*x.Referrers()) != 1 {
+		return false
+	}
+	use := (*x.Referrers())[0]
+	call, ok := tail[0].(*ssa.Call)
+	if !ok {
+		return false
+	}
+	if use == tail[1] {
+		if !borrowHeader(x, use) {
+			return false
+		}
+	} else {
+		// The variadic backing store is fresh, and matchAppend requires
+		// exactly one argument. A zero-length append can return its input
+		// header and must not borrow from mutable storage.
+		if len(tail) < 6 || use != tail[5] {
+			return false
+		}
+		a, ok := tail[1].(*ssa.Alloc)
+		if !ok {
+			return false
+		}
+		if s, _ := singleAppend(a, tail[2:]); s == nil {
+			return false
+		}
+	}
+	budget := 64
+	return readOnlyCall(call, &budget)
+}
+
+// Bound work across the entire direct call tree. Unknown bodies, indirect
+// calls, recursion past the budget, stores through aliases and operations
+// that can yield must all retain the snapshot.
+func readOnlyCall(call *ssa.Call, budget *int) bool {
+	fn, ok := call.Call.Value.(*ssa.Function)
+	if !ok || len(fn.Blocks) == 0 {
+		return false
+	}
+	for _, block := range fn.Blocks {
+		for _, inst := range block.Instrs {
+			*budget--
+			if *budget < 0 {
+				return false
+			}
+			switch x := inst.(type) {
+			case *ssa.Alloc, *ssa.FieldAddr, *ssa.Field, *ssa.IndexAddr, *ssa.Index,
+				*ssa.BinOp, *ssa.Convert, *ssa.ChangeType, *ssa.If, *ssa.Jump, *ssa.Phi, *ssa.Return,
+				*ssa.TypeAssert, *ssa.Extract:
+			case *ssa.UnOp:
+				if x.Op == token.ARROW {
+					return false
+				}
+			case *ssa.Store:
+				if _, local := x.Addr.(*ssa.Alloc); !local {
+					return false
+				}
+			case *ssa.Call:
+				if !readOnlyCall(x, budget) {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // Only allow field/element reads after the optional initialization.

@@ -1672,3 +1672,37 @@ func TestLinkArcade(t *testing.T) {
 		}
 	}
 }
+
+func TestLinkGuestConstantBox(t *testing.T) {
+	e := New()
+	host, err := e.CompileHost(files(`package service
+import "runtime"
+var retained any
+func Save(v any){ retained=v }
+func Check() bool { runtime.GC(); return retained.(string)=="guest literal" }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, host)
+	const src = `package main
+import "host"
+func Store() bool { host.Save("guest literal");return true }
+`
+	// The only reference back into the first guest is the boxed string.
+	// Its data and type record must survive GC and instance slot reuse.
+	for i, code := range []string{src, strings.Replace(src, "guest literal", "other literal", 1)} {
+		blob, err := e.CompileGuest(files(code), host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := loadGuest(t, h, blob)
+		if i == 0 {
+			checkCall(t, g, "Store", 1)
+		}
+		if err := g.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		checkCall(t, h, "Check", 1)
+	}
+}

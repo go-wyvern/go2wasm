@@ -7,6 +7,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"math"
 	"slices"
 	"strings"
 
@@ -160,44 +161,231 @@ func (e *emitter) methodID(m *types.Func) {
 
 var boxKinds = [...]byte{wasm.I32, wasm.I64, wasm.F32, wasm.F64}
 
-// Dynamic values have a two-word header pointing to an eight-byte SSA
-// payload and a descriptor. Modules with reflection share static type
-// records. The compact backend can keep a descriptor inline instead.
+// A non-nil dynamic type suffices for nil tests, even for typed nils.
+// Use a local of the concrete type for the payload so GC roots and
+// suspended frames follow the original SSA lifetime of the interface.
+// Keep a normal box for escaping values and failing single assertions
+// whose panic needs the actual dynamic descriptor.
+func localInterface(box *ssa.MakeInterface) bool {
+	for _, use := range *box.Referrers() {
+		switch u := use.(type) {
+		case *ssa.TypeAssert:
+			if types.IsInterface(u.AssertedType) || !u.CommaOk && !types.Identical(box.X.Type(), u.AssertedType) {
+				return false
+			}
+		case *ssa.BinOp:
+			other := u.X
+			if other == box {
+				other = u.Y
+			}
+			if c, ok := other.(*ssa.Const); !ok || !c.IsNil() || u.Op != token.EQL && u.Op != token.NEQ {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+type boxKey struct {
+	typ   types.Type
+	value string
+}
+
 func (e *emitter) makeInterface(x *ssa.MakeInterface) error {
 	t := x.X.Type()
+	// Register the concrete type in its declaring function even when the
+	// payload lives in a local or is initialized at module start.
+	var rec *typeRecord
+	if e.reflection != nil {
+		var err error
+		rec, err = e.reflectType(t, true)
+		if err != nil {
+			return err
+		}
+	}
+	if e.unboxed[x] {
+		return e.load(x.X)
+	}
+
 	kind, err := representation(t)
 	if err != nil {
 		return err
 	}
-	methods := e.interfaceMethods(t)
-	base := e.scratch()
+	var methods []*types.Selection
 	size := 16
-	if e.reflection == nil {
+	if rec == nil {
+		methods = e.interfaceMethods(t)
 		size += 24 + 16*len(methods)
 	}
+
+	// Constants have immutable payloads and no pointers into the heap.
+	// Build each box once in the module's relocatable literal segment.
+	if c, ok := x.X.(*ssa.Const); ok && c.Value != nil {
+		key := boxKey{types.Unalias(t), c.Value.ExactString()}
+		if e.constantBoxes == nil {
+			e.constantBoxes = make(map[boxKey]int)
+		}
+		off, found := e.constantBoxes[key]
+		if !found {
+			off = e.typeStorage(size)
+			init := emitter{program: e.program}
+			if err := init.writeBox(x.X, kind, rec, methods, func() { init.address(off) }); err != nil {
+				return err
+			}
+			e.typeInit = append(e.typeInit, init.Code...)
+			e.constantBoxes[key] = off
+		}
+		e.address(off)
+		return nil
+	}
+
+	if b, ok := types.Unalias(t).(*types.Basic); ok {
+		if id, ok := e.smallBoxes[b]; ok {
+			if err := e.load(x.X); err != nil {
+				return err
+			}
+			e.Code.Op(wasm.Call)
+			e.Code.Index(id)
+			return nil
+		}
+	}
+	return e.heapBox(x.X, kind, rec, methods, size)
+}
+
+func (e *emitter) heapBox(v ssa.Value, kind byte, rec *typeRecord, methods []*types.Selection, size int) error {
+	base := e.scratch()
 	e.i32(size)
 	e.helper("alloc")
 	e.local(wasm.LocalSet, base)
 	get := func() { e.local(wasm.LocalGet, base) }
+	if err := e.writeBox(v, kind, rec, methods, get); err != nil {
+		return err
+	}
+	get()
+	return nil
+}
+
+// Share one helper per numeric type instead of repeating both the
+// range check and heap fallback at every dynamic conversion site.
+// Reserve the helpers before assigning the module's user function IDs.
+func (p *program) prepareNumericBoxes(funcs []*ssa.Function) error {
+	for _, fn := range funcs {
+		for _, block := range fn.Blocks {
+			for _, i := range block.Instrs {
+				x, ok := i.(*ssa.MakeInterface)
+				if !ok {
+					continue
+				}
+				if _, ok := x.X.(*ssa.Const); ok {
+					continue
+				}
+				t, _ := types.Unalias(x.X.Type()).(*types.Basic)
+				if t != types.Typ[types.Int] && t != types.Typ[types.Float64] {
+					continue
+				}
+				if _, ok := p.smallBoxes[t]; ok || localInterface(x) {
+					continue
+				}
+				if p.smallBoxes == nil {
+					p.smallBoxes = make(map[*types.Basic]int)
+				}
+				e := emitter{program: p, locals: map[ssa.Value]int{x.X: 0}}
+				if err := e.numericBox(x.X, t); err != nil {
+					return err
+				}
+				p.smallBoxes[t] = len(p.module.Imports) + len(p.module.Functions)
+				p.module.Functions = append(p.module.Functions, e.Function)
+				if len(p.smallBoxes) == 2 {
+					return nil
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// The immutable table stores only exact values of unnamed basic types.
+// Aliases share their underlying type, but named types keep distinct boxes.
+func (e *emitter) numericBox(v ssa.Value, t *types.Basic) error {
+	const count = 16
+	kind, err := scalar(t)
+	if err != nil {
+		return err
+	}
+	e.Params = []byte{kind}
+	e.Results = []byte{wasm.I32}
+	rec, err := e.reflectType(t, true)
+	if err != nil {
+		return err
+	}
+	start := e.typeStorage(16 * count)
+	for i := range count {
+		box := start - 16*i
+		e.metaRef(box, box-8)
+		e.metaRef(box-4, rec.desc)
+		if t.Kind() == types.Float64 {
+			binary.LittleEndian.PutUint64(e.module.Data[^box+8:], math.Float64bits(float64(i)))
+		} else {
+			e.metaWord(box-8, i)
+		}
+	}
+	if err := e.load(v); err != nil {
+		return err
+	}
+	idx := e.scratch()
+	if t.Kind() == types.Float64 {
+		// Convert without trapping. The bitwise round trip rejects
+		// fractions, NaNs, infinities and negative zero.
+		e.Code.Op(wasm.TruncSat, 3) // i32.trunc_sat_f64_u
+		e.local(wasm.LocalTee, idx)
+		e.Code.Op(wasm.F64ConvertI32U, wasm.I64ReinterpretF64)
+		if err := e.load(v); err != nil {
+			return err
+		}
+		e.Code.Op(wasm.I64ReinterpretF64, wasm.I64Eq)
+		e.local(wasm.LocalGet, idx)
+	} else {
+		e.local(wasm.LocalTee, idx)
+	}
+	e.i32(count)
+	e.Code.Op(wasm.I32LtU)
+	if t.Kind() == types.Float64 {
+		e.Code.Op(wasm.I32And)
+	}
+	e.Code.Op(wasm.If, wasm.I32)
+	e.address(start)
+	e.local(wasm.LocalGet, idx)
+	e.i32(4)
+	e.Code.Op(wasm.I32Shl, wasm.I32Add, wasm.Else)
+	if err := e.heapBox(v, kind, rec, nil, 16); err != nil {
+		return err
+	}
+	e.Code.Op(wasm.End, wasm.End)
+	return nil
+}
+
+// Dynamic values have a two-word header pointing to an eight-byte SSA
+// payload and a descriptor. Modules with reflection share static type
+// records. The compact backend can keep a descriptor inline instead.
+func (e *emitter) writeBox(v ssa.Value, kind byte, rec *typeRecord, methods []*types.Selection, get func()) error {
 	get()
 	get()
 	e.i32(8)
 	e.Code.Op(wasm.I32Add)
 	e.Code.Mem(wasm.I32Store, 2, 0)
 	get()
-	if err := e.load(x.X); err != nil {
+	if err := e.load(v); err != nil {
 		return err
 	}
 	_, store, align := slotOps(kind)
 	e.Code.Mem(store, align, 8)
 	get()
-	if e.reflection != nil {
-		rec, err := e.reflectType(t, true)
-		if err != nil {
-			return err
-		}
+	if rec != nil {
 		e.address(rec.desc)
 	} else {
+		t := v.Type()
 		desc := func() { get(); e.i32(16); e.Code.Op(wasm.I32Add) }
 		if err := e.writeDescriptor(t, kind, methods, desc); err != nil {
 			return err
@@ -210,7 +398,6 @@ func (e *emitter) makeInterface(x *ssa.MakeInterface) error {
 		desc()
 	}
 	e.Code.Mem(wasm.I32Store, 2, 4)
-	get()
 	return nil
 }
 
@@ -409,6 +596,22 @@ func (e *emitter) typeAssert(x *ssa.TypeAssert) error {
 	if err != nil {
 		return err
 	}
+	if box, ok := x.X.(*ssa.MakeInterface); ok && e.unboxed[box] {
+		if !types.Identical(box.X.Type(), t) {
+			if err := e.assertionZero(t, kind); err != nil {
+				return err
+			}
+			e.i32(0)
+			return nil
+		}
+		if err := e.load(box); err != nil {
+			return err
+		}
+		if x.CommaOk {
+			e.i32(1)
+		}
+		return nil
+	}
 	desc, err := e.descriptor(x.X)
 	if err != nil {
 		return err
@@ -442,19 +645,23 @@ func (e *emitter) typeAssert(x *ssa.TypeAssert) error {
 	e.Code.Op(wasm.Else)
 	if !x.CommaOk {
 		e.assertionPanic(x, desc, target)
-	} else if aggregate(t) {
-		if err := e.load(ssa.NewConst(nil, t)); err != nil {
-			return err
-		}
-	} else {
-		e.i32(0)
-		load, _, align := slotOps(kind)
-		e.Code.Mem(load, align, 0)
+	} else if err := e.assertionZero(t, kind); err != nil {
+		return err
 	}
 	e.Code.Op(wasm.End)
 	if x.CommaOk {
 		e.local(wasm.LocalGet, ok)
 	}
+	return nil
+}
+
+func (e *emitter) assertionZero(t types.Type, kind byte) error {
+	if aggregate(t) {
+		return e.load(ssa.NewConst(nil, t))
+	}
+	e.i32(0)
+	load, _, align := slotOps(kind)
+	e.Code.Mem(load, align, 0)
 	return nil
 }
 
@@ -519,13 +726,37 @@ func (e *emitter) invoke(c *ssa.CallCommon) error {
 
 // Both equality and map lookup must use the same dynamic type rules.
 func (e *emitter) interfaceCompare(x *ssa.BinOp) error {
-	if err := e.load(x.X); err != nil {
-		return err
+	for _, v := range []ssa.Value{x.X, x.Y} {
+		if box, ok := v.(*ssa.MakeInterface); ok && e.unboxed[box] {
+			if x.Op == token.NEQ {
+				e.i32(1)
+			} else {
+				e.i32(0)
+			}
+			return nil
+		}
 	}
-	if err := e.load(x.Y); err != nil {
-		return err
+	// Comparing with nil examines only the dynamic descriptor. A
+	// boxed nil pointer is still a non-nil interface.
+	a, b := x.X, x.Y
+	if _, ok := a.(*ssa.Const); ok {
+		a, b = b, a
 	}
-	e.helper("interfaceEqual")
+	if c, ok := b.(*ssa.Const); ok && c.IsNil() {
+		if err := e.load(a); err != nil {
+			return err
+		}
+		e.Code.Mem(wasm.I32Load, 2, 4)
+		e.Code.Op(wasm.I32Eqz)
+	} else {
+		if err := e.load(x.X); err != nil {
+			return err
+		}
+		if err := e.load(x.Y); err != nil {
+			return err
+		}
+		e.helper("interfaceEqual")
+	}
 	if x.Op == token.NEQ {
 		e.Code.Op(wasm.I32Eqz)
 	}

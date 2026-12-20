@@ -19,6 +19,9 @@ import (
 )
 
 type program struct {
+	smallFrames               int // first fixed-size shadow frame helper in a linked host
+	smallBoxes                map[*types.Basic]int
+	constantBoxes             map[boxKey]int
 	hostSymbols               map[*types.Package][]string
 	validatedStorage          map[types.Type]int
 	fieldOffsets              map[*types.Struct][]int64
@@ -364,7 +367,26 @@ func (p *program) needsMemory(fn *ssa.Function) bool {
 
 func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 	p.module = m
+	// Only a linked host amortizes these helpers across multiple guests.
+	// Keep standalone and guest binaries on the compact runtime call.
+	if !p.guest && p.hostPath != "" {
+		p.smallFrames = len(m.Imports) + len(m.Functions)
+		for size := 4; size <= smallFrameLimit; size += 4 {
+			e := emitter{}
+			e.Results = []byte{wasm.I32}
+			e.Locals = []byte{wasm.I32}
+			e.smallFrame(size)
+			e.local(wasm.LocalGet, 0)
+			e.Code.Op(wasm.End)
+			m.Functions = append(m.Functions, e.Function)
+		}
+	}
 	funcs = p.prepareTrace(funcs)
+	if p.reflection != nil {
+		if err := p.prepareNumericBoxes(funcs); err != nil {
+			return err
+		}
+	}
 	for _, fn := range p.extern {
 		// A traced entry point may use a wrapper instead of re-exporting main.
 		m.Imports[p.indices[fn]].ReExport = p.exports[fn] != ""
