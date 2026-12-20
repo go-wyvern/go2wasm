@@ -231,6 +231,35 @@ func TestHeapFreeClasses(t *testing.T) {
 	}
 }
 
+func TestNestedDispatch(t *testing.T) {
+	testHeap(t, 8)
+	q1, q2 := alloc(QueueBytes), alloc(QueueBytes)
+	store(Owner, q1)
+	store(enqueue(1, Once), Named|1)
+	store(Owner, q2)
+	store(enqueue(2, Once), Named|2)
+	store(Owner, 0)
+	t.Cleanup(func() { invokeEvent = nil })
+	invokeEvent = func(index uint32) {
+		switch index {
+		case 1:
+			outer := load(ActiveTask)
+			expectTrap(t, func() { runTasks(q1, 1) })
+			runTasks(q2, 2)
+			if load(ActiveTask) != outer || load(Owner) != q1 {
+				t.Fatal("outer task was not restored")
+			}
+		case 2:
+			expectTrap(t, func() { runTasks(q1, 1) })
+			expectTrap(t, func() { runTasks(q2, 2) })
+		}
+	}
+	runTasks(q1, 1)
+	if load(q1) != 0 || load(q2) != 0 || load(Owner) != 0 || load(ActiveTask) != 0 {
+		t.Fatal("nested dispatch retained a completed task")
+	}
+}
+
 func TestGuestContinuationLifetime(t *testing.T) {
 	testHeap(t, 8)
 	// Simulate an older v4 emitter that copies its locals out of a

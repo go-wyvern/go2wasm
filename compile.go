@@ -28,7 +28,7 @@ func (e *Engine) CompileFiles(files map[string][]byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return emit(pkg, linker.Contract{}, e.GOROOT != "")
+	return emit(pkg, nil, linker.Contract{}, e.GOROOT != "")
 }
 
 // CompileHost builds an independent host with a versioned public API.
@@ -41,17 +41,38 @@ func (e *Engine) CompileHost(files map[string][]byte) ([]byte, error) {
 	if path == "" {
 		path = linker.Host
 	}
-	if err := module.CheckImportPath(path); err != nil {
-		return nil, err
-	}
-	if path == "runtime" || path == frontend.EventPath {
-		return nil, fmt.Errorf("reserved host path %q", path)
-	}
-	api, err := frontend.HostAPIFor(pkg, path)
+	return emitHost(pkg, pkg, path)
+}
+
+// CompileHostPackage builds an application host exposing one of its imported
+// packages to guests. The application must import path directly or transitively.
+// Exported application functions remain callable from Wasm, but only the
+// selected package determines the guest ABI. Their export names must be disjoint.
+// Use a guest Engine without a source override for path when compiling scripts.
+func (e *Engine) CompileHostPackage(files map[string][]byte, path string) ([]byte, error) {
+	root, err := frontend.BuildPackage(files, e.Packages, "", "")
 	if err != nil {
 		return nil, err
 	}
-	return emit(pkg, linker.NewHost(path, api), false)
+	public := root.Prog.ImportedPackage(path)
+	if public == nil {
+		return nil, fmt.Errorf("host does not import package %q", path)
+	}
+	return emitHost(root, public, path)
+}
+
+func emitHost(root, public *ssa.Package, path string) ([]byte, error) {
+	if err := module.CheckImportPath(path); err != nil {
+		return nil, err
+	}
+	if path == "runtime" || path == frontend.EventPath || path == frontend.ConsolePath || path == "unsafe" {
+		return nil, fmt.Errorf("reserved host path %q", path)
+	}
+	api, err := frontend.HostAPIFor(public, path)
+	if err != nil {
+		return nil, err
+	}
+	return emit(root, public, linker.NewHost(path, api), false)
 }
 
 // CompileGuest checks imports of the Go package declared by the saved host.
@@ -90,7 +111,7 @@ func (e *Engine) PrepareGuest(host []byte, imports ...string) (func(map[string][
 		if err != nil {
 			return nil, err
 		}
-		return emit(pkg, c.Guest(), false)
+		return emit(pkg, nil, c.Guest(), false)
 	}, nil
 }
 
@@ -115,7 +136,7 @@ func (e *Engine) PrepareGuests(host []byte, imports ...string) (func(map[string]
 		if err != nil {
 			return nil, err
 		}
-		return emit(pkg, c.Guest(), false)
+		return emit(pkg, nil, c.Guest(), false)
 	}, nil
 }
 
@@ -125,8 +146,8 @@ func HostImportPath(host []byte) (string, error) {
 	return c.Path, err
 }
 
-func emit(pkg *ssa.Package, c linker.Contract, mountRoot bool) ([]byte, error) {
-	module, err := codegen.Lower(pkg, c, mountRoot)
+func emit(pkg, public *ssa.Package, c linker.Contract, mountRoot bool) ([]byte, error) {
+	module, err := codegen.Lower(pkg, public, c, mountRoot)
 	if err != nil {
 		return nil, err
 	}

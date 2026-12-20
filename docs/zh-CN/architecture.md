@@ -15,7 +15,7 @@
 ```text
 go2wasm/
 ├── go2wasm.go          Engine 和 New
-├── compile.go          Compile、CompileFiles、CompileHost、CompileGuest
+├── compile.go          Compile、CompileFiles、CompileHost、CompileHostPackage、CompileGuest
 ├── link.go             Host 与 Guest 的加载、调用、事件派发和卸载
 ├── run.go              Run 和 Call
 ├── cmd/go2wasm/        命令入口、文件筛选与结果输出
@@ -66,7 +66,7 @@ CLI 和浏览器使用 `internal/stdlib` 内嵌的 Go 1.26.0 可移植源码。G
 
 CLI 对目录按 `js/wasm` 构建条件筛选文件并关闭 cgo。单个文件输入只包含指定文件。CLI 从入口目录向上查找最近的 `go.mod`，按当前模块和本地 `replace` 查找依赖，再查找 `vendor`、`GOROOT` 和 `GOPATH` 下的源码。整个过程离线进行。可找到源码的包仍需符合编译器支持的 Go 子集。
 
-SDK 调用方自行选择文件。`engine.Packages[导入路径][文件名]` 存放依赖源码，入口包的文件直接交给 `CompileFiles`、`CompileHost` 或 `CompileGuest`。编译器在一次编译内复用按导入路径检查过的包，遇到缺少源码或循环导入时返回错误。`runtime.GC`、`runtime.Gosched`、事件运行时和宿主声明由编译器提供。
+SDK 调用方自行选择文件。`engine.Packages[导入路径][文件名]` 存放依赖源码，入口包的文件直接交给 `CompileFiles`、`CompileHost`、`CompileHostPackage` 或 `CompileGuest`。编译器在一次编译内复用按导入路径检查过的包，遇到缺少源码或循环导入时返回错误。`runtime.GC`、`runtime.Gosched`、事件运行时和宿主声明由编译器提供。
 
 前端在内存里调用 `go/parser`、`go/types` 和 `golang.org/x/tools/go/ssa`。目标数据模型规定 `int` 和 `uint` 为 32 位，常量检查也遵守这一约定。构建标签决定哪些文件参与编译，类型布局单独定义。模块边界建议用明确位宽的类型。
 
@@ -115,9 +115,9 @@ Compile / CompileFiles → Wasm 字节 → 保存到文件
 
 独立模块导出 Go 的公开函数和主包入口，仅在使用下方可选服务时需要 Wasm 导入。纯标量示例无需线性内存。需要内存时，编译器使用同一条 Go SSA 管线编译内置的 `internal/runtime` 源码，缓存生成的运行时函数，随程序一起写入模块。默认由 Wasm 启动函数先初始化堆，再执行包变量初始化和 `init`，每个实例只执行一次。
 
-### 独立模块的可选宿主服务
+### 可选宿主服务
 
-编译器根据可达代码生成导入，同一程序可以组合使用多项服务。编译器按导入函数数量缓存运行时代码，避免复用偏移量不同的函数索引。这些服务仅用于独立模块，Host / Guest 仍使用 v4 链接协议。
+编译器根据可达代码生成导入，同一程序可以组合使用多项服务。编译器按导入函数数量缓存运行时代码，避免复用偏移量不同的函数索引。v4 宿主可以使用 JavaScript，客体通过宿主 API 调用。随机字节和 GOROOT 挂载仅支持独立模块。
 
 **随机字节**由宿主通过 `go2wasm.random.fill(ptr, size)` 提供。原生端调用 Go 的 `crypto/rand.Read`。浏览器 Worker 使用 Web Crypto 的 `getRandomValues`，每次最多填充 65,536 字节，无需开启 `javascript: true`。SDK 在实例化后调用 `__go2wasm_start`，因此包初始化时也能请求随机数。随机源不可用或读取失败时，程序停止执行。自定义宿主必须填满实例导出内存中的整个请求范围，否则必须触发陷阱。
 
@@ -126,6 +126,16 @@ Compile / CompileFiles → Wasm 字节 → 保存到文件
 **同步 JavaScript 调用**。`go2wasm.js.call` 以句柄传递值。SDK 实例化模块后调用 `__go2wasm_start`，让包初始化代码也可以访问实例内存，并通过 `__go2wasm_js_callback` 同步回调 Go。用完 `js.Func` 后应调用 `Release`。值句柄随实例销毁，每个实例最多 2²⁰ 个。当前不提供 Node.js 事件循环。
 
 原生 CLI 和 Go SDK 使用独立的纯 Go goja 环境，未注入文件、进程或网络 API。浏览器 Web SDK 默认关闭 JavaScript 访问。**只对可信代码设置 `javascript: true`**。`js.Global()` 指向执行 Worker 的全局对象，能访问网络 API，不能直接操作页面 DOM。站点的内容安全策略可能禁止 `Function` 动态构造。
+
+通过 `run({host, wasm, javascript: true})` 为执行 Worker 中的宿主启用桥接。如果应用需要直接处理浏览器事件，可以在当前环境加载可信宿主。在 Window 中加载会让宿主获得页面 DOM 访问权限。`instantiateHost` 接受宿主字节或编译后的 `WebAssembly.Module`，执行一次包初始化，调用方自行决定调用哪个入口。
+
+```js
+const {instantiateHost} = await import("./javascript.js")
+const host = await instantiateHost(hostBytes, {javascript: true})
+const {instance: guest} = await WebAssembly.instantiate(guestBytes, {host: host.exports})
+```
+
+`js.FuncOf` 回调同步执行。回调启动的 goroutine 需要调用 `host.exports.__go2wasm_dispatch(id, value)` 推进宿主队列，或调用 `guest.exports.__go2wasm_dispatch(id, value)` 推进客体队列。事件处理函数可以通过 JavaScript 派发到另一个队列。递归进入或卸载正在执行的队列会触发陷阱。销毁模块前应移除事件监听器并释放回调。
 
 在在线编辑器的浏览器控制台运行以下示例。第一次从源码编译，第二次直接复用 Wasm，两次都通过 JavaScript 回调 Go 得到 `42`。
 
@@ -311,6 +321,23 @@ Host 和每个 Guest 都有各自的 Wasm 实例。所有实例引用同一个 `
 
 **从 ABI v1、v2 或 v3 升级时，请同时重新构建宿主和脚本。** 仅修改函数体可保持 ABI v4 契约不变。旧版独立 Wasm 无需重建。宿主公开声明中的命名类型应在宿主包内定义，不能直接引用其他源码包的命名类型。
 
+### 在宿主应用中选择一个包供脚本导入
+
+`CompileHost` 向脚本公开入口包。宿主应用还需要提供浏览器等环境调用的入口时，可以用 `CompileHostPackage` 选择一个直接或间接导入的包。假设宿主应用导入了 `example.org/stage`，以下代码将它作为脚本可以使用的接口。
+
+```go
+const path = "example.org/stage"
+builder := go2wasm.New()
+builder.Packages = map[string]map[string][]byte{path: stageFiles}
+host, err := builder.CompileHostPackage(appFiles, path)
+if err != nil {
+    return err
+}
+guest, err := go2wasm.New().CompileGuest(scriptFiles, host)
+```
+
+应用和脚本共享该包初始化后的状态。入口包的导出函数仍可从 Wasm 调用，函数名须与所选包的导出函数区分开。只有所选包决定脚本可见的声明、契约指纹和公开回调顺序。只要该包的接口和函数表布局保持一致，原有脚本无需重新编译。编译脚本时应从宿主读取该包的声明，避免在 `Packages` 中重复提供该路径的源码。
+
 ### 回调如何等待事件
 
 1. 应用为每类事件约定一个 `uint32` 编号和一个 `float64` 值。内置包 `github.com/go-wyvern/go2wasm/event` 提供一次性注册 `Once(id, f)`、持续注册 `On(id, f)` 和等待操作 `Wait(id)`。宿主与各脚本有各自的事件队列。
@@ -456,7 +483,8 @@ b.__go2wasm_close()
 
 ### 运行边界
 
-- 一组实例共用 256 MiB 线性内存上限。最多同时加载 63 个 Guest。默认每个模块有 255 个可用函数槽，宿主公开函数和方法也占表槽。大型脚本可以用 `go build -tags go2wasm_wide ./cmd/go2wasm` 构建编译器，再用它编译 Host 和 Guest。此时每个模块有 4,095 个可用函数槽，整组预留 262,144 个表项。两种布局不能混用。
+- 宿主与脚本共用 256 MiB 线性内存上限。函数表默认分为 64 组，每组 256 个槽位。每个脚本占一组，可用 255 个槽位。宿主使用第一组，并按公开函数、方法和内部回调的数量连续预留更多组。例如，宿主需要 256 个回调槽位时会占用两组，剩下的空间可同时加载 62 个脚本。编译器至少会为脚本留出一组。
+- 大型脚本可以用 `go build -tags go2wasm_wide ./cmd/go2wasm` 构建编译器，再用它编译 Host 和 Guest。此时每组有 4,096 个槽位，每个脚本可用 4,095 个，共享函数表预留 262,144 个表项。两种布局不能混用。
 - Go SDK 串行执行调用、加载和卸载。导入不兼容时原宿主仍可用。执行陷阱或运行中的调用被取消时，SDK 会关闭整组实例。直接使用浏览器 API 时，发生陷阱后应主动丢弃整组实例。
 - Go SDK 会复用最近卸载的相同 Wasm 实例，重新分配全局区并执行初始化。wazero 1.10.1 会为函数表保留参与过的实例引用。频繁替换为不同的二进制时，Go 进程内存可能增长到关闭宿主为止。线性内存统计不包括引擎本身。
 

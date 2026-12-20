@@ -203,6 +203,15 @@ func (p *program) start(m *wasm.Module, end int, memory bool) {
 	}
 	e.linkTrace()
 	e.Code = append(e.Code, p.typeInit...)
+	// Keep the original table encoding for guests. Reserve any extra
+	// groups occupied by host callbacks before running package initializers.
+	if p.hostPath != "" && !p.guest {
+		for group := 1; group <= len(m.Declared)/runtime.GroupSize; group++ {
+			e.i32(runtime.RegistryBase + (group-1)*runtime.RegistryStride)
+			e.i32(runtime.HostReservation)
+			e.Code.Mem(wasm.I32Store, 2, 0)
+		}
+	}
 	for i, id := range m.Declared {
 		e.tableIndex(i + 1)
 		e.Code.Op(wasm.RefFunc)
@@ -339,6 +348,8 @@ func (e *emitter) tableHandle(id int) error {
 		limit := runtime.GroupSize
 		if e.hostPath == "" {
 			limit = e.module.TableSize
+		} else if !e.guest {
+			limit = runtime.TableSize - runtime.GroupSize // leave room for a guest
 		}
 		if i+1 >= limit {
 			return fmt.Errorf("too many callbacks in one module")

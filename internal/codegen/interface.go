@@ -29,12 +29,11 @@ func (k *interfaceKey) path(pkg *types.Package) string {
 	if pkg == nil {
 		return ""
 	}
-	if pkg == k.root.Pkg {
-		if k.guest {
-			k.local = true
-		} else if k.hostPath != "" {
-			return k.hostPath
-		}
+	if k.hostAPI != nil && pkg == k.hostAPI.Pkg {
+		return k.hostPath
+	}
+	if k.guest && pkg == k.root.Pkg {
+		k.local = true
 	}
 	return pkg.Path()
 }

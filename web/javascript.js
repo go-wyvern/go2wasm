@@ -1,11 +1,34 @@
-// syscall/js bridge for a single explicitly enabled, standalone instance.
-// Handles stay valid until the Worker stops. Interning also preserves the
+// Instantiate one linked host in the current realm (Window or Worker).
+// Explicitly enabling syscall/js gives the host access to this realm's global
+// object. Initialize packages once, after its memory is available to imports.
+// The caller controls the main entry point and when to attach guests.
+export async function instantiateHost(input, { javascript = false } = {}) {
+  // A module compiled by a parent window has a different prototype.
+  const module = Object.prototype.toString.call(input) === '[object WebAssembly.Module]'
+    ? input : await WebAssembly.compile(input)
+  const [section] = WebAssembly.Module.customSections(module, 'go2wasm.link')
+  const contract = section && JSON.parse(new TextDecoder().decode(section))
+  if (contract?.kind !== 'host' || contract.version !== 4) throw new Error('Expected a go2wasm ABI v4 host')
+  const imports = {}
+  const requiresJS = WebAssembly.Module.imports(module).some(i => i.module === 'go2wasm.js')
+  let instance
+  if (requiresJS) {
+    if (javascript !== true) throw new Error('syscall/js requires javascript: true for trusted programs')
+    imports['go2wasm.js'] = javascriptImports(() => instance.exports)
+  }
+  instance = await WebAssembly.instantiate(module, imports)
+  if (requiresJS) instance.exports.__go2wasm_start()
+  return instance
+}
+
+// syscall/js bridge for one standalone or host instance.
+// Handles stay valid for its lifetime. Interning also preserves the
 // identity of objects and functions across nested Go ↔ JavaScript calls.
 export function javascriptImports(instance) {
   const values = [undefined, null, globalThis, true, false]
   const handles = new Map(values.map((value, id) => [value, id]))
   const callbacks = new Map()
-  let trap
+  let trap, callbackArgs
   const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
   const encoder = new TextEncoder()
   const negativeZero = Symbol()
@@ -22,6 +45,7 @@ export function javascriptImports(instance) {
   }
 
   function load(id) {
+    if (id === limit && callbackArgs) return callbackArgs
     if (id >= values.length) throw new RangeError('Invalid syscall/js handle')
     return values[id]
   }
@@ -44,14 +68,20 @@ export function javascriptImports(instance) {
       if (callbacks.get(id) !== invoke) throw new Error('Call to released Go function')
       if (trap) throw trap
       const receiver = save(this)
-      const argv = save(args)
+      // syscall/js.dispatch copies its private argument vector to []Value.
+      // Borrow a slot for the vector, keeping only the individual values
+      // interned. This also works for nested synchronous callbacks.
+      const previous = callbackArgs
+      callbackArgs = args
       try {
-        return load(instance().__go2wasm_js_callback(id, receiver, argv) >>> 0)
+        return load(instance().__go2wasm_js_callback(id, receiver, limit) >>> 0)
       } catch (error) {
-        // The guest can no longer resume safely, even if application JS
+        // The module can no longer resume safely, even if application JS
         // catches this exception before returning to the caller.
         trap = error
         throw error
+      } finally {
+        callbackArgs = previous
       }
     }
     callbacks.set(id, invoke)

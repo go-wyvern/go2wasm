@@ -57,6 +57,65 @@ func Wide(n int64) int64 {f:=host.Transform(); return f(n)}
 func main() {}
 `
 
+func TestHostJavaScript(t *testing.T) {
+	e := New()
+	host, err := e.CompileHost(map[string][]byte{"host.go": []byte(`package host
+import ("syscall/js"; "runtime")
+var total=js.Global().Get("Number").Invoke("40").Int()
+var cb=js.FuncOf(func(this js.Value, args []js.Value) any {
+	total+=args[0].Int()
+	return total
+})
+func Plus(v int32) int32 { runtime.GC(); return int32(cb.Invoke(v).Int()) }
+func Spin() { js.Global().Get("Function").New("for(;;){}").Invoke() }
+`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.CompileGuest(map[string][]byte{"bad.go": []byte(`package main
+import "syscall/js"
+func main() { js.Global().Call("alert") }
+`)}, host)
+	if err == nil || !strings.Contains(err.Error(), "syscall/js requires") {
+		t.Fatalf("direct guest syscall/js import: %v", err)
+	}
+	guest, err := e.CompileGuest(map[string][]byte{"guest.go": []byte(`package main
+import "host"
+func Step(v int32) int32 { return host.Plus(v) }
+func main() {}
+`)}, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stdruntime.GOOS == "js" {
+		return // The browser SDK uses its own JavaScript bridge.
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	h, err := e.NewHost(ctx, host)
+	cancel() // The registered callback must outlive its initial context.
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(t.Context())
+	for _, want := range []uint64{42, 44} {
+		g, err := h.Load(t.Context(), guest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := g.Call(t.Context(), "Step", 2); err != nil || len(got) != 1 || got[0] != want {
+			t.Fatalf("callback returned %v, %v; want %d", got, err, want)
+		}
+		if err := g.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel = context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := h.Call(ctx, "Spin"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("JS cancellation: %v", err)
+	}
+}
+
 // The dynamic value belongs to the host even if a guest constructed the
 // interface. Its pointer-to-value and promoted method wrappers must too.
 func TestLinkHostInterfaceAfterUnload(t *testing.T) {
@@ -528,6 +587,53 @@ var bias int32
 	if _, err := e.CompileGuest(files(src.String()), host); err == nil || !strings.Contains(err.Error(), "too many callbacks") {
 		t.Fatalf("expected callback limit, got %v", err)
 	}
+}
+
+// Fill the first two host slots that a guest would otherwise claim. A
+// guest must be able to pass both host callbacks and its own to the host.
+func TestLinkLargeHost(t *testing.T) {
+	var src strings.Builder
+	src.WriteString(`package host
+func Invoke(f func() int32) int32 {return f()}
+func Private() int32 {return Invoke(func() int32 {return 9})}
+`)
+	const n = runtime.GroupSize
+	for i := 1; i <= n+1; i++ {
+		fmt.Fprintf(&src, "func F%05d() int32 {return %d}\n", i, i)
+	}
+	e := New()
+	host, err := e.CompileHost(files(src.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := e.CompileGuest(files(fmt.Sprintf(`package main
+import "host"
+var count int32
+func Step() int32 {
+	return host.Invoke(host.F%05d) + host.Invoke(host.F%05d) +
+		host.Invoke(func() int32 {count++;return count})
+}
+`, n, n+1)), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, host)
+	first := loadGuest(t, h, guest)
+	checkCall(t, first, "Step", 2*n+2)
+	other := loadGuest(t, h, guest)
+	for i := 2; i < runtime.MaxGuests-1; i++ {
+		loadGuest(t, h, guest)
+	}
+	if _, err := h.Load(t.Context(), guest); err == nil || !strings.Contains(err.Error(), "guest limit") {
+		t.Fatalf("reserved group counted as free: %v", err)
+	}
+	checkCall(t, first, "Step", 2*n+3)
+	if err := first.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkCall(t, h, "Private", 9)
+	checkCall(t, loadGuest(t, h, guest), "Step", 2*n+2)
+	checkCall(t, other, "Step", 2*n+2)
 }
 
 func TestLinkGroupSizeContract(t *testing.T) {
@@ -1499,6 +1605,8 @@ func TestLinkConstantTables(t *testing.T) {
 	const src = `package main
 import "runtime"
 type pair [2]int16
+type keyed struct { A,B,C uint16 }
+var sparseRows = [4]keyed{1:{A:0xbad, C:0xcafe}, 3:{B:0x8123}}
 type row struct { Tag byte; Wide uint64; Delta pair; Valid bool }
 var rows = []row{
     {7,0xfedcba9876543210,pair{-1, 0x1234},true},
@@ -1511,7 +1619,7 @@ func Check() bool {
     a[0]++
     c := makeTable()
     runtime.GC()
-    return a[0] == 0x12345679 && b[0] == 0x12345678 && c[0] == b[0] && &c[0] != &b[0] &&
+    return sparseRows[0]==(keyed{}) && sparseRows[1].B==0 && sparseRows[1].C==0xcafe && sparseRows[3].B==0x8123 && a[0] == 0x12345679 && b[0] == 0x12345678 && c[0] == b[0] && &c[0] != &b[0] &&
         rows[0].Valid && rows[0].Delta[0] == -1 && rows[0].Delta[1] == 0x1234 &&
         rows[1].Tag == 9 && rows[1].Wide == 0x123456789abcdef0 && !rows[1].Valid
 }
@@ -1541,8 +1649,9 @@ func Fallback() bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Confirm both kinds of literals are packed, including struct padding.
+	// Confirm all kinds of literals are packed, including struct padding.
 	for _, pattern := range [][]byte{
+		{0xad, 0x0b, 0, 0, 0xfe, 0xca, 0, 0, 0, 0, 0, 0, 0, 0, 0x23, 0x81},
 		{0x78, 0x56, 0x34, 0x12, 0xf0, 0xde, 0xbc, 0x9a, 0x98, 0xba, 0xdc, 0xfe, 0x10, 0x32, 0x54, 0x76},
 		{7, 0, 0, 0, 0, 0, 0, 0, 0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe, 0xff, 0xff, 0x34, 0x12, 1, 0, 0, 0, 9},
 	} {
@@ -1743,5 +1852,100 @@ func Store() bool { host.Save("guest literal");return true }
 			t.Fatal(err)
 		}
 		checkCall(t, h, "Check", 1)
+	}
+}
+
+// The application and the exposed service share one implementation. Extra
+// entry points cannot renumber callbacks or change the ABI of existing guests.
+func TestCompileHostPackage(t *testing.T) {
+	const path = "example.org/service"
+	const service = `package service
+type Cell struct{ N int32 }
+func (c Cell) Value() int32 {return c.N}
+type Wrapper struct{ Cell }
+type Reader interface{ Value() int32 }
+var saved Reader
+var total int32 = 10
+func Save(r Reader){saved=r}
+func Read() int32 {return saved.Value()}
+func Box() any {return &Cell{N:40}}
+func Bump(n int32) int32 {total+=n;return total}
+func Apply(f func(int32) int32, n int32) int32 {return f(n)}
+`
+	const script = `package main
+import "example.org/service"
+func Step() int32 {return service.Apply(service.Bump,2)}
+func Pin(){service.Save(service.Box().(*service.Cell))}
+func Promote(){service.Save(&service.Wrapper{Cell:service.Cell{N:42}})}
+`
+	const app = `package main
+import "example.org/service"
+type Cell struct{ N int32 }
+func (c Cell) Value() int32 {return -1}
+func init(){service.Bump(2)}
+func Advance() int32 {return service.Bump(3)}
+func Distinct() bool {_,ok:=service.Box().(*Cell);return !ok}
+`
+	e := New()
+	e.HostPath = path
+	original, err := e.CompileHost(files(service))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := e.CompileGuest(files(script), original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	builder := New()
+	builder.Packages = map[string]map[string][]byte{path: files(service)}
+	merged, err := builder.CompileHostPackage(files(app), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.CompileGuest(files(`package main
+import "example.org/service"
+func main(){service.Advance()}`), merged); err == nil {
+		t.Fatal("application entry point visible through service")
+	}
+	h := openHost(t, merged)
+	checkCall(t, h, "Distinct", 1)
+	checkCall(t, h, "Advance", 15)
+	g := loadGuest(t, h, guest)
+	checkCall(t, g, "Step", 17)
+	if _, err := g.Call(t.Context(), "Pin"); err != nil {
+		t.Fatal(err)
+	}
+	checkCall(t, h, "Read", 40)
+	if _, err := g.Call(t.Context(), "Promote"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkCall(t, h, "Read", 42)
+}
+
+func TestCompileHostPackageSelection(t *testing.T) {
+	const path = "example.org/service"
+	e := New()
+	e.Packages = map[string]map[string][]byte{
+		path: files(`package service
+func Value() int32 {return 42}`),
+		"bridge": files(`package bridge
+import _ "example.org/service"`),
+	}
+	merged, err := e.CompileHostPackage(files(`package main
+import _ "bridge"`), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkCall(t, openHost(t, merged), "Value", 42)
+	if _, err := e.CompileHostPackage(files(`package main`), path); err == nil {
+		t.Fatal("selected an unused package")
+	}
+	if _, err := e.CompileHostPackage(files(`package main
+import _ "example.org/service"
+func Value() {}`), path); err == nil || !strings.Contains(err.Error(), `duplicate host export "Value"`) {
+		t.Fatalf("unexpected name collision result: %v", err)
 	}
 }

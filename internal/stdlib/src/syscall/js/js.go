@@ -1,7 +1,7 @@
 //go:build ignore
 
-// Package js implements the synchronous syscall/js API for a standalone
-// module. Handles belong to one JS realm for the lifetime of its instance.
+// Package js implements the synchronous syscall/js API for standalone
+// and host modules. Handles belong to one JS realm for the life of an instance.
 package js
 
 import (

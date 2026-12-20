@@ -187,7 +187,7 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 			// A dependency contributes its initializer and the functions
 			// reachable from SSA operands, including methods used via
 			// interfaces. Its other exports are not Wasm entry points.
-			if pkg != p.root && name != "init" {
+			if pkg != p.root && pkg != p.hostAPI && name != "init" {
 				continue
 			}
 			switch m := pkg.Members[name].(type) {
@@ -205,7 +205,7 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 					p.inits = append(p.inits, m)
 				}
 				add(m)
-				if pkg == p.root && isExport(m) {
+				if (pkg == p.root || pkg == p.hostAPI) && isExport(m) {
 					p.exports[m] = name
 				}
 			case *ssa.Type:
@@ -213,7 +213,7 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 				if !ok || types.IsInterface(n) || n.TypeParams().Len() != 0 {
 					continue
 				}
-				if pkg == p.root && p.hostPath != "" && !p.guest {
+				if pkg == p.hostAPI {
 					adapters(n, func(name string, sel *types.Selection) {
 						f := pkg.Prog.MethodValue(sel)
 						add(f)
@@ -227,7 +227,7 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 					}
 					f := pkg.Prog.FuncValue(method)
 					add(f)
-					if pkg == p.root && p.hostPath != "" && !p.guest && method.Exported() {
+					if pkg == p.hostAPI && method.Exported() {
 						p.exports[f] = symbol(method)
 					}
 				}

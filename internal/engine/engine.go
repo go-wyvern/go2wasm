@@ -68,11 +68,11 @@ func CallWithRoot(ctx context.Context, out io.Writer, root string, module []byte
 	}
 	cfg := wazero.NewModuleConfig().WithStartFunctions()
 	if js {
-		cleanup, err := InstallJS(ctx, rt)
+		activate, err := InstallJS(ctx, rt)
 		if err != nil {
 			return nil, err
 		}
-		defer cleanup()
+		defer activate(ctx)()
 	}
 	if random {
 		if _, err := rt.NewHostModuleBuilder(wasm.RandomModule).NewFunctionBuilder().

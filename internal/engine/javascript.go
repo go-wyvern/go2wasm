@@ -16,9 +16,10 @@ import (
 	"github.com/tetratelabs/wazero/api"
 )
 
-// InstallJS gives one standalone instance its own ECMAScript realm.
+// InstallJS gives one standalone or host instance its own ECMAScript realm.
+// Activate it for each top-level call with the context of that invocation.
 // No Go objects or host capabilities are published on the global object.
-func InstallJS(ctx context.Context, rt wazero.Runtime) (func(), error) {
+func InstallJS(ctx context.Context, rt wazero.Runtime) (func(context.Context) func(), error) {
 	vm := goja.New()
 	vm.SetParserOptions(parser.WithDisableSourceMaps)
 	vm.SetMaxCallStackSize(1024)
@@ -46,11 +47,33 @@ func InstallJS(ctx context.Context, rt wazero.Runtime) (func(), error) {
 	}
 	// wazero can interrupt Wasm, but an active JavaScript call runs inside
 	// the host until it returns or the JS engine receives an interrupt.
-	stop := context.AfterFunc(ctx, func() { vm.Interrupt(ctx.Err()) })
-	return func() { stop() }, nil
+	return func(ctx context.Context) func() {
+		js.ctx = ctx
+		if ctx.Done() == nil {
+			return func() { js.ctx = nil }
+		}
+		done := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() {
+			vm.Interrupt(ctx.Err())
+			close(done)
+		})
+		return func() {
+			if !stop() {
+				// If cancellation raced with normal completion, never
+				// deliver a stale interrupt to the next host call.
+				<-done
+				vm.ClearInterrupt()
+			}
+			js.ctx = nil
+		}
+	}, nil
 }
 
+const jsHandleLimit = 1 << 20
+
 type jsRealm struct {
+	callbackArgs  goja.Value
+	ctx           context.Context // current entry, not the one that registered a callback
 	vm            *goja.Runtime
 	stringify     goja.Callable
 	get, set, del goja.Callable
@@ -77,7 +100,7 @@ func (j *jsRealm) ref(v goja.Value) uint32 {
 	if id, ok := j.ids[key]; ok && j.refs[id].SameAs(v) {
 		return id
 	}
-	if len(j.refs) >= 1<<20 {
+	if len(j.refs) >= jsHandleLimit {
 		panic("syscall/js: reference table full")
 	}
 	id := uint32(len(j.refs))
@@ -87,6 +110,9 @@ func (j *jsRealm) ref(v goja.Value) uint32 {
 }
 
 func (j *jsRealm) value(id uint32) goja.Value {
+	if id == jsHandleLimit && j.callbackArgs != nil {
+		return j.callbackArgs
+	}
 	if id >= uint32(len(j.refs)) {
 		panic("syscall/js: invalid reference")
 	}
@@ -121,7 +147,7 @@ func (j *jsRealm) args(m api.Module, ptr, n uint32) []goja.Value {
 	return args
 }
 
-func (j *jsRealm) callback(ctx context.Context, m api.Module, id uint32) uint32 {
+func (j *jsRealm) callback(m api.Module, id uint32) uint32 {
 	var fn *goja.Object
 	fn = j.vm.ToValue(func(call goja.FunctionCall) goja.Value {
 		if j.callbacks[id] != fn {
@@ -137,7 +163,12 @@ func (j *jsRealm) callback(ctx context.Context, m api.Module, id uint32) uint32 
 		if dispatch == nil {
 			panic("syscall/js: missing callback export")
 		}
-		res, err := dispatch.Call(ctx, uint64(id), uint64(j.ref(call.This)), uint64(j.ref(j.vm.NewArray(items...))))
+		// The private argument array never escapes syscall/js.dispatch.
+		// Borrow a handle until return, including across nested callbacks.
+		prev := j.callbackArgs
+		j.callbackArgs = j.vm.NewArray(items...)
+		defer func() { j.callbackArgs = prev }()
+		res, err := dispatch.Call(j.ctx, uint64(id), uint64(j.ref(call.This)), jsHandleLimit)
 		if err != nil {
 			panic(err)
 		}
@@ -152,9 +183,9 @@ func (j *jsRealm) callback(ctx context.Context, m api.Module, id uint32) uint32 
 
 // Exceptions thrown by JS are returned as tagged references for js.Error.
 // Keep Wasm traps, os.Exit and context cancellation on the engine error path.
-func (j *jsRealm) call(ctx context.Context, m api.Module, op, a, b, c, d uint32) (result uint32) {
+func (j *jsRealm) call(_ context.Context, m api.Module, op, a, b, c, d uint32) (result uint32) {
 	if ex := j.vm.Try(func() {
-		result = j.dispatch(ctx, m, op, a, b, c, d)
+		result = j.dispatch(m, op, a, b, c, d)
 	}); ex != nil {
 		return 1<<31 | j.ref(ex.Value())
 	}
@@ -220,7 +251,7 @@ func (j *jsRealm) bytes(id uint32) []byte {
 }
 
 // The opcode order is shared with the bundled syscall/js package.
-func (j *jsRealm) dispatch(ctx context.Context, m api.Module, op, a, b, c, d uint32) uint32 {
+func (j *jsRealm) dispatch(m api.Module, op, a, b, c, d uint32) uint32 {
 	switch op {
 	case 1: // string from UTF-8
 		return j.ref(j.vm.ToValue(string(jsBytes(m, a, b))))
@@ -261,7 +292,7 @@ func (j *jsRealm) dispatch(ctx context.Context, m api.Module, op, a, b, c, d uin
 		fn := jsApply(j.get, goja.Undefined(), this, j.value(b))
 		return j.invoke(fn, this, j.args(m, c, d))
 	case 12: // FuncOf
-		return j.callback(ctx, m, a)
+		return j.callback(m, a)
 	case 13: // Release
 		delete(j.callbacks, a)
 	case 14: // Equal

@@ -17,7 +17,7 @@ type tableInit struct {
 	skip int
 }
 
-// Recognize only complete, dense initializers immediately following a fresh
+// Recognize constant initializers immediately following a fresh
 // array allocation. Match before assigning locals so that temporary addresses
 // and aggregate snapshots don't add a shadow-stack root per table entry.
 func (e *emitter) matchTable(a *ssa.Alloc, rest []ssa.Instruction) int {
@@ -29,7 +29,7 @@ func (e *emitter) matchTable(a *ssa.Alloc, rest []ssa.Instruction) int {
 		return 0
 	}
 	t, ok := a.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Array)
-	if !ok || t.Len() < 2 || t.Len() > int64(len(rest)/2) {
+	if !ok || t.Len() < 2 {
 		return 0
 	}
 	size := abi.Size(t)
@@ -43,10 +43,14 @@ func (e *emitter) matchTable(a *ssa.Alloc, rest []ssa.Instruction) int {
 	if !r.aggregate(a, data, false) {
 		return 0
 	}
+	n := len(rest) - len(r.rest)
+	// Do not expand very sparse literals into huge passive segments.
+	if n < 4 || int64(size) > 8*int64(n) {
+		return 0
+	}
 	if e.tables == nil {
 		e.tables = make(map[*ssa.Alloc]tableInit)
 	}
-	n := len(rest) - len(r.rest)
 	e.tables[a] = tableInit{data, n}
 	return n
 }
@@ -89,39 +93,53 @@ func (r *tableReader) aggregate(a *ssa.Alloc, dst []byte, temporary bool) bool {
 	default:
 		return false
 	}
-	// For nested values, all uses must be the n component addresses below
-	// plus the final load into the enclosing store. Only the outermost
-	// allocation survives and can have additional users.
-	if n == 0 || temporary && (a.Heap || len(*a.Referrers()) != n+1) {
+	// Only the outer allocation may have additional uses. Keyed literals
+	// may leave zero-filled holes, including in nested structs. Consume
+	// strictly increasing component addresses and their single stores.
+	if n == 0 || temporary && a.Heap {
 		return false
 	}
-	for i := range n {
+	previous := -1
+	for count := 0; ; count++ {
+		if temporary && count == len(*a.Referrers())-1 {
+			return true
+		}
+		if len(r.rest) == 0 {
+			return !temporary
+		}
+		var i int
 		var addr ssa.Value
 		var off, size int
 		switch u := t.(type) {
 		case *types.Array:
-			x, ok := r.next().(*ssa.IndexAddr)
+			x, ok := r.rest[0].(*ssa.IndexAddr)
 			if !ok || x.X != a {
-				return false
+				return !temporary
 			}
 			idx, ok := x.Index.(*ssa.Const)
-			if !ok || idx.Int64() != int64(i) {
+			if !ok || idx.Int64() <= int64(previous) || idx.Int64() >= int64(n) {
 				return false
 			}
+			i = int(idx.Int64())
 			size = abi.Size(u.Elem())
 			addr, off = x, i*size
 		case *types.Struct:
-			x, ok := r.next().(*ssa.FieldAddr)
-			if !ok || x.X != a || x.Field != i {
+			x, ok := r.rest[0].(*ssa.FieldAddr)
+			if !ok || x.X != a {
+				return !temporary
+			}
+			i = x.Field
+			if i <= previous || i >= n {
 				return false
 			}
 			addr, off, size = x, abi.FieldOffset(u, i), abi.Size(u.Field(i).Type())
 		}
+		previous = i
+		r.next()
 		if len(*addr.Referrers()) != 1 || size <= 0 || !r.store(addr, dst[off:off+size]) {
 			return false
 		}
 	}
-	return true
 }
 
 func (r *tableReader) store(addr ssa.Value, dst []byte) bool {

@@ -40,7 +40,7 @@ async function start(wasm, host, javascript) {
   }
   if (usesJS) {
     if (javascript !== true) throw new Error('syscall/js requires javascript: true for trusted programs')
-    if (host !== undefined) throw new Error('syscall/js requires a standalone module')
+    if (host !== undefined) throw new Error('syscall/js requires a standalone or host module')
     const { javascriptImports } = await import('./javascript.js')
     imports['go2wasm.js'] = javascriptImports(() => program)
   }
@@ -51,8 +51,14 @@ async function start(wasm, host, javascript) {
     if (contract?.version !== 4 || contract.kind !== 'guest') {
       throw new Error('Expected a go2wasm ABI v4 guest for this host')
     }
-    const { instance } = await WebAssembly.instantiate(host)
-    parentExports = instance.exports
+    const parent = await WebAssembly.compile(host)
+    if (WebAssembly.Module.imports(parent).some(i => i.module === 'go2wasm.js')) {
+      if (javascript !== true) throw new Error('syscall/js requires javascript: true for trusted programs')
+      const { instantiateHost } = await import('./javascript.js')
+      parentExports = (await instantiateHost(parent, { javascript })).exports
+    } else {
+      parentExports = (await WebAssembly.instantiate(parent)).exports
+    }
     imports.host = parentExports
   }
   program = (await WebAssembly.instantiate(module, imports)).exports

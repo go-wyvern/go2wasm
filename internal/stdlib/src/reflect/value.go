@@ -431,13 +431,21 @@ func NewAt(t Type, p unsafe.Pointer) Value {
 	return Value{typ: PointerTo(t).(*rtype), ptr: unsafe.Pointer(&p)}
 }
 func New(t Type) Value { return NewAt(t, alloc(t.Size())) }
+
+// The exported SliceHeader stores a uintptr, which does not keep the
+// backing array alive. Values returned to a caller must hold a GC root.
+type sliceStorage struct {
+	data     unsafe.Pointer
+	len, cap int
+}
+
 func MakeSlice(t Type, n, c int) Value {
 	typ := t.(*rtype)
 	typ.check(Slice)
 	if n < 0 || n > c || uint64(typ.elem.size)*uint64(c) > 1<<31-1 {
 		panic("reflect: invalid slice length or capacity")
 	}
-	h := SliceHeader{uintptr(alloc(typ.elem.size * uintptr(c))), n, c}
+	h := sliceStorage{alloc(typ.elem.size * uintptr(c)), n, c}
 	return Value{typ: typ, ptr: unsafe.Pointer(&h)}
 }
 func (v Value) Slice(i, j int) Value {
@@ -456,7 +464,7 @@ func (v Value) Slice3(i, j, k int) Value {
 	if i < k {
 		p = unsafe.Add(p, uintptr(i)*v.typ.elem.size)
 	}
-	h := SliceHeader{uintptr(p), j - i, k - i}
+	h := sliceStorage{p, j - i, k - i}
 	return Value{v.typ, unsafe.Pointer(&h), false, v.ro}
 }
 func Copy(dst, src Value) int {

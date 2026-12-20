@@ -335,6 +335,33 @@ func Count() int32 { return count }` } })
     return { guest, host: Array.from(host) }
   })
   await workers(page)
+  const jsPair = await page.evaluate(async () => {
+    const host = await sdk.compile({ mode: 'host', files: { 'host.go': `package host
+import ("runtime"; "syscall/js"; "github.com/go-wyvern/go2wasm/event")
+var total = js.Global().Get("Number").Invoke("40").Int()
+var callback = js.FuncOf(func(this js.Value, args []js.Value) any {
+    total += args[0].Int()
+    return total
+})
+func init() {
+    js.Global().Set("onSample", callback)
+    event.Once(5, func() {
+        event.Wait(6)
+        js.Global().Call("dispatchOther", 7, 100)
+        total += int(event.Wait(8))
+    })
+    event.Once(5, func() { total += int(event.Wait(6)) })
+}
+func Step(v int32) int32 { runtime.GC(); return int32(callback.Invoke(v).Int()) }
+func Release() { callback.Release() }` } })
+    const wasm = await sdk.compile({ host, files: { 'guest.go': `package main
+import ("host"; "github.com/go-wyvern/go2wasm/event")
+func init() { event.Once(5, func() { host.Step(int32(event.Wait(7))) }) }
+func Step(v int32) int32 { return host.Step(v) }
+func main() {}` } })
+    return { host: Array.from(host), wasm: Array.from(wasm) }
+  })
+  await workers(page)
   assert.ok(requests.includes('/compiler.wasm.gz'))
   console.log('Compiled, edited and linked Go sources in', browser.version())
   await page.close()
@@ -420,6 +447,44 @@ func Count() int32 { return count }` } })
   assert.ok(requests.includes('/javascript.js'))
   await workers(cold)
   console.log('Checked opt-in syscall/js callbacks from source and saved Wasm')
+
+  await assert.rejects(cold.evaluate(({ host, wasm }) => sdk.run({
+    host: Uint8Array.from(host), wasm: Uint8Array.from(wasm)
+  }), jsPair), /javascript: true/)
+  await workers(cold)
+  assert.deepEqual(await cold.evaluate(async ({ host, wasm }) => {
+    const session = await sdk.run({
+      host: Uint8Array.from(host), wasm: Uint8Array.from(wasm),
+      javascript: true, entry: 'Step', args: [2],
+    })
+    const results = [session.result, await session.call('Step', 3)]
+    session.stop()
+    return results
+  }, jsPair), [42, 45])
+  await workers(cold)
+  assert.deepEqual(await cold.evaluate(async ({ host, wasm }) => {
+    const { instantiateHost } = await import('./javascript.js')
+    const parent = await instantiateHost(Uint8Array.from(host), { javascript: true })
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(wasm), { host: parent.exports })
+    const answers = [window.onSample(1), instance.exports.Step(1)]
+    await new Promise(resolve => setTimeout(resolve, 0))
+    answers.push(window.onSample(2))
+    // A host handler dispatches a waiting guest through JS, then waits
+    // again. The host sibling must still observe the original payload.
+    window.dispatchOther = instance.exports.__go2wasm_dispatch
+    window.dispatchOther(5, 0)
+    parent.exports.__go2wasm_dispatch(5, 0)
+    parent.exports.__go2wasm_dispatch(6, 3)
+    answers.push(window.onSample(0))
+    parent.exports.__go2wasm_dispatch(8, 2)
+    answers.push(window.onSample(0))
+    delete window.dispatchOther
+    parent.exports.Release()
+    try { window.onSample(3) } catch (error) { answers.push(/released/.test(error.message)) }
+    delete window.onSample
+    return answers
+  }, jsPair), [41, 42, 44, 147, 149, true])
+  console.log('Checked linked host callbacks in a Worker and the Window across events')
 
   await assert.rejects(cold.evaluate(() => sdk.run({
     wasm: new Uint8Array([1]), files: { 'main.go': 'package main; func main() {}' },

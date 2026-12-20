@@ -86,7 +86,7 @@ The native CLI keeps host files private by default. To read the Go source tree, 
 ./go2wasm run -goroot "$(go env GOROOT)" main.wasm
 ```
 
-The native CLI and Go SDK provide an isolated goja environment for `syscall/js`. In the browser, use `run({files, javascript: true})` or `run({wasm, javascript: true})` **only for trusted programs**. This exposes the execution Worker's global scope and network APIs. Browsers cannot mount a local GOROOT. Both services are limited to standalone modules. [See the callback example and limits](docs/architecture.md).
+The native CLI and Go SDK provide an isolated goja environment for `syscall/js`. In the browser, use `run({files, javascript: true})` or `run({wasm, javascript: true})` **only for trusted programs**. This exposes the execution Worker's global scope and network APIs. A linked host can use the same bridge with `run({host, wasm, javascript: true})`. Guests call through the host API. GOROOT mounts require a native runner and a standalone module. [See the callback example and limits](docs/architecture.md).
 
 ## Link a host and guest
 
@@ -193,7 +193,7 @@ func step(ctx context.Context, hostFiles, guestFiles map[string][]byte) (uint64,
 - **Load only trusted guests** into a shared host. Calls within a group are serialized. After a Wasm trap, discard the whole group. Use scalar arguments and results at SDK boundaries. Raw offsets are valid only within the same live memory and do not keep objects alive.
 - **For standalone modules**, use `e.Compile(filename, src)` or `e.CompileFiles(files)`. Pass the resulting bytes to `e.Run(module)` or `e.Call(ctx, module, name, args...)`. Each invocation creates a fresh instance.
 
-A host supports up to 63 simultaneous guests with 255 function slots per module. The SDK reinitializes the most recently detached instance when reloading identical bytes. wazero can retain references to different module instances for the table’s lifetime. Close the host at the end of the session.
+The default table has 64 groups. Each guest gets 255 usable function slots in one group. A host reserves as many groups as its callbacks need, leaving room for up to 63 simultaneous guests. The SDK reinitializes the most recently detached instance when reloading identical bytes. wazero can retain references to different module instances for the table’s lifetime. Close the host at the end of the session.
 
 ## Supported Go subset
 

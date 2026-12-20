@@ -21,13 +21,15 @@ import (
 // Host owns one Wasm runtime, linear memory, function table and collector.
 // Only link mutually trusted code. Calls and lifecycle operations are serialized.
 type Host struct {
-	mu       sync.Mutex
-	output   io.Writer
-	rt       wazero.Runtime
-	mod      api.Module
-	contract linker.Contract
-	guests   map[*Guest]struct{}
-	idle     instance
+	mu         sync.Mutex
+	output     io.Writer
+	rt         wazero.Runtime
+	mod        api.Module
+	contract   linker.Contract
+	guests     map[*Guest]struct{}
+	guestLimit int
+	idle       instance
+	activateJS func(context.Context) func()
 }
 
 // Guest is one live script. Loading identical bytes twice creates two
@@ -53,12 +55,33 @@ func (e *Engine) NewHost(ctx context.Context, module []byte) (*Host, error) {
 		return nil, err
 	}
 	rt := engine.NewRuntime(ctx)
-	mod, err := rt.InstantiateWithConfig(ctx, module, wazero.NewModuleConfig().WithName(linker.Host).WithStartFunctions())
+	code, err := rt.CompileModule(ctx, module)
 	if err != nil {
 		rt.Close(ctx)
 		return nil, err
 	}
-	if mod.ExportedFunction(c.Symbol("attach")) == nil {
+	cfg := wazero.NewModuleConfig().WithName(linker.Host).WithStartFunctions()
+	var activateJS func(context.Context) func()
+	for _, fn := range code.ImportedFunctions() {
+		if from, _, _ := fn.Import(); from != wasm.JSModule {
+			continue
+		}
+		activateJS, err = engine.InstallJS(ctx, rt)
+		if err != nil {
+			rt.Close(ctx)
+			return nil, err
+		}
+		defer activateJS(ctx)()
+		cfg = cfg.WithStartFunctions(wasm.ServiceStart)
+		break
+	}
+	mod, err := rt.InstantiateModule(ctx, code, cfg)
+	if err != nil {
+		rt.Close(ctx)
+		return nil, err
+	}
+	mem := mod.ExportedMemory(wasm.MemoryName)
+	if mem == nil || mod.ExportedFunction(c.Symbol("attach")) == nil {
 		rt.Close(ctx)
 		return nil, fmt.Errorf("host ABI does not match its runtime")
 	}
@@ -66,7 +89,25 @@ func (e *Engine) NewHost(ctx context.Context, module []byte) (*Host, error) {
 		rt.Close(ctx)
 		return nil, err
 	}
-	return &Host{output: e.Output, rt: rt, mod: mod, contract: c, guests: make(map[*Guest]struct{})}, nil
+	// A large host can own the first few groups in the registry. Detect
+	// reservations after initialization so Load can reject an excess guest
+	// before attach would trap and take down every live instance.
+	limit := runtime.MaxGuests
+	for i := range runtime.MaxGuests {
+		owner, ok := mem.ReadUint32Le(uint32(runtime.RegistryBase + i*runtime.RegistryStride))
+		if !ok {
+			rt.Close(ctx)
+			return nil, fmt.Errorf("invalid host guest registry")
+		}
+		if owner != runtime.HostReservation {
+			break
+		}
+		limit--
+	}
+	return &Host{
+		output: e.Output, activateJS: activateJS, rt: rt, mod: mod, contract: c,
+		guests: make(map[*Guest]struct{}), guestLimit: limit,
+	}, nil
 }
 
 // Load checks the contract and imports before any guest initializer runs.
@@ -79,8 +120,8 @@ func (h *Host) Load(ctx context.Context, module []byte) (*Guest, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if len(h.guests) >= runtime.MaxGuests {
-		return nil, fmt.Errorf("host guest limit reached (%d)", runtime.MaxGuests)
+	if len(h.guests) >= h.guestLimit {
+		return nil, fmt.Errorf("host guest limit reached (%d)", h.guestLimit)
 	}
 	id := sha256.Sum256(module)
 	var inst instance
@@ -205,6 +246,9 @@ func (h *Host) invoke(ctx context.Context, mod api.Module, fn api.Function, para
 			close(done)
 		})
 	}
+	if h.activateJS != nil {
+		defer h.activateJS(ctx)()
+	}
 	engine.SyncClock(h.mod)
 	result, err := engine.Invoke(ctx, fn, params)
 	exit := engine.Exit(ctx, h.mod, err)
@@ -291,6 +335,7 @@ func (h *Host) close(ctx context.Context) error {
 	h.guests = nil
 	h.idle = instance{}
 	h.rt = nil
+	h.activateJS = nil
 	h.mod = nil
 	return err
 }

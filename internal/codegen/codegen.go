@@ -40,6 +40,7 @@ type program struct {
 	observeHeap               bool
 	trace                     *traceInfo
 	root                      *ssa.Package
+	hostAPI                   *ssa.Package // guest-visible package, nil outside host builds
 	drainExit                 *ssa.Function
 	panicFn                   *ssa.Function
 	deferSites                map[*ssa.Function][]*ssa.Defer
@@ -118,9 +119,9 @@ func buildRuntime(sources map[string][]byte, offset int) (*library, error) {
 }
 
 // Lower shares the same emitter across all three build modes.
-func Lower(pkg *ssa.Package, contract linker.Contract, mountRoot bool) (wasm.Module, error) {
+func Lower(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool) (wasm.Module, error) {
 	var m wasm.Module
-	p := program{root: pkg, mountRoot: mountRoot, hostPath: contract.Path, table: contract.Kind != "", indices: make(map[*ssa.Function]int), globals: make(map[*ssa.Global]int), guest: contract.Kind == linker.Guest}
+	p := program{root: pkg, hostAPI: hostAPI, mountRoot: mountRoot, hostPath: contract.Path, table: contract.Kind != "", indices: make(map[*ssa.Function]int), globals: make(map[*ssa.Global]int), guest: contract.Kind == linker.Guest}
 	if contract.Kind != "" {
 		var err error
 		m.Contract, err = json.Marshal(contract)
@@ -298,7 +299,12 @@ func (p *program) services(m *wasm.Module, funcs []*ssa.Function) ([]*ssa.Functi
 			defined = append(defined, fn)
 			continue
 		}
-		if p.hostPath != "" {
+		// The host owns the JS handle table and the callback dispatcher.
+		// A guest reaches JavaScript only through the host's public API.
+		if p.guest && module == wasm.JSModule {
+			return nil, fmt.Errorf("syscall/js requires a standalone or host module")
+		}
+		if p.hostPath != "" && module != wasm.JSModule {
 			return nil, fmt.Errorf("%s requires a standalone module", fn.Pkg.Pkg.Path())
 		}
 		f, err := signature(fn.Signature)
@@ -422,11 +428,16 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 	if p.hostPath != "" && !p.guest {
 		byName := make(map[string]int)
 		for fn, n := range p.exports {
+			if _, exists := byName[n]; exists {
+				return fmt.Errorf("duplicate host export %q", n)
+			}
 			byName[n] = p.indices[fn]
 		}
-		for _, name := range p.publicSymbols(p.root.Pkg) {
-			if len(m.Declared) >= runtime.GroupSize-1 {
-				return fmt.Errorf("host exports exceed %d function slots", runtime.GroupSize-1)
+		// The table prefix must match the synthetic package seen by guests.
+		// Application entry points never shift guest-visible callback slots.
+		for _, name := range p.publicSymbols(p.hostAPI.Pkg) {
+			if len(m.Declared) >= runtime.TableSize-runtime.GroupSize-1 {
+				return fmt.Errorf("host exports exceed %d function slots", runtime.TableSize-runtime.GroupSize-1)
 			}
 			idx, ok := byName[name]
 			if !ok {

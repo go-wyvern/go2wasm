@@ -89,7 +89,8 @@ const (
 	taskSpare       = 48 // continuation records released during the last resume
 	taskBuffer      = 52 // reusable channel operation
 	taskCacheBytes  = 56
-	taskBytes       = 60
+	taskCaller      = 60 // previous task on a synchronous cross-queue entry
+	taskBytes       = 64
 	frameCacheLimit = 16 << 10
 )
 
@@ -128,6 +129,13 @@ func runTask(task uint32) {
 	if mode&(Ready|waking) != 0 {
 		unlinkNode(queue+readyList, task+taskRun)
 	}
+	// JavaScript can synchronously dispatch another module while a task
+	// is running. Keep the parent rooted in its queue, and restore its
+	// scratch state before it can yield or resume a sibling.
+	caller, phase, env := load(ActiveTask), load(Phase), load(Environment)
+	payloadLo, payloadHi := load(Payload), load(Payload+4)
+	store(task+taskCaller, caller)
+	store(Phase, 0)
 	if mode&(waiting|waking) != 0 {
 		store(Phase, Resuming)
 	}
@@ -147,8 +155,12 @@ func runTask(task uint32) {
 		store(pending, 0)
 	}
 	store(traceHead, trace)
-	store(ActiveTask, 0)
-	store(Phase, 0)
+	store(ActiveTask, caller)
+	store(task+taskCaller, 0)
+	store(Phase, phase)
+	store(Environment, env)
+	store(Payload, payloadLo)
+	store(Payload+4, payloadHi)
 	store(Handlers, handlers)
 	store(Recovering, permission)
 	store(Owner, owner)
@@ -173,13 +185,27 @@ func runReady(queue uint32) bool {
 	return true
 }
 
+// Crossing into another queue is safe. Recursively dispatching or
+// detaching any active queue would invalidate an in-progress traversal.
+func queueBusy(queue uint32) bool {
+	if load(Owner) == queue {
+		return true
+	}
+	for task := load(ActiveTask); task != 0; task = load(task + taskCaller) {
+		if load(task+taskOwner) == queue {
+			return true
+		}
+	}
+	return false
+}
+
 // Deliver an event once per matching registration in the initial snapshot.
 // If channel communication is outstanding, allow newly runnable peers to
 // finish handoffs in the same dispatch. Bound these extra turns so a pair
 // of communicating goroutines cannot monopolize the external event loop.
 func runTasks(queue, id uint32) {
 	nonnull(queue)
-	if load(ActiveTask) != 0 || load(Owner) != 0 {
+	if queueBusy(queue) {
 		trap()
 	}
 	last := load(queue + 4)

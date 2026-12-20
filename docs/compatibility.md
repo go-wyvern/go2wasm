@@ -39,7 +39,7 @@ go run ./cmd/go2wasm run -func Score score.wasm 0
 | `sort` and `errors` | `sort.Slice*` uses static slice types. `errors.As` uses a typed pointer to an error type. Dynamically typed arguments can require changes. |
 | `runtime/pprof` | The text `goroutine` profile shows the current stack and the number of other tasks. Suspended tasks lack full traces. |
 | `testing` | Sequential subtests, cleanups and allocation counts. The full `go test` driver and parallel tests need external tooling. |
-| `syscall/js` | Standalone modules can call JavaScript and use `FuncOf` for synchronous callbacks. Native runs use goja. Browsers require `javascript: true` for trusted code. This grants Worker network access without direct page DOM access. See [host services](architecture.md). |
+| `syscall/js` | Standalone and host modules can call JavaScript and use `FuncOf` for synchronous callbacks. Native runs use goja. Browsers require `javascript: true` for trusted code. The Worker exposes network APIs. A host explicitly loaded in a Window also has DOM access. See [host services](architecture.md). |
 | `crypto/rand` | Standalone modules use Go's secure random source on native hosts and Web Crypto in browser Workers. The portable implementations have no FIPS validation or timing guarantees across Wasm engines. |
 | `runtime.GOROOT` | Empty by default. Set `-goroot` or `Engine.GOROOT` for both native compilation and execution to list directories and read metadata and files under `/goroot`. This mount is unavailable in browsers. |
 | Host services | The SDK has no implicit network or host filesystem access. `os/exec` can look up commands inside the module but cannot launch processes. `syscall` has limited process and signal support. `net/http` is unavailable. |

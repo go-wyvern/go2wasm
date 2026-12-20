@@ -1534,6 +1534,22 @@ func Cyclic()bool{
     y.Value=1
     return !reflect.DeepEqual(a,b)
 }
+var finalized bool
+func released(*Node){finalized=true}
+func reflectedSlice(view bool)reflect.Value{
+    v:=reflect.MakeSlice(reflect.TypeOf([]*Node{}),3,4)
+    p:=&Node{Value:42}
+    runtime.SetFinalizer(p,released)
+    v.Index(1).Set(reflect.ValueOf(p))
+    if view {return v.Slice3(1,2,3)}
+    return v
+}
+func SliceRoots()bool{
+    x,y:=reflectedSlice(false),reflectedSlice(true)
+    runtime.GC()
+    runtime.GC()
+    return !finalized && x.Index(1).Elem().Field(0).Int()==42 && y.Index(0).Elem().Field(0).Int()==42
+}
 func Collections()bool{
     v:=reflect.MakeSlice(reflect.TypeOf([]int{}),1,3)
     v.Index(0).SetInt(5)
@@ -1545,7 +1561,7 @@ func Collections()bool{
 func Format()bool{
     return fmt.Sprintf("%+v %v %v %q",struct{N int}{3},map[int]string{12:"x",2:"y"},[]note{"p"},[][]byte{[]byte("go")})=="{N:3} map[2:y 12:x] [<p>] [\"go\"]"
 }`)
-	for _, name := range []string{"Layout", "Cyclic", "Collections", "Format", "BoxedResult"} {
+	for _, name := range []string{"Layout", "Cyclic", "Collections", "Format", "BoxedResult", "SliceRoots"} {
 		gcCheck(t, m, name, 1)
 	}
 }

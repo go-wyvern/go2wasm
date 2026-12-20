@@ -52,7 +52,7 @@ The **execution adapter** consumes Wasm bytes. A desktop application can embed a
 | Build mode | Contents | Requirements |
 |---|---|---|
 | `standalone` | The program with allocation and GC support when needed. | A Wasm engine. Modules using `syscall/js` or a mounted GOROOT also need the matching host services. |
-| `host` | Long-lived services, runtime support and an explicit export contract. | Instantiate the host before loading a compatible guest. |
+| `host` | Long-lived services, runtime support and an explicit export contract. | Instantiate the host before loading a compatible guest. Hosts using `syscall/js` require a JavaScript bridge. |
 | `guest` | Script logic and imports from the host. | A host that satisfies the required contract. |
 
 The host and guest are separate Wasm instances. The guest imports the host's memory and function table according to their contract. Both can reference the same memory object without using cross-thread shared memory. The host must reserve distinct data regions and table slots for each guest.

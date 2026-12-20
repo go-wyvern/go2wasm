@@ -15,7 +15,7 @@ Eight internal packages support standalone modules and dynamic linking.
 ```text
 go2wasm/
 ├── go2wasm.go          Engine and New
-├── compile.go          Compile, CompileFiles, CompileHost, CompileGuest
+├── compile.go          Compile, CompileFiles, CompileHost, CompileHostPackage, CompileGuest
 ├── link.go             host and guest lifecycle and event delivery
 ├── run.go              Run and Call
 ├── cmd/go2wasm/        CLI entry point, file selection and output
@@ -66,7 +66,7 @@ See [compatibility and reproduction](compatibility.md) for the package inventory
 
 Directory inputs use `js/wasm` build constraints with cgo disabled. A file input selects that file alone. The CLI finds the nearest `go.mod`, resolves the current module and local `replace` directives, then searches `vendor`, `GOROOT` and `GOPATH` source directories. Resolution is offline. A package found on disk still needs to fit the supported Go subset.
 
-SDK callers select files explicitly. Place dependency sources in `engine.Packages[importPath][filename]` and pass entry package files directly to `CompileFiles`, `CompileHost` or `CompileGuest`. Within a compilation, the importer caches checked packages by path and reports missing sources or cycles. The compiler supplies declarations for `runtime.GC`, `runtime.Gosched`, the virtual event package and the linked host.
+SDK callers select files explicitly. Place dependency sources in `engine.Packages[importPath][filename]` and pass entry package files directly to `CompileFiles`, `CompileHost`, `CompileHostPackage` or `CompileGuest`. Within a compilation, the importer caches checked packages by path and reports missing sources or cycles. The compiler supplies declarations for `runtime.GC`, `runtime.Gosched`, the virtual event package and the linked host.
 
 The frontend uses `go/parser`, `go/types` and `golang.org/x/tools/go/ssa` in memory. The target uses 32-bit `int` and `uint`, including during constant checking. File selection and the target data model are separate decisions. Prefer explicit widths at module boundaries.
 
@@ -115,9 +115,9 @@ File or embedded bytes → Run / Call → engine → result or error
 
 Standalone modules export public Go functions and the main package entry point. Their import table is empty unless they use one of the optional services below. The scalar example needs no memory. For programs that need memory, the same Go SSA pipeline compiles the embedded `internal/runtime` sources. The compiler caches the resulting functions and includes them in the module. By default, a Wasm start function initializes the heap, package variables and `init` functions once per instance.
 
-### Optional services for standalone modules
+### Optional services
 
-Only reachable service calls add imports. A program can combine services. The runtime cache is keyed by the number of function imports so that the emitted function indices stay aligned. Host and guest modules retain the v4 linking ABI and do not use these services.
+Only reachable service calls add imports. A program can combine services. The runtime cache is keyed by the number of function imports so that the emitted function indices stay aligned. The v4 host can use JavaScript. A guest calls through the host API. Random bytes and GOROOT mounts are available to standalone modules only.
 
 **Random bytes** come from the host through `go2wasm.random.fill(ptr, size)`. Native runs use Go's `crypto/rand.Read`. Browser Workers call Web Crypto's `getRandomValues` in chunks of at most 65,536 bytes, without enabling `javascript: true`. The SDK calls `__go2wasm_start` after instantiation so package initializers can request randomness. Missing or failed entropy sources stop execution. Custom embedders must fill the entire requested range in the instance's exported memory or trap.
 
@@ -126,6 +126,16 @@ Only reachable service calls add imports. A program can combine services. The ru
 **Synchronous JavaScript calls**. The `go2wasm.js.call` import exchanges value handles. After instantiation, the SDK calls `__go2wasm_start` so that even package initializers can access instance memory and call back into Go through `__go2wasm_js_callback`. Call `Release` on each `js.Func` when finished. Value handles live until the instance is discarded, with a limit of 2²⁰ handles per instance. There is no Node.js event loop.
 
 The native CLI and Go SDK create an isolated pure Go goja runtime without filesystem, process or networking APIs. The browser SDK disables JavaScript access by default. **Set `javascript: true` only for trusted programs**. `js.Global()` exposes the execution Worker's global scope, including networking APIs. The page DOM is unavailable. Content Security Policy can block the `Function` constructor.
+
+Use `run({host, wasm, javascript: true})` to enable the bridge for a linked host inside the execution Worker. For an application that handles browser events directly, load a trusted host in the current realm. In a Window this gives the host access to the page DOM. The helper accepts host bytes or a compiled `WebAssembly.Module`, runs package initializers once and leaves the choice of entry point to the caller.
+
+```js
+const {instantiateHost} = await import("./javascript.js")
+const host = await instantiateHost(hostBytes, {javascript: true})
+const {instance: guest} = await WebAssembly.instantiate(guestBytes, {host: host.exports})
+```
+
+A `js.FuncOf` callback runs synchronously. To run work it enqueues, call `host.exports.__go2wasm_dispatch(id, value)` on the host queue or `guest.exports.__go2wasm_dispatch(id, value)` on the guest queue. A handler may dispatch a different queue through JavaScript. Re-entering or detaching an active queue traps. Remove registered listeners and release callbacks before discarding the linked modules.
 
 Run the example below in the playground's browser console. It compiles source once and reuses the saved Wasm. Both sessions call back into Go and return `42`.
 
@@ -311,6 +321,23 @@ The host and every guest have separate Wasm instances. All instances refer to on
 
 **Rebuild both host and guest when upgrading from ABI v1, v2 or v3.** Body-only changes preserve the ABI v4 contract. Existing standalone Wasm files do not require a rebuild. Named types exposed in public host declarations must be defined in the host package. Direct references to named types in other source packages are unsupported.
 
+### Expose one package from a larger application
+
+`CompileHost` exposes the entry package. When the host also has application code for a browser or another embedding environment, use `CompileHostPackage` to select a direct or transitive import. For example, an application that imports `example.org/stage` can keep its browser entry points separate from the API that scripts import.
+
+```go
+const path = "example.org/stage"
+builder := go2wasm.New()
+builder.Packages = map[string]map[string][]byte{path: stageFiles}
+host, err := builder.CompileHostPackage(appFiles, path)
+if err != nil {
+    return err
+}
+guest, err := go2wasm.New().CompileGuest(scriptFiles, host)
+```
+
+The application and scripts share the same initialized package state. The application’s exported functions remain callable as Wasm exports and must have distinct names from the selected package’s functions. Only the selected package determines the guest declarations, fingerprint and public callback order. Existing guests built against that package can load unchanged when its API and table layout match. Compile guests without a source override for the selected path so they use the host declarations.
+
 ### How a callback waits for an event
 
 1. The application assigns each event a `uint32` ID and a `float64` value. The built-in package `github.com/go-wyvern/go2wasm/event` provides `Once(id, f)` for one-shot subscriptions, `On(id, f)` for recurring subscriptions and `Wait(id)` for suspension. The host and each guest have separate queues.
@@ -456,7 +483,8 @@ b.__go2wasm_close()
 
 ### Limits and lifecycle
 
-- The group shares a 256 MiB linear memory limit. Up to 63 guests can run at once. By default each module has 255 usable function slots, including public host functions, methods and runtime error methods. Build both sides with a compiler built using `go build -tags go2wasm_wide ./cmd/go2wasm` for 4,095 slots per module. This reserves 262,144 table entries per group. The two table layouts cannot be linked together.
+- The host and its guests share a 256 MiB linear memory limit. The function table has 64 groups of 256 slots by default. Each guest uses one group with 255 usable slots. The host owns the first group and reserves more contiguous groups as needed for public functions, methods and internal callbacks. A host with 256 callbacks occupies two groups, leaving room for 62 simultaneous guests. At least one group must remain available for a guest.
+- Build both sides with a compiler built using `go build -tags go2wasm_wide ./cmd/go2wasm` for 4,096 slots per group and 4,095 usable slots per guest. This reserves 262,144 entries in the shared table. The two table layouts cannot be linked together.
 - The Go SDK serializes calls, loading and unloading. Incompatible imports leave the existing host usable. A trap or interruption during execution closes the group. In a browser, discard the group after a trap.
 - The Go SDK reuses the last detached VM for identical bytes, allocates fresh globals and repeats initialization. wazero 1.10.1 retains references to table participants. Reloading different binaries can increase Go process memory until the host closes. Linear memory figures exclude engine overhead.
 

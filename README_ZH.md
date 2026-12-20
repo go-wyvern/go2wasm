@@ -86,7 +86,7 @@ CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
 ./go2wasm run -goroot "$(go env GOROOT)" main.wasm
 ```
 
-原生 CLI 和 Go SDK 为 `syscall/js` 提供隔离的 goja 环境。在浏览器中，**仅对可信程序**调用 `run({files, javascript: true})` 或 `run({wasm, javascript: true})`，这会开放执行 Worker 的全局对象和网络 API。浏览器无法挂载本机 GOROOT。这两项服务目前仅支持独立模块。[查看回调示例和限制](docs/zh-CN/architecture.md)。
+原生 CLI 和 Go SDK 为 `syscall/js` 提供隔离的 goja 环境。在浏览器中，**仅对可信程序**调用 `run({files, javascript: true})` 或 `run({wasm, javascript: true})`，这会开放执行 Worker 的全局对象和网络 API。动态链接的宿主可通过 `run({host, wasm, javascript: true})` 使用相同的桥接服务，客体通过宿主 API 调用。只有原生端运行的独立模块可以挂载本机 GOROOT。[查看回调示例和限制](docs/zh-CN/architecture.md)。
 
 ## 动态链接宿主与客体
 
@@ -193,7 +193,7 @@ func step(ctx context.Context, hostFiles, guestFiles map[string][]byte) (uint64,
 - **共享内存时**，请只在同一宿主中加载可信脚本。组内调用串行执行。遇到 Wasm 陷阱后应丢弃整组实例。SDK 的参数和返回值建议使用标量。裸地址仅在原内存中且对象仍存活时有效，保存地址无法阻止对象被回收。
 - **使用独立模块时**，调用 `e.Compile(filename, src)` 或 `e.CompileFiles(files)` 生成字节，再用 `e.Run(module)` 或 `e.Call(ctx, module, name, args...)` 执行。每次调用都会创建新实例。
 
-同一 Host 最多同时加载 63 个 Guest，每个模块可使用 255 个函数表槽。SDK 会复用最近卸载的相同脚本实例并重新执行初始化。wazero 可能一直保留不同脚本的实例引用，长时间编辑后应在会话结束时调用 `host.Close(ctx)`。
+默认函数表分为 64 组。每个 Guest 使用一组，含 255 个可用槽位。Host 按回调数量预留一组或多组，剩余空间最多可同时加载 63 个 Guest。SDK 会复用最近卸载的相同脚本实例并重新执行初始化。wazero 可能一直保留不同脚本的实例引用，长时间编辑后应在会话结束时调用 `host.Close(ctx)`。
 
 ## 支持的 Go 语法
 
