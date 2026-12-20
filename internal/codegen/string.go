@@ -96,6 +96,65 @@ func (e *emitter) subString(x *ssa.Slice) error {
 	return e.sliceFault(x)
 }
 
+// A string and a byte slice start with identical data and length words.
+// Only reuse those words if no use can observe capacity, nilness, a pointer
+// identity or a change to the source bytes.
+func borrowBytes(x *ssa.Convert, tail []ssa.Instruction) bool {
+	if isString(x.X.Type()) && byteSlice(x.Type()) {
+		// The input is immutable. An index address must only feed loads,
+		// even if the range loop keeps it alive across multiple blocks.
+		for _, ref := range *x.Referrers() {
+			switch u := ref.(type) {
+			case *ssa.IndexAddr:
+				if !readOnlyAfter(u, nil) {
+					return false
+				}
+			case *ssa.Call:
+				b, ok := u.Call.Value.(*ssa.Builtin)
+				if !ok || b.Name() != "len" {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	if !isString(x.Type()) || !byteSlice(x.X.Type()) || len(*x.Referrers()) != 1 || len(tail) == 0 {
+		return false
+	}
+	// A byte slice can change. Only allow immediate readers, including
+	// the paired conversions in string(a) == string(b). Never borrow for
+	// concatenation (which can return its operand) or map insertion.
+	if y, ok := tail[0].(*ssa.Convert); ok && isString(y.Type()) && byteSlice(y.X.Type()) {
+		tail = tail[1:]
+	}
+	if len(tail) == 0 || tail[0] != (*x.Referrers())[0] {
+		return false
+	}
+	switch u := tail[0].(type) {
+	case *ssa.BinOp:
+		return u.Op != token.ADD
+	case *ssa.Lookup:
+		return u.Index == x
+	case *ssa.Index:
+		return u.X == x
+	case *ssa.Call:
+		b, ok := u.Call.Value.(*ssa.Builtin)
+		return ok && (b.Name() == "len" || b.Name() == "delete")
+	}
+	return false
+}
+
+func byteSlice(t types.Type) bool {
+	s, ok := t.Underlying().(*types.Slice)
+	if !ok {
+		return false
+	}
+	b, ok := s.Elem().Underlying().(*types.Basic)
+	return ok && b.Kind() == types.Uint8
+}
+
 func (e *emitter) stringConvert(v ssa.Value, target types.Type) error {
 	if err := e.load(v); err != nil {
 		return err

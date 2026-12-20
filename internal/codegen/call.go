@@ -34,7 +34,17 @@ func runtimeHelperName(fn *ssa.Function) string {
 	return ""
 }
 
+// KeepAlive is a liveness barrier with an empty body. The SSA argument
+// already pins the payload through this instruction, including on resume.
+func keepAlive(x *ssa.Call) bool {
+	fn, ok := x.Call.Value.(*ssa.Function)
+	return ok && serviceFunc(fn, "runtime", "KeepAlive")
+}
+
 func (e *emitter) call(x *ssa.Call) error {
+	if keepAlive(x) {
+		return nil
+	}
 	c := x.Common()
 	if b, ok := c.Value.(*ssa.Builtin); ok {
 		switch b.Name() {

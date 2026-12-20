@@ -15,14 +15,20 @@ import (
 // The collector may omit scalar arrays and structs, but not strings,
 // interfaces or function values. uintptr is an integer, not a GC root.
 func pointerFree(t types.Type) bool {
+	return rawCell(t, false)
+}
+
+// On the heap, raw data is never scanned. A shadow frame is scanned
+// conservatively, so keep uintptr storage there from retaining old pointers.
+func rawCell(t types.Type, shadow bool) bool {
 	switch u := t.Underlying().(type) {
 	case *types.Basic:
-		return u.Info()&types.IsString == 0 && u.Kind() != types.UnsafePointer
+		return u.Info()&types.IsString == 0 && u.Kind() != types.UnsafePointer && (!shadow || u.Kind() != types.Uintptr)
 	case *types.Array:
-		return pointerFree(u.Elem())
+		return rawCell(u.Elem(), shadow)
 	case *types.Struct:
 		for i := 0; i < u.NumFields(); i++ {
-			if !pointerFree(u.Field(i).Type()) {
+			if !rawCell(u.Field(i).Type(), shadow) {
 				return false
 			}
 		}
@@ -469,4 +475,113 @@ func wrapperInit(a *ssa.Alloc, after []ssa.Instruction) *ssa.Store {
 		return nil
 	}
 	return s
+}
+
+// SSA keeps some private result cells addressable across defer and recover.
+// If all uses are loads and stores of the cell itself, use a typed Wasm local.
+// Its shadow root and suspend/resume slot then track the value directly.
+func scalarCell(a *ssa.Alloc) bool {
+	if aggregate(a.Type().Underlying().(*types.Pointer).Elem()) || len(*a.Referrers()) == 0 {
+		return false
+	}
+	for _, use := range *a.Referrers() {
+		switch x := use.(type) {
+		case *ssa.UnOp:
+			if x.Op != token.MUL {
+				return false
+			}
+		case *ssa.Store:
+			if x.Addr != a || x.Val == a {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// The stack slot belongs to this invocation. Require a non-suspending caller
+// and a closed set of uses, including subaddresses and direct call arguments.
+// Restrict stack growth per function and avoid retaining stale pointer fields.
+func (e *emitter) frameCell(a *ssa.Alloc) bool {
+	if e.intrinsics || len(*a.Referrers()) == 0 || e.frameBytes >= maxTempBytes {
+		return false
+	}
+	t := a.Type().Underlying().(*types.Pointer).Elem()
+	n := abi.Size(t)
+	if n <= 0 || n > maxTempBytes-e.frameBytes || !rawCell(t, true) || readOnlyAfter(a, nil) {
+		return false
+	}
+	budget := 96
+	if !e.confinedAddress(a, &budget) {
+		return false
+	}
+	if e.frameCells == nil {
+		e.frameCells = make(map[*ssa.Alloc]int)
+	}
+	e.frameBytes += (n + 3) &^ 3
+	e.frameCells[a] = e.frameBytes
+	return true
+}
+
+// Loading through a pointer takes a value snapshot. Storing the pointer,
+// passing it to unknown code, or carrying it through a phi can extend its
+// lifetime beyond the slot. Bound work across the entire call tree.
+func (e *emitter) confinedAddress(v ssa.Value, budget *int) bool {
+	for _, use := range *v.Referrers() {
+		*budget--
+		if *budget < 0 {
+			return false
+		}
+		switch x := use.(type) {
+		case *ssa.UnOp:
+			if x.Op != token.MUL {
+				return false
+			}
+		case *ssa.Store:
+			if x.Addr != v || x.Val == v {
+				return false
+			}
+		case *ssa.FieldAddr, *ssa.IndexAddr, *ssa.Slice:
+			if !e.confinedAddress(use.(ssa.Value), budget) {
+				return false
+			}
+		case *ssa.Convert:
+			if !isString(x.Type()) {
+				return false
+			}
+		case *ssa.Call:
+			if b, ok := x.Call.Value.(*ssa.Builtin); ok {
+				switch b.Name() {
+				case "len", "cap", "copy", "clear":
+					continue
+				}
+				return false
+			}
+			fn, ok := x.Call.Value.(*ssa.Function)
+			if !ok || len(fn.Blocks) == 0 || e.suspends[fn] || len(fn.Params) != len(x.Call.Args) {
+				return false
+			}
+			for i, arg := range x.Call.Args {
+				if arg == v && !e.confinedAddress(fn.Params[i], budget) {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// initializedStruct deliberately forwards the address of its source.
+// Allow it on the stack only if every use copies the bytes to new storage.
+func copiedSnapshot(load *ssa.UnOp) bool {
+	for _, ref := range *load.Referrers() {
+		if store, ok := ref.(*ssa.Store); !ok || store.Val != load {
+			return false
+		}
+	}
+	return true
 }

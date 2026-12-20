@@ -132,7 +132,7 @@ type Frame struct {
 // The top bit distinguishes a location PC from a raw function-table
 // handle. CallersFrames uses the low bit for the return address. Only a
 // handle from this module's current table generation can resolve here.
-func lookupPC(pc uintptr) Frame {
+func pcRow(pc uintptr) uintptr {
 	const sourcePC = 1 << 31
 	base := traceTable()
 	count := uintptr(word(base))
@@ -142,12 +142,12 @@ func lookupPC(pc uintptr) Frame {
 	if pc&sourcePC != 0 {
 		i := (pc &^ sourcePC) >> 1
 		if i == 0 || i > count {
-			return Frame{}
+			return 0
 		}
 		r = rows + (i-1)*24
 	} else {
 		if pc <= group {
-			return Frame{}
+			return 0
 		}
 		// Handle lookup is only needed for reflect.Value.Pointer. Ordinary
 		// stack walking keeps constant-time indexed source lookups.
@@ -155,9 +155,20 @@ func lookupPC(pc uintptr) Frame {
 		for r = rows; r < end && uintptr(word(r)) != pc-group; r += 24 {
 		}
 		if r == end {
-			return Frame{}
+			return 0
 		}
 	}
+	return r
+}
+
+func lookupPC(pc uintptr) Frame {
+	const sourcePC = 1 << 31
+	r := pcRow(pc)
+	if r == 0 {
+		return Frame{}
+	}
+	base := traceTable()
+	group := uintptr(word(base + 4))
 	entry := uintptr(word(r))
 	if entry&sourcePC == 0 {
 		entry += group
@@ -208,6 +219,42 @@ func (f *Frames) Next() (frame Frame, more bool) {
 	return Frame{}, false
 }
 
+// Write directly to the caller's buffer. In particular a short Stack
+// request should not allocate a frame, strings or a slice per field.
+func stackText(buf []byte, n int, s string) int {
+	for i := 0; n < len(buf) && i < len(s); i++ {
+		buf[n] = s[i]
+		n++
+	}
+	return n
+}
+
+func stackUint(buf []byte, n int, value uint32) int {
+	divisor := uint32(1)
+	for divisor <= value/10 {
+		divisor *= 10
+	}
+	for divisor != 0 && n < len(buf) {
+		buf[n] = '0' + byte(value/divisor)
+		value %= divisor
+		divisor /= 10
+		n++
+	}
+	return n
+}
+
+// Trace table names are already stored as bytes in the module's static data.
+// Copy only the prefix that fits, without materializing a Go string header.
+func stackName(buf []byte, n int, base, field uintptr) int {
+	src := base + uintptr(word(field))
+	length := uintptr(word(field + 4))
+	for i := uintptr(0); n < len(buf) && i < length; i++ {
+		buf[n] = *(*byte)(unsafe.Pointer(src + i))
+		n++
+	}
+	return n
+}
+
 // A cooperative task can inspect its running Wasm stack. Suspended tasks
 // hold SSA continuations, not native frames.
 func Stack(buf []byte, all bool) int {
@@ -215,11 +262,26 @@ func Stack(buf []byte, all bool) int {
 	if id == 0 {
 		id = 1
 	}
-	n := copy(buf, "goroutine "+decimalLength(int(id))+" [running]:\n")
+	n := copy(buf, "goroutine ")
+	n = stackUint(buf, n, id)
+	n = stackText(buf, n, " [running]:\n")
+	base := traceTable()
 	p := uintptr(word(uintptr(word(traceHead))))
-	for ; p != 0 && uintptr(word(p+8)) == traceTable() && n < len(buf); p = uintptr(word(p)) {
-		f := lookupPC(uintptr(word(p + 4)))
-		n += copy(buf[n:], f.Function+"()\n\t"+f.File+":"+decimalLength(f.Line)+" +0x0\n")
+	for ; n < len(buf) && p != 0 && uintptr(word(p+8)) == base; p = uintptr(word(p)) {
+		r := pcRow(uintptr(word(p + 4)))
+		if r == 0 {
+			n = stackText(buf, n, "()\n\t:0 +0x0\n")
+			continue
+		}
+		n = stackName(buf, n, base, r+8)
+		n = stackText(buf, n, "()\n\t")
+		if n == len(buf) {
+			break
+		}
+		n = stackName(buf, n, base, r+16)
+		n = stackText(buf, n, ":")
+		n = stackUint(buf, n, word(r+4))
+		n = stackText(buf, n, " +0x0\n")
 	}
 	return n
 }

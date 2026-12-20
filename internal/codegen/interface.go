@@ -168,6 +168,10 @@ var boxKinds = [...]byte{wasm.I32, wasm.I64, wasm.F32, wasm.F64}
 func localInterface(box *ssa.MakeInterface) bool {
 	for _, use := range *box.Referrers() {
 		switch u := use.(type) {
+		case *ssa.Call:
+			if !keepAlive(u) {
+				return false
+			}
 		case *ssa.TypeAssert:
 			if types.IsInterface(u.AssertedType) || !u.CommaOk && !types.Identical(box.X.Type(), u.AssertedType) {
 				return false

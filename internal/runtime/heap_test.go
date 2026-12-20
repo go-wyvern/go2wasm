@@ -419,3 +419,29 @@ func TestInlineStringData(t *testing.T) {
 		}
 	}
 }
+
+func TestDenseHeapPacing(t *testing.T) {
+	testHeap(t, 128)
+	const count = 1 << 15
+	for i := range uint32(count) {
+		store(heapStatic+4*i, alloc(4))
+		store(heapShadow, heapStatic+4*(i+1))
+	}
+	collect()
+	if got := load(heapBudget); got != 4<<20 {
+		t.Fatalf("dense heap budget %d", got)
+	}
+	// The allowance is neither a floor for sparse heaps nor a way to
+	// exceed an explicit memory limit.
+	store(heapLimit+4, 0)
+	store(heapLimit, load(heapBase)+load(heapAllocated)+2*heapPage)
+	collect()
+	if got := load(heapBudget); got != 2*heapPage {
+		t.Fatalf("limited budget %d", got)
+	}
+	store(heapShadow, heapStatic)
+	collect()
+	if load(heapBudget) != heapPage || load(heapLive) != 0 {
+		t.Fatal("empty heap retained dense budget")
+	}
+}

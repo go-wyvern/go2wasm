@@ -12,11 +12,15 @@ import (
 )
 
 type emitter struct {
-	inlineCells map[*ssa.Alloc]bool
-	deferEnv    map[*ssa.Defer]int
-	unboxed     map[*ssa.MakeInterface]bool
-	dead        map[ssa.Instruction][]int
-	edgeDrops   map[[2]int][]int
+	inlineCells   map[*ssa.Alloc]bool
+	registerCells map[*ssa.Alloc]bool
+	frameCells    map[*ssa.Alloc]int
+	frameBytes    int
+	deferEnv      map[*ssa.Defer]int
+	unboxed       map[*ssa.MakeInterface]bool
+	byteViews     map[*ssa.Convert]bool
+	dead          map[ssa.Instruction][]int
+	edgeDrops     map[[2]int][]int
 	wasm.Function
 	unwindState
 	*program
@@ -76,6 +80,12 @@ func (e *emitter) function(fn *ssa.Function) error {
 	for _, block := range fn.Blocks {
 		for i := 0; i < len(block.Instrs); i++ {
 			inst := block.Instrs[i]
+			if x, ok := inst.(*ssa.Convert); ok && borrowBytes(x, block.Instrs[i+1:]) {
+				if e.byteViews == nil {
+					e.byteViews = make(map[*ssa.Convert]bool)
+				}
+				e.byteViews[x] = true
+			}
 			if x, ok := inst.(*ssa.UnOp); ok && i+1 < len(block.Instrs) &&
 				(borrowHeader(x, block.Instrs[i+1]) || e.borrowArgument(x, block.Instrs[i+1:])) {
 				if e.borrowed == nil {
@@ -98,6 +108,18 @@ func (e *emitter) function(fn *ssa.Function) error {
 				}
 			}
 			if alloc, ok := inst.(*ssa.Alloc); ok {
+				if scalarCell(alloc) {
+					id, err := e.addLocal(alloc.Type().Underlying().(*types.Pointer).Elem())
+					if err != nil {
+						return err
+					}
+					if e.registerCells == nil {
+						e.registerCells = make(map[*ssa.Alloc]bool)
+					}
+					e.registerCells[alloc] = true
+					e.locals[alloc] = id
+					continue
+				}
 				if inlineCapture(alloc, block.Instrs[i+1:]) {
 					if e.inlineCells == nil {
 						e.inlineCells = make(map[*ssa.Alloc]bool)
@@ -122,10 +144,17 @@ func (e *emitter) function(fn *ssa.Function) error {
 							e.wrappers = make(map[*ssa.Alloc]*ssa.Store)
 						}
 						e.wrappers[alloc] = init
+					} else if !e.suspends[fn] && copiedSnapshot(load) && e.frameCell(alloc) {
+						e.locals[alloc] = e.scratch()
+						continue
 					}
 				} else {
 					e.matchSliceTemp(alloc, block.Instrs[i+1:])
 					i += e.matchTable(alloc, block.Instrs[i+1:])
+					if !e.suspends[fn] && !e.inlineCells[alloc] && e.sliceTemps[alloc] == nil && e.frameCell(alloc) {
+						e.locals[alloc] = e.scratch()
+						continue
+					}
 				}
 			}
 			v, ok := inst.(ssa.Value)
@@ -205,7 +234,8 @@ func (e *emitter) function(fn *ssa.Function) error {
 		}
 		e.traced = true
 	}
-	e.tempOffset = size
+	e.tempOffset = size + e.frameBytes
+	e.tempSize += e.frameBytes
 	size += e.tempSize
 	if size > 0 {
 		e.frame = len(e.Params) + len(e.Locals)
@@ -312,6 +342,17 @@ func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error
 	}
 	switch x := inst.(type) {
 	case *ssa.Alloc:
+		if e.registerCells[x] {
+			// Wasm locals start at zero, but a loop can execute an allocation repeatedly.
+			if block.Index != 0 {
+				t := x.Type().Underlying().(*types.Pointer).Elem()
+				if err := e.load(ssa.NewConst(nil, t)); err != nil {
+					return err
+				}
+				e.set(e.locals[x])
+			}
+			return nil
+		}
 		if e.inlineCells[x] {
 			return nil
 		}
@@ -372,7 +413,7 @@ func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error
 	case *ssa.MapUpdate:
 		return e.mapUpdate(x)
 	case *ssa.Store:
-		if a, ok := x.Addr.(*ssa.Alloc); ok && e.inlineCells[a] {
+		if a, ok := x.Addr.(*ssa.Alloc); ok && (e.inlineCells[a] || e.registerCells[a]) {
 			if err := e.load(x.Val); err != nil {
 				return err
 			}
@@ -472,6 +513,9 @@ func (e *emitter) value(v ssa.Value) error {
 			return e.receive(x)
 		}
 		if x.Op == token.MUL {
+			if a, ok := x.X.(*ssa.Alloc); ok && e.registerCells[a] {
+				return e.load(a)
+			}
 			if f, ok := x.X.(*ssa.FieldAddr); ok {
 				if id, ok := e.fields[f]; ok {
 					e.local(wasm.LocalGet, id)
@@ -491,6 +535,9 @@ func (e *emitter) value(v ssa.Value) error {
 		}
 		return e.unary(x)
 	case *ssa.Convert:
+		if e.byteViews[x] {
+			return e.load(x.X)
+		}
 		return e.convert(x.X, x.Type())
 	case *ssa.ChangeType:
 		return e.load(x.X)
@@ -508,6 +555,16 @@ func (e *emitter) value(v ssa.Value) error {
 	case *ssa.Extract:
 		e.local(wasm.LocalGet, e.tuples[x.Tuple][x.Index])
 	case *ssa.Alloc:
+		if off, ok := e.frameCells[x]; ok {
+			e.tempAddress(-off)
+			if x.Block().Index != 0 {
+				e.i32(0)
+				e.i32(abi.Size(x.Type().Underlying().(*types.Pointer).Elem()))
+				e.Code.Fill()
+				e.tempAddress(-off)
+			}
+			return nil
+		}
 		if init := e.wrappers[x]; init != nil {
 			// Nil interfaces and slices use address zero. A struct must
 			// still have an address on which field selection is valid.

@@ -389,8 +389,10 @@ func heapSweep(base, top uint32) {
 		// Many small, long-lived objects take more time to trace per
 		// byte than a few buffers. Amortize that cost by allowing up
 		// to one small size class range per live object, capped at
-		// one MiB. Keep GOGC scaling and the soft limit intact.
-		allowance := uint32(16 * heapPage)
+		// four MiB. This scales with the live set, not the total
+		// number allocated since the last collection. Small heaps
+		// still start at one page. Apply GOGC and the limit below.
+		allowance := uint32(64 * heapPage)
 		if live < allowance/largeSpan {
 			allowance = live * largeSpan
 		}

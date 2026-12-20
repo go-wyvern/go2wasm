@@ -2306,7 +2306,7 @@ func main(){}`)
 
 func TestPortableProcessAndProfile(t *testing.T) {
 	m := gcModule(t, `package main
-import("bytes";"context";"errors";"os";"os/exec";"runtime/pprof";"strings")
+import("bytes";"context";"errors";"os";"os/exec";"runtime";"runtime/pprof";"strings")
 func Commands() bool {
     if err:=exec.Command("missing").Run(); !errors.Is(err,exec.ErrNotFound){return false}
     if os.WriteFile("/tmp/tool",[]byte("data"),0755)!=nil || os.Setenv("PATH","/tmp")!=nil {return false}
@@ -2315,6 +2315,21 @@ func Commands() bool {
     ctx,cancel:=context.WithCancel(context.Background())
     cancel()
     return errors.Is(exec.CommandContext(ctx,"tool").Run(),context.Canceled)
+}
+func Truncated() bool {
+    var buf [2048]byte
+    var trace string
+    for size:=len(buf);size>=0;size-- {
+        if size<len(buf) {buf[size]=0xff}
+        n:=runtime.Stack(buf[:size],false)
+        if size==len(buf) {
+            trace=string(buf[:n])
+            if n==size || !strings.HasPrefix(trace,"goroutine 1 [running]:\n") ||
+               !strings.Contains(trace,"main.Truncated()\n\t") || !strings.HasSuffix(trace," +0x0\n") {return false}
+            size=n
+        } else if n!=size || buf[n]!=0xff || string(buf[:n])!=trace[:n] {return false}
+    }
+    return true
 }
 func Stack() bool {
     p:=pprof.Lookup("goroutine")
@@ -2325,6 +2340,7 @@ func Stack() bool {
 func main(){}`)
 	gcCheck(t, m, "Commands", 1)
 	gcCheck(t, m, "Stack", 1)
+	gcCheck(t, m, "Truncated", 1)
 }
 
 func TestPrintWideConstants(t *testing.T) {
@@ -2820,6 +2836,80 @@ func Check() bool {
 	gcCheck(t, m, "NoCopies", 1)
 }
 
+func TestPrivateCellsAndConfinedArguments(t *testing.T) {
+	m := gcModule(t, `package example
+import "runtime"
+
+type pair struct { x, y int }
+func add(p *int, n int){ *p += n }
+func change(p *pair) { add(&p.y, p.x+1) }
+func update(x, y *int) int { *x = 41; *y++; return *x }
+func NoAlloc() bool {
+    var stats runtime.MemStats
+    runtime.ReadMemStats(&stats)
+    before:=stats.Mallocs
+    for i:=0;i<256;i++ {
+        p:=pair{x:i}
+        change(&p)
+        if p.y!=i+1 {return false}
+        var a [2]int
+        add(&a[1], i)
+        if a[0]!=0 || a[1]!=i {return false}
+        if update(&a[0], &a[0])!=42 {return false}
+    }
+    runtime.ReadMemStats(&stats)
+    return stats.Mallocs==before
+}
+func save(p *pair) *int { return &p.y }
+func leaked(n int) *int { p:=pair{y:n}; return save(&p) }
+func sub(a []byte) []byte {return a[1:]}
+func retained(n byte) []byte {var a [4]byte;a[1]=n;return sub(a[:])}
+var saved *int
+func put(a *int) { saved=a }
+func capture() { i:=21; put(&i) }
+func escape() bool {
+    a:=leaked(11); b:=leaked(17); c:=retained(5); d:=retained(12)
+    capture()
+    runtime.GC()
+    return *a==11 && *b==17 && *saved==21 && c[0]==5 && d[0]==12
+}
+func pause(ch chan int) { <-ch; runtime.GC() }
+func delayed(ch chan int, p *int) (out *int) {
+    defer pause(ch)
+    return p
+}
+func Check() bool {
+    ch:=make(chan int)
+    go func(){runtime.GC();ch<-1}()
+    n:=42
+    return *delayed(ch,&n)==42 && escape()
+}
+`)
+	gcCheck(t, m, "NoAlloc", 1)
+	gcCheck(t, m, "Check", 1)
+}
+
+func TestRawAddressCellsDoNotPinObjects(t *testing.T) {
+	m := gcModule(t, `package example
+import ("runtime";"unsafe")
+type address uintptr
+func ref() address {
+    b:=new([200000]byte)
+    return address(uintptr(unsafe.Pointer(&b[0])))
+}
+func verify(q *address) bool {return *q!=0}
+var hold []byte
+func Check() bool {
+    var cell struct { list [1]address }
+    cell.list[0]=ref()
+    for i:=0;i<70;i++ {hold=make([]byte,40000)}
+    var m runtime.MemStats
+    runtime.ReadMemStats(&m)
+    return verify(&cell.list[0]) && m.NumGC>0 && m.HeapAlloc<200000
+}`)
+	gcCheck(t, m, "Check", 1)
+}
+
 func TestNonEscapingSliceArguments(t *testing.T) {
 	m := gcModule(t, `package example
 import "runtime"
@@ -2926,6 +3016,48 @@ func Check() bool {
 }
 `)
 	gcCheck(t, m, "Check", 1)
+}
+
+func TestBorrowedByteConversions(t *testing.T) {
+	m := gcModule(t, `package main
+import ("runtime"; "bytes")
+func sum(s string) int {
+    total:=0
+    for _,v:=range []byte(s) { total+=int(v) }
+    return total
+}
+func Check() bool {
+    b:=[]byte("Go")
+    c:=[]byte("Go")
+    table:=map[string]int{"Go": 7}
+    var m runtime.MemStats
+    runtime.ReadMemStats(&m)
+    before:=m.Mallocs
+    for i:=0;i<20;i++ {
+        if !bytes.Equal(b,c) || string(b)!="Go" || table[string(b)]!=7 ||
+           sum("Go")!=182 || len(string(b))!=2 || []byte("Go")[0]!='G' {return false}
+        runtime.KeepAlive(b)
+        runtime.KeepAlive(float64(i))
+    }
+    runtime.ReadMemStats(&m)
+    return before==m.Mallocs
+}
+func mutate(b []byte)string{b[0]='X';return "Go"}
+func Snapshots() bool {
+    b:=[]byte("Go")
+    m:=map[string]int{}
+    m[string(b)]=1
+    saved:=string(b)+""
+    if string(b)!=mutate(b) || m["Go"]!=1 || saved!="Go" {return false}
+    runtime.GC()
+    s:=string(b)
+    c:=[]byte(s)
+    c[0]='Y'
+    empty:=[]byte("")
+    return s=="Xo" && cap(c)>=2 && c[0]=='Y' && empty!=nil && string([]byte(nil))==""
+}`)
+	gcCheck(t, m, "Check", 1)
+	gcCheck(t, m, "Snapshots", 1)
 }
 
 func TestLocalInterfaces(t *testing.T) {
