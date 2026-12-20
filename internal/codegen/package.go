@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/go-wyvern/go2wasm/internal/abi"
 	"github.com/go-wyvern/go2wasm/internal/frontend"
 	"github.com/go-wyvern/go2wasm/internal/linker"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
@@ -27,7 +28,7 @@ func (p *program) packages() []*ssa.Package {
 			p.table = true
 			return
 		}
-		if pkg == types.Unsafe || pkg.Path() == "runtime" || (p.guest && pkg.Path() == p.hostPath) {
+		if pkg == types.Unsafe || pkg.Path() == "runtime" || (p.guest && p.linkedPath(pkg.Path())) {
 			return
 		}
 		deps := slices.Clone(pkg.Imports())
@@ -59,6 +60,47 @@ func symbol(f *types.Func) string {
 		t = types.Unalias(ptr.Elem())
 	}
 	return linker.Prefix + "method." + t.(*types.Named).Obj().Name() + "." + f.Name()
+}
+
+func (p *program) linkedPath(path string) bool {
+	return path == p.hostPath || slices.Contains(p.linkedPackages, path)
+}
+func (p *program) publicPackage(pkg *ssa.Package) bool {
+	return pkg == p.hostAPI || (!p.guest && len(p.linkedPackages) > 0 && p.linkedPath(pkg.Pkg.Path()))
+}
+func qualified(f *types.Func) string {
+	return linker.Prefix + "pkg." + f.Pkg().Path() + "." + symbol(f)
+}
+func (p *program) publicName(f *types.Func) string {
+	if len(p.linkedPackages) != 0 {
+		return qualified(f)
+	}
+	return symbol(f)
+}
+
+// PackageSymbols includes private methods: embedding a type can promote a
+// sealed method that the guest cannot name directly.
+func PackageSymbols(pkg *types.Package) []string {
+	var names []string
+	scope := pkg.Scope()
+	for _, name := range scope.Names() {
+		switch obj := scope.Lookup(name).(type) {
+		case *types.Func:
+			if obj.Exported() && obj.Signature().TypeParams().Len() == 0 {
+				names = append(names, qualified(obj))
+			}
+		case *types.TypeName:
+			if n, ok := obj.Type().(*types.Named); ok && !obj.IsAlias() && !types.IsInterface(n) && n.TypeParams().Len() == 0 {
+				for i := range n.NumMethods() {
+					f := n.Method(i)
+					if f.Signature().TypeParams().Len() == 0 {
+						names = append(names, qualified(f))
+					}
+				}
+			}
+		}
+	}
+	return names
 }
 
 // A pointer can call a value method via a compiler-generated wrapper,
@@ -104,7 +146,7 @@ func adapters(n *types.Named, add func(string, *types.Selection)) {
 }
 
 func (p *program) importedAdapter(sel *types.Selection) (*types.Package, string) {
-	if p.guest {
+	if p.guest && len(p.linkedPackages) == 0 {
 		if pkg, name := adapterSymbol(sel); pkg != nil && pkg.Path() == p.hostPath {
 			return pkg, name
 		}
@@ -115,6 +157,9 @@ func (p *program) importedAdapter(sel *types.Selection) (*types.Package, string)
 // Stable table positions for public host functions and concrete methods.
 // The synthetic package and the defining package see the same set.
 func (p *program) publicSymbols(pkg *types.Package) []string {
+	if len(p.linkedPackages) != 0 {
+		return p.bundleSymbols
+	}
 	if names, ok := p.hostSymbols[pkg]; ok {
 		return names
 	}
@@ -176,8 +221,8 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 				// RelString includes the receiver of a method. A package may
 				// declare several methods and a function with the same name.
 				p.extern[fn.RelString(p.root.Pkg)] = fn
-			} else if p.guest && fn.Pkg != nil && fn.Pkg.Pkg.Path() == p.hostPath {
-				p.extern[symbol(fn.Object().(*types.Func))] = fn
+			} else if p.guest && fn.Pkg != nil && p.linkedPath(fn.Pkg.Pkg.Path()) {
+				p.extern[p.publicName(fn.Object().(*types.Func))] = fn
 			}
 			return
 		}
@@ -200,7 +245,7 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 			// A dependency contributes its initializer and the functions
 			// reachable from SSA operands, including methods used via
 			// interfaces. Its other exports are not Wasm entry points.
-			if pkg != p.root && pkg != p.hostAPI && name != "init" {
+			if pkg != p.root && !p.publicPackage(pkg) && name != "init" {
 				continue
 			}
 			switch m := pkg.Members[name].(type) {
@@ -222,7 +267,10 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 					m = target
 				}
 				add(m)
-				if (pkg == p.root || pkg == p.hostAPI) && exported {
+				if (pkg == p.root || p.publicPackage(pkg)) && exported {
+					if p.publicPackage(pkg) && len(p.linkedPackages) != 0 {
+						name = p.publicName(pkg.Pkg.Scope().Lookup(name).(*types.Func))
+					}
 					if prev, ok := p.exports[m]; ok && prev != name {
 						return nil, fmt.Errorf("cannot export %s as both %s and %s", m, prev, name)
 					}
@@ -233,7 +281,7 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 				if !ok || types.IsInterface(n) || n.TypeParams().Len() != 0 {
 					continue
 				}
-				if pkg == p.hostAPI {
+				if pkg == p.hostAPI && len(p.linkedPackages) == 0 {
 					adapters(n, func(name string, sel *types.Selection) {
 						f := pkg.Prog.MethodValue(sel)
 						add(f)
@@ -247,8 +295,8 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 					}
 					f := pkg.Prog.FuncValue(method)
 					add(f)
-					if pkg == p.hostAPI && method.Exported() {
-						p.exports[f] = symbol(method)
+					if p.publicPackage(pkg) && (method.Exported() || len(p.linkedPackages) != 0) {
+						p.exports[f] = p.publicName(method)
 					}
 				}
 			}
@@ -326,7 +374,7 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 					}
 					for _, sel := range p.interfaceMethods(x.X.Type()) {
 						if _, name := p.importedAdapter(sel); name == "" {
-							add(fn.Prog.MethodValue(sel))
+							add(p.methodValue(sel))
 						}
 					}
 				}
@@ -398,4 +446,66 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 		}
 	}
 	return funcs, nil
+}
+
+// For promoted methods on *T the SSA wrapper dereferences the receiver,
+// follows the embedded field path, then invokes the declared method. If
+// the first field has the same offset and type, the outer pointer type
+// is erased at the Wasm ABI. Never share wrappers for values (which copy
+// the outer object) or between different embedded receiver types.
+type promotedKey struct {
+	indirect bool
+	field    types.Type
+	offset   int64
+	method   types.Object
+}
+
+func (p *program) methodValue(sel *types.Selection) *ssa.Function {
+	ptr, ok := types.Unalias(sel.Recv()).(*types.Pointer)
+	if len(sel.Index()) < 2 {
+		return p.root.Prog.MethodValue(sel)
+	}
+	if !ok {
+		// Boxed structs are already passed by address. If the first hop
+		// loads an embedded pointer, the wrapper can only access that
+		// pointer, never modify or take the address of the enclosing value.
+		st, structValue := sel.Recv().Underlying().(*types.Struct)
+		if structValue {
+			if _, viaPointer := types.Unalias(st.Field(sel.Index()[0]).Type()).(*types.Pointer); viaPointer {
+				m := p.root.Prog.MethodSets.MethodSet(types.NewPointer(sel.Recv())).Lookup(sel.Obj().Pkg(), sel.Obj().Name())
+				if m != nil && m.Obj() == sel.Obj() {
+					return p.methodValue(m)
+				}
+			}
+		}
+		return p.root.Prog.MethodValue(sel)
+	}
+	s, ok := ptr.Elem().Underlying().(*types.Struct)
+	if !ok {
+		return p.root.Prog.MethodValue(sel)
+	}
+	index := sel.Index()[0]
+	var offset int64
+	if index != 0 {
+		fields := make([]*types.Var, index+1)
+		for i := range fields {
+			fields[i] = s.Field(i)
+		}
+		offset = abi.Sizes.Offsetsof(fields)[index]
+	}
+	field := types.Unalias(s.Field(index).Type())
+	pt, indirect := field.(*types.Pointer)
+	if indirect {
+		field = types.Unalias(pt.Elem())
+	}
+	k := promotedKey{indirect, field, offset, sel.Obj()}
+	if fn := p.promoted[k]; fn != nil {
+		return fn
+	}
+	if p.promoted == nil {
+		p.promoted = map[promotedKey]*ssa.Function{}
+	}
+	fn := p.root.Prog.MethodValue(sel)
+	p.promoted[k] = fn
+	return fn
 }

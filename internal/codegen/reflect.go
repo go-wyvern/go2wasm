@@ -475,7 +475,7 @@ func (p *program) retainReflected(t types.Type, add func(*ssa.Function)) {
 		if ptr, ok := t.(*types.Pointer); ok {
 			receiver = types.Unalias(ptr.Elem())
 		}
-		if n, ok := receiver.(*types.Named); ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == p.hostPath {
+		if n, ok := receiver.(*types.Named); ok && n.Obj().Pkg() != nil && p.linkedPath(n.Obj().Pkg().Path()) {
 			return
 		}
 	}
@@ -484,12 +484,12 @@ func (p *program) retainReflected(t types.Type, add func(*ssa.Function)) {
 	// and pointer methods, including synthetic receiver wrappers.
 	if n, ok := t.(*types.Named); ok {
 		for _, sel := range p.interfaceMethods(types.NewPointer(n)) {
-			add(p.root.Prog.MethodValue(sel))
+			add(p.methodValue(sel))
 		}
 	}
 	for _, sel := range p.interfaceMethods(t) {
 		if _, name := p.importedAdapter(sel); name == "" {
-			add(p.root.Prog.MethodValue(sel))
+			add(p.methodValue(sel))
 		}
 	}
 	switch u := t.Underlying().(type) {

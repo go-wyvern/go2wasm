@@ -34,6 +34,13 @@ func (e *Engine) CompileHostPackage(files map[string][]byte, path string) ([]byt
 	return e.compiler().CompileHostPackage(files, path)
 }
 
+// CompileHostPackages exposes imported packages using Go export data.
+// The first path is the primary host import. Select the defining packages
+// of methods needed through embedded types and aliases as well.
+func (e *Engine) CompileHostPackages(files map[string][]byte, paths ...string) ([]byte, error) {
+	return e.compiler().CompileHostPackages(files, paths...)
+}
+
 // CompileGuest checks imports of the Go package declared by the saved host.
 // The result imports the host's memory, function table and runtime.
 func (e *Engine) CompileGuest(files map[string][]byte, host []byte) ([]byte, error) {

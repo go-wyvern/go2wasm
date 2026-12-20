@@ -4,6 +4,7 @@ package compiler
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -108,6 +109,43 @@ func emitHost(root, public *ssa.Package, path string) ([]byte, error) {
 		return nil, err
 	}
 	return emit(root, public, linker.NewHost(path, api), false)
+}
+
+// CompileHostPackages exposes imported packages using Go export data.
+// The first path is the primary host import. Select the defining packages
+// of methods needed through embedded types and aliases as well.
+func (e *Engine) CompileHostPackages(files map[string][]byte, paths ...string) ([]byte, error) {
+
+	if len(paths) == 0 {
+		return nil, fmt.Errorf("missing host packages")
+	}
+	root, err := frontend.BuildPackage(files, e.Packages, "", "")
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var symbols []string
+	for _, path := range paths {
+		if err := module.CheckImportPath(path); err != nil {
+			return nil, err
+		}
+		if seen[path] || path == "runtime" || path == "unsafe" || path == frontend.ConsolePath || path == frontend.EventPath {
+			return nil, fmt.Errorf("duplicate or reserved host path %q", path)
+		}
+		seen[path] = true
+		pkg := root.Prog.ImportedPackage(path)
+		if pkg == nil {
+			return nil, fmt.Errorf("host does not import package %q", path)
+		}
+		symbols = append(symbols, codegen.PackageSymbols(pkg.Pkg)...)
+	}
+	slices.Sort(symbols)
+	api, err := frontend.ExportBundle(root, paths, symbols)
+	if err != nil {
+		return nil, err
+	}
+	return emit(root, root.Prog.ImportedPackage(paths[0]), linker.NewHost(paths[0], api), false)
+
 }
 
 // CompileGuest checks imports of the Go package declared by the saved host.

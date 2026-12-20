@@ -54,7 +54,11 @@ func NewHost(path, api string) Contract {
 }
 
 func (h Contract) Guest() Contract {
-	return Contract{Version: h.Version, Kind: Guest, Path: h.Path, ID: h.ID, GroupSize: h.GroupSize}
+	var api string
+	if len(h.API) > 0 && h.API[0] == '{' {
+		api = h.API
+	}
+	return Contract{Version: h.Version, API: api, Kind: Guest, Path: h.Path, ID: h.ID, GroupSize: h.GroupSize}
 }
 
 // Naming an actual Wasm import after the contract also enforces compatibility

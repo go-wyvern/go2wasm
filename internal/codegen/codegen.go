@@ -19,6 +19,7 @@ import (
 )
 
 type program struct {
+	promoted                  map[promotedKey]*ssa.Function
 	smallFrames               int // first fixed-size shadow frame helper in a linked host
 	smallBoxes                map[*types.Basic]int
 	constantBoxes             map[boxKey]int
@@ -46,6 +47,8 @@ type program struct {
 	panicFn                   *ssa.Function
 	deferSites                map[*ssa.Function][]*ssa.Defer
 	hostPath                  string
+	linkedPackages            []string
+	bundleSymbols             []string
 	table                     bool
 	exports                   map[*ssa.Function]string
 	extern                    map[string]*ssa.Function
@@ -125,6 +128,16 @@ func buildRuntime(sources map[string][]byte, offset, jsSweep int) (*library, err
 func Lower(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool) (wasm.Module, error) {
 	var m wasm.Module
 	p := program{root: pkg, hostAPI: hostAPI, mountRoot: mountRoot, hostPath: contract.Path, table: contract.Kind != "", indices: make(map[*ssa.Function]int), globals: make(map[*ssa.Global]int), guest: contract.Kind == linker.Guest}
+	if len(contract.API) > 0 && contract.API[0] == '{' {
+		b, err := frontend.ReadBundle(contract.API)
+		if err != nil {
+			return m, err
+		}
+		p.linkedPackages, p.bundleSymbols = b.Paths, b.Symbols
+		if p.guest {
+			contract.API = ""
+		}
+	}
 	if contract.Kind != "" {
 		var err error
 		m.Contract, err = json.Marshal(contract)

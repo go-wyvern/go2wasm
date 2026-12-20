@@ -1999,3 +1999,56 @@ func Value() {}`), path); err == nil || !strings.Contains(err.Error(), `duplicat
 		t.Fatalf("unexpected name collision result: %v", err)
 	}
 }
+
+func TestCompileHostPackages(t *testing.T) {
+	const a, b = "example.org/first", "example.org/second"
+	builder := New()
+	builder.Packages = map[string]map[string][]byte{
+		a: files(`package first
+type Value struct{N int32}
+func (v *Value) private() int32 {return v.N}
+type Sealed interface{private() int32;Extra() int32}
+func Read(s Sealed) int32{return s.private()+s.Extra()}
+func Add(v int32) int32{return v+7}
+`),
+		b: files(`package second
+import "example.org/first"
+type Alias = first.Value
+func Add(v int32)int32{return v+10}
+func Run(f func(int32) int32) int32{return f(20)}
+func Create() Alias {return Alias{N:2}}`),
+	}
+	app := files(`package main; import _ "example.org/second";func main(){}`)
+	for _, paths := range [][]string{nil, {a, a}, {"example.org/missing"}} {
+		if _, err := builder.CompileHostPackages(app, paths...); err == nil {
+			t.Fatal(paths)
+		}
+	}
+	for _, paths := range [][]string{{a, b}, {b, a}} {
+		host, err := builder.CompileHostPackages(app, paths...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := openHost(t, host)
+		build, err := New().PrepareGuests(host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			script, err := build(files(`package main
+import "example.org/first"
+import "example.org/second"
+type Box struct{second.Alias}
+func(b *Box) Extra() int32{return first.Add(second.Run(second.Add))}
+func Step() int32{return first.Read(&Box{second.Create()})}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := loadGuest(t, h, script)
+			checkCall(t, g, "Step", 39)
+			if err := g.Close(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}

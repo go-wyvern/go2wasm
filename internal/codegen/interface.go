@@ -454,7 +454,7 @@ func (e *emitter) writeDescriptor(t types.Type, kind byte, methods []*types.Sele
 			}
 			e.i32(index + 1)
 		} else {
-			fn := e.root.Prog.MethodValue(sel)
+			fn := e.methodValue(sel)
 			if fn == nil {
 				return fmt.Errorf("missing concrete method %v", sel)
 			}

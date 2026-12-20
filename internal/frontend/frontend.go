@@ -80,6 +80,9 @@ func importerForBuild(packages map[string]map[string][]byte, hostPath, hostAPI s
 		if _, exists := packages[hostPath]; exists || hostPath == "runtime" || hostPath == EventPath || hostPath == ConsolePath {
 			return nil, fmt.Errorf("conflicting host import path %q", hostPath)
 		}
+		if strings.HasPrefix(hostAPI, "{") {
+			return i, i.installBundle(hostAPI, packages)
+		}
 		if _, err := i.declarations(hostPath, hostAPI); err != nil {
 			return nil, fmt.Errorf("invalid host declarations: %w", err)
 		}
