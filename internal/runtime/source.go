@@ -7,12 +7,16 @@ import _ "embed"
 // Layout shared by the compiler and the embedded runtime. These offsets
 // are internal diagnostics, not a versioned application ABI.
 const (
-	StaticBase  = heapStatic
-	ShadowBytes = heapStack
-	ShadowTop   = heapShadow
-	Collections = heapCycles
-	LiveBlocks  = heapLive
-	Reclaimed   = heapFreed
+	TraceHead        = traceHead
+	TraceFault       = 180
+	TraceFaultModule = 184
+	Forced           = heapForced
+	StaticBase       = heapStatic
+	ShadowBytes      = heapStack
+	ShadowTop        = heapShadow
+	Collections      = heapCycles
+	LiveBlocks       = heapLive
+	Reclaimed        = heapFreed
 )
 
 // Reserved words in shared linear memory.
@@ -63,11 +67,28 @@ func NumCPU() int { return 1 }
 func GOMAXPROCS(n int) int { return 1 }
 func KeepAlive(x any) {}
 func Breakpoint()
-func GC()
+// Keep GC as a Go function so indirect calls count forced collections
+// and dispatch pending finalizers just like direct calls.
+func GC() { forceCollect() }
+func forceCollect()
 func Gosched()`),
 		"panic.go": panics,
 		"fault.go": faults,
 	}
+}
+
+//go:embed api.go
+var api []byte
+
+//go:embed layout.go
+var layout []byte
+
+// PublicSources also includes diagnostics, needed only for an explicit import.
+func PublicSources() map[string][]byte {
+	files := PanicSources()
+	files["api.go"] = api
+	files["layout.go"] = layout
+	return files
 }
 
 //go:embed heap.go
@@ -93,6 +114,7 @@ func trap()
 func Sources() map[string][]byte {
 	return map[string][]byte{
 		"heap.go":       heap,
+		"layout.go":     layout,
 		"fault.go":      faults,
 		"slices.go":     slices,
 		"intrinsics.go": []byte(intrinsics),

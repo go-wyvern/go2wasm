@@ -159,11 +159,9 @@ func (e *emitter) methodID(m *types.Func) {
 
 var boxKinds = [...]byte{wasm.I32, wasm.I64, wasm.F32, wasm.F64}
 
-// One allocation contains the two-word header, an eight-byte payload and
-// the descriptor. Header copies keep both interior pointers live. The payload
-// is the SSA representation, so aggregate values point at immutable snapshots.
-// The descriptor holds a type ID, representation kind and method count,
-// followed by 16-byte entries containing a method ID and a table handle.
+// Dynamic values have a two-word header pointing to an eight-byte SSA
+// payload and a descriptor. Modules with reflection share static type
+// records. The compact backend can keep a descriptor inline instead.
 func (e *emitter) makeInterface(x *ssa.MakeInterface) error {
 	t := x.X.Type()
 	kind, err := representation(t)
@@ -172,17 +170,19 @@ func (e *emitter) makeInterface(x *ssa.MakeInterface) error {
 	}
 	methods := e.interfaceMethods(t)
 	base := e.scratch()
-	e.i32(36 + 16*len(methods))
+	size := 16
+	if e.reflection == nil {
+		size += 20 + 16*len(methods)
+	}
+	e.i32(size)
 	e.helper("alloc")
 	e.local(wasm.LocalSet, base)
 	get := func() { e.local(wasm.LocalGet, base) }
-	for i, off := range []int{8, 16} {
-		get()
-		get()
-		e.i32(off)
-		e.Code.Op(wasm.I32Add)
-		e.Code.Mem(wasm.I32Store, 2, 4*i)
-	}
+	get()
+	get()
+	e.i32(8)
+	e.Code.Op(wasm.I32Add)
+	e.Code.Mem(wasm.I32Store, 2, 0)
 	get()
 	if err := e.load(x.X); err != nil {
 		return err
@@ -190,8 +190,30 @@ func (e *emitter) makeInterface(x *ssa.MakeInterface) error {
 	_, store, align := slotOps(kind)
 	e.Code.Mem(store, align, 8)
 	get()
+	if e.reflection != nil {
+		rec, err := e.reflectType(t, true)
+		if err != nil {
+			return err
+		}
+		e.address(rec.desc)
+	} else {
+		desc := func() { get(); e.i32(16); e.Code.Op(wasm.I32Add) }
+		if err := e.writeDescriptor(t, kind, methods, desc); err != nil {
+			return err
+		}
+		desc()
+	}
+	e.Code.Mem(wasm.I32Store, 2, 4)
+	get()
+	return nil
+}
+
+// A descriptor holds a type ID, representation kind and method count,
+// followed by 16-byte method entries and the aggregate key layout.
+func (e *emitter) writeDescriptor(t types.Type, kind byte, methods []*types.Selection, get func()) error {
+	get()
 	e.typeID(t)
-	e.Code.Mem(wasm.I64Store, 3, 16)
+	e.Code.Mem(wasm.I64Store, 3, 0)
 	get()
 	flags := int(kind)
 	// The high byte selects the equality rule in runtime.mapInterface.
@@ -212,17 +234,17 @@ func (e *emitter) makeInterface(x *ssa.MakeInterface) error {
 		if err := e.mapKeyKind(t); err != nil {
 			return err
 		}
-		e.Code.Mem(wasm.I32Store, 2, 32+16*len(methods))
+		e.Code.Mem(wasm.I32Store, 2, 16+16*len(methods))
 	}
 	e.i32(flags)
-	e.Code.Mem(wasm.I32Store, 2, 24)
+	e.Code.Mem(wasm.I32Store, 2, 8)
 	get()
 	e.i32(len(methods))
-	e.Code.Mem(wasm.I32Store, 2, 28)
+	e.Code.Mem(wasm.I32Store, 2, 12)
 	for i, sel := range methods {
 		get()
 		e.methodID(sel.Obj().(*types.Func))
-		e.Code.Mem(wasm.I64Store, 3, 32+i*16)
+		e.Code.Mem(wasm.I64Store, 3, 16+i*16)
 		get()
 		if pkg, name := e.importedAdapter(sel); name != "" {
 			index := slices.Index(publicSymbols(pkg), name)
@@ -239,9 +261,8 @@ func (e *emitter) makeInterface(x *ssa.MakeInterface) error {
 				return err
 			}
 		}
-		e.Code.Mem(wasm.I32Store, 2, 40+i*16)
+		e.Code.Mem(wasm.I32Store, 2, 24+i*16)
 	}
-	get()
 	return nil
 }
 
@@ -292,6 +313,13 @@ func (e *emitter) lookupMethod(desc int, m *types.Func) int {
 
 func (e *emitter) typeAssert(x *ssa.TypeAssert) error {
 	t := x.AssertedType
+	// A type used only as an assertion target must still be discoverable
+	// by ArrayOf, MapOf and other runtime constructors.
+	if e.reflectList != 0 {
+		if _, err := e.reflectType(t, false); err != nil {
+			return err
+		}
+	}
 	kind, err := representation(t)
 	if err != nil {
 		return err

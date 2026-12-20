@@ -34,7 +34,10 @@ var packages = map[string]string{
 	"regexp/syntax":        "compile op_string parse perl_groups prog regexp simplify",
 	"text/scanner":         "scanner",
 	"text/tabwriter":       "tabwriter",
-	"time":                 "time format",
+	"time":                 "time format format_rfc3339 zoneinfo zoneinfo_read tzdata/tzdata tzdata/zzipdata",
+	"internal/oserror":     "errors",
+	"io/fs":                "fs stat readdir readfile walk sub glob format readlink",
+	"os":                   "types env",
 	"cmp":                  "cmp",
 	"container/list":       "list",
 	"container/ring":       "ring",
@@ -96,16 +99,43 @@ func adapt(path, src string) string {
 		src = src[:i] + src[j:]
 	}
 	switch path {
+	case "os/types":
+		patch(`"syscall"`, "")
+		patch("syscall.Getpagesize()", "65536")
+	case "os/env":
+		cut("import (", "func Expand(")
+		src = src[:strings.Index(src, "func Getenv(")]
 	case "time/time":
-		src = "package time\n" + src[strings.Index(src, "type Duration int64"):strings.Index(src, "func (t Time) Add(")]
-	case "time/format":
-		quote := src[strings.Index(src, "func quote("):]
-		src = `package time
-import "errors"
-const runeError = '\uFFFD'
-const runeSelf = 0x80
-const lowerhex = "0123456789abcdef"
-` + quote[:strings.Index(quote, "\n}")+2] + "\n" + src[strings.Index(src, "var errLeadingInt"):]
+		// The runtime clock is a separate dependency. Calendar conversions
+		// and encodings must remain usable in import-free Wasm.
+		cut("func Since(", "func (t Time) AddDate(")
+		cut("func now()", "func unixTime(")
+	case "time/zoneinfo":
+		patch(`"syscall"`, "")
+		// The guest has no implicit access to /etc/localtime or the host
+		// environment. Local defaults to UTC and can be replaced by callers.
+		patch("var localLoc Location\nvar localOnce sync.Once", `var localLoc = Location{name: "UTC"}`)
+		cut("if l == &localLoc {", "return l\n}")
+		cut("var zoneinfo *string", "func LoadLocation(")
+		cut("zoneinfoOnce.Do(", "func containsDotDot(")
+		patch("func containsDotDot(", `data,err:=loadFromEmbeddedTZData(name)
+			if err != nil { return nil,err }
+			return LoadLocationFromTZData(name,[]byte(data))
+		}
+		func containsDotDot(`)
+	case "time/zoneinfo_read":
+		patch(`"syscall"`, "")
+		cut("func registerLoadFromEmbeddedTZData(", "type dataIO struct")
+		// Avoid consulting the wall clock just to pre-populate a lookup cache.
+		cut("sec, _, _ := runtimeNow()", "return l, nil")
+		src = src[:strings.Index(src, "func findZone(")]
+	case "time/tzdata/tzdata":
+		// Link the toolchain's IANA database only if LoadLocation is used.
+		cut("import (", "func get4s(")
+		patch(`package tzdata`+"\n", `package time
+		import "errors"
+		`)
+		patch("syscall.ENOENT", `errors.New("unknown time zone " + name)`)
 	case "text/scanner/scanner":
 		patch(`"os"`, "")
 		patch("fmt.Fprintf(os.Stderr, ", "fmt.Printf(")

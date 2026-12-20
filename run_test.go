@@ -1003,13 +1003,17 @@ func TestUpstreamExamples(t *testing.T) {
 				}
 			}
 		}
-		t.Logf("%-20s PASS=%d TOTAL=%d", pkg, counts["PASS"]-oldPassed, len(rows)-oldTotal)
+		passed := counts["PASS"] - oldPassed
+		t.Logf("%-20s PASS=%d TOTAL=%d", pkg, passed, len(rows)-oldTotal)
+		if min := map[string]int{"fmt": 17, "os": 5, "reflect": 7, "runtime": 2, "time": 36}[pkg]; passed < min {
+			t.Errorf("%s: matched %d examples, want at least %d", pkg, passed, min)
+		}
 	}
 	writeUpstreamReport(t, "examples.csv", rows)
 	t.Logf("Go 1.26.0 examples PACKAGES=%d TOTAL=%d NO_OUTPUT=%d NO_PLAY=%d IMPORT=%d COMPILE=%d PANIC=%d TRAP=%d TIMEOUT=%d MISMATCH=%d PASS=%d",
 		len(packages), len(rows), counts["NO_OUTPUT"], counts["NO_PLAY"], counts["IMPORT"], counts["COMPILE"], counts["PANIC"], counts["TRAP"], counts["TIMEOUT"], counts["MISMATCH"], counts["PASS"])
 	// Allow newly supported packages to add examples and expose more gaps.
-	const baseline = 392
+	const baseline = 502
 	if counts["PASS"] < baseline {
 		t.Errorf("matched %d examples, want at least %d", counts["PASS"], baseline)
 	}
@@ -1071,4 +1075,421 @@ func runUpstreamExample(t *testing.T, fset *token.FileSet, ex *doc.Example) (sta
 		return "MISMATCH", fmt.Sprintf("got %.140q, want %.140q", got, want)
 	}
 	return "PASS", ""
+}
+
+func TestRuntimeDiagnostics(t *testing.T) {
+	m := gcModule(t, `package probe
+import "runtime"
+func call() bool {
+    here,source,where,ok:=runtime.Caller(0)
+    if !ok || source!="gc.go" || where!=4 || runtime.FuncForPC(here).Name()!="probe.call" { return false }
+    var top [2]uintptr
+    if runtime.Callers(0,top[:])!=2 {return false}
+    frames:=runtime.CallersFrames(top[:])
+    first,more:=frames.Next()
+    second,last:=frames.Next()
+    if !more || last || first.Function!="runtime.Callers" || second.Function!="probe.call" || second.Line!=7 {return false}
+    pc,file,line,ok:=runtime.Caller(1)
+    if !ok || file!="gc.go" || line<=0 || runtime.FuncForPC(pc).Name()!="probe.Trace" { return false }
+    var buf [8]uintptr
+    n:=runtime.Callers(1,buf[:])
+    it:=runtime.CallersFrames(buf[:n])
+    a,more:=it.Next()
+    b,_:=it.Next()
+    return more && a.Function=="probe.call" && b.PC==pc && b.Line==line
+}
+func Trace() bool { return call() }
+func fault() {
+    defer func(){}()
+    i:=2
+//line probe.go:42
+    _="x"[i]
+}
+func Unwind() (ok bool) {
+    defer func(){
+        if recover()==nil{return}
+        var buf [8]uintptr
+        n:=runtime.Callers(1,buf[:])
+        frames:=runtime.CallersFrames(buf[:n])
+        for {
+            f,more:=frames.Next()
+            if f.Function=="probe.fault" && f.Line==42 { ok=true;return }
+            if !more{return}
+        }
+    }()
+    fault()
+    return false
+}
+func invoke(f func()){ f() }
+func Stats() bool {
+    var before,after runtime.MemStats
+    runtime.ReadMemStats(&before)
+    buf:=make([]byte,4096)
+    invoke(runtime.GC)
+    runtime.ReadMemStats(&after)
+    runtime.KeepAlive(buf)
+    return after.Mallocs>before.Mallocs && after.HeapAlloc>=4096 &&
+        after.TotalAlloc>=before.TotalAlloc+4096 && after.NumForcedGC==before.NumForcedGC+1 &&
+        after.Mallocs-after.Frees==after.HeapObjects
+}`)
+	gcCheck(t, m, "Trace", 1)
+	gcCheck(t, m, "Unwind", 1)
+	gcCheck(t, m, "Stats", 1)
+
+	// Only the external main export enters through runtime.main. A call
+	// from Go to main itself should not create a second startup frame.
+	entry := gcModule(t, `package main
+import "runtime"
+var nested, matched bool
+func main() {
+    if !nested {
+        nested = true
+        main()
+        nested = false
+        return
+    }
+    var pcs [8]uintptr
+    n:=runtime.Callers(1,pcs[:])
+    it:=runtime.CallersFrames(pcs[:n])
+    a,moreA:=it.Next()
+    b,moreB:=it.Next()
+    c,_:=it.Next()
+    matched=moreA && moreB && a.Function=="main.main" && b.Function=="main.main" &&
+        c.Function=="runtime.main" && c.Line>0
+}
+func Check() bool {
+    _,_,_,parent:=runtime.Caller(1)
+    return matched && !parent
+}`)
+	if _, err := entry.ExportedFunction("main").Call(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	gcCheck(t, entry, "Check", 1)
+}
+
+func TestRuntimeFinalizers(t *testing.T) {
+	m := gcModule(t, `package probe
+import "runtime"
+var total int
+type item struct{ next *item; n int }
+func record(x *item) {total=10*total+x.n}
+func Register() int {
+    child:=&item{nil,2}
+    parent:=&item{child,1}
+    canceled:=&item{nil,3}
+    runtime.SetFinalizer(child,record)
+    runtime.SetFinalizer(parent,record)
+    runtime.SetFinalizer(canceled,record)
+    runtime.SetFinalizer(canceled,nil)
+    runtime.GC()
+    runtime.KeepAlive(parent)
+    return total
+}
+func Collect() int { runtime.GC(); return total }`)
+	gcCheck(t, m, "Register", 0)
+	gcCheck(t, m, "Collect", 1)
+	gcCheck(t, m, "Collect", 12)
+	gcCheck(t, m, "Collect", 12)
+
+	m = gcModule(t, `package cleanup
+import "runtime"
+type node struct { next *node }
+var total int
+var handle runtime.Cleanup
+func inc(n int) { total+=n }
+func Setup() int {
+    a,b:=new(node),new(node)
+    a.next=b
+    b.next=a
+    handle=runtime.AddCleanup(a,inc,2)
+    runtime.AddCleanup(a,inc,4)
+    runtime.AddCleanup(b,inc,8)
+    h:=runtime.AddCleanup(a,inc,1)
+    h.Stop()
+    h.Stop()
+    runtime.GC()
+    runtime.KeepAlive(b)
+    return total
+}
+func Collect() int { runtime.GC(); return total }
+func Invalid() (ok bool) {
+    defer func(){ok=recover()!=nil}()
+    p:=new(node)
+    runtime.AddCleanup(p,func(*node){},p)
+    return false
+}`)
+	gcCheck(t, m, "Setup", 0)
+	gcCheck(t, m, "Collect", 14)
+	gcCheck(t, m, "Collect", 14)
+	gcCheck(t, m, "Invalid", 1)
+}
+
+func TestFormatAndScan(t *testing.T) {
+	m := gcModule(t, `package probe
+import (
+    "fmt"
+    "io"
+    "os"
+    "strings"
+)
+type custom int
+func (custom) String() string { return "String fallback" }
+func (x custom) Format(s fmt.State, verb rune) {
+    switch verb {
+    case 'C':
+        fmt.Fprintf(s,"<%d>",int(x))
+    case 'Q':
+        panic("oops")
+    default:
+        io.WriteString(s,fmt.FormatString(s,verb))
+    }
+}
+func Format() bool {
+    x:=custom(7)
+    return fmt.Sprint(x)=="%v" && fmt.Sprintf("%+ #08.3X",x)=="% +#08.3X" &&
+        fmt.Sprintf("%*.*d",0,0,x)=="%0.0d" && fmt.Sprintf("%0*d",-7,x)=="%-7d" &&
+        fmt.Sprintf("%C",x)=="<7>" && fmt.Sprintf("%Q",x)=="%!Q(PANIC=Format method: oops)"
+}
+type word string
+func (w *word) Scan(s fmt.ScanState, verb rune) error {
+    width,ok:=s.Width()
+    if !ok || width!=3 || verb!='v' {return io.ErrUnexpectedEOF}
+    b,err:=s.Token(true,nil)
+    *w=word(b)
+    return err
+}
+type tiny int8
+func Scan() bool {
+    var w word
+    var r rune
+    var x tiny
+    var f float64
+    n,err:=fmt.Sscanf("ab1中","%3v%c",&w,&r)
+    if n!=2 || err!=nil || w!="ab1" || r!='中' { return false }
+    n,err=fmt.Fscanln(strings.NewReader("-7 2.5\n"),&x,&f)
+    if n!=2 || err!=nil || x != -7 || f!=2.5 { return false }
+    n,err=fmt.Sscan("16 128",&x,&x)
+    if n!=1 || err==nil || x!=16 { return false }
+    n,err=fmt.Sscanln("17 18",&x)
+    return n==1 && err!=nil && x==17
+}
+func Stdin() bool {
+    var a,b int
+    var s string
+    if n,err:=fmt.Scan(&a); n!=0 || err!=io.EOF {return false}
+    if os.WriteFile("/tmp/input",[]byte("42\nabc\n7 9\n"),0600)!=nil {return false}
+    f,err:=os.Open("/tmp/input")
+    if err!=nil { return false }
+    os.Stdin=f
+    if n,err:=fmt.Scanln(&a); n!=1 || err!=nil || a!=42 {return false}
+    if n,err:=fmt.Scanf("%s\n",&s); n!=1 || err!=nil || s!="abc" {return false}
+    n,err:=fmt.Scan(&a,&b)
+    return n==2 && err==nil && a==7 && b==9
+}`)
+	for _, name := range []string{"Format", "Scan", "Stdin"} {
+		gcCheck(t, m, name, 1)
+	}
+}
+
+func TestVirtualTime(t *testing.T) {
+	m := gcModule(t, `package probe
+import "time"
+func Zones() bool {
+    loc,err:=time.LoadLocation("Europe/Zurich")
+    if err!=nil {return false}
+    start,err:=time.ParseInLocation("2006-01-02 15:04","2023-03-25 12:00",loc)
+    if err!=nil {return false}
+    end:=start.AddDate(0,0,1)
+    if end.Sub(start)!=23*time.Hour || !end.IsDST() {return false}
+    data,err:=end.MarshalBinary()
+    if err!=nil {return false}
+    var un time.Time
+    return un.UnmarshalBinary(data)==nil && un.Equal(end) &&
+        end.UTC().Format(time.RFC3339)=="2023-03-26T10:00:00Z" &&
+        time.Unix(0,-1).UnixNano()==-1
+}
+func Timers() bool {
+    start:=time.Now()
+    slow:=time.NewTimer(time.Hour)
+    select {
+    case <-slow.C: return false
+    case <-time.After(time.Millisecond):
+    }
+    if !slow.Stop() || slow.Stop() || slow.Reset(time.Millisecond) {return false}
+    if (<-slow.C).Sub(start)!=2*time.Millisecond || slow.Stop() {return false}
+    done:=make(chan bool)
+    cb:=time.AfterFunc(time.Second,func(){done<-true})
+    if !<-done || cb.Stop() {return false}
+    immediate:=time.NewTimer(0)
+    if !immediate.Stop() {return false}
+    select { case <-immediate.C: return false; default: }
+    return time.Since(start)==time.Second+2*time.Millisecond
+}
+func Ticks() bool {
+    start:=time.Now()
+    t:=time.NewTicker(time.Nanosecond)
+    time.Sleep(time.Hour)
+    if time.Since(start)!=time.Hour || (<-t.C).Sub(start)!=time.Nanosecond {return false}
+    t.Reset(time.Millisecond)
+    when:=<-t.C
+    t.Stop()
+    return when.Sub(start)==time.Hour+time.Millisecond && time.Tick(0)==nil
+}`)
+	for _, name := range []string{"Zones", "Timers", "Ticks"} {
+		gcCheck(t, m, name, 1)
+	}
+}
+
+func TestReflectedStorage(t *testing.T) {
+	m := gcModule(t, `package probe
+import ("fmt";"reflect";"runtime";"unsafe")
+type Node struct{
+    Value int16 "json:\"value\""
+    next *Node
+}
+type note string
+func(n note)String()string{return "<"+string(n)+">"}
+func Layout()bool{
+    t:=reflect.TypeFor[Node]()
+    f,ok:=t.FieldByName("Value")
+    if !ok || f.Tag.Get("json")!="value" || f.Type!=reflect.TypeOf(int16(0)) || t.Name()!="Node" || t.Size()!=unsafe.Sizeof(Node{}){return false}
+    x:=reflect.New(t)
+    v:=x.Elem()
+    if v.Field(1).CanInterface() || !v.Field(0).CanSet() {return false}
+    v.Field(0).SetInt(-12)
+    snapshot:=v.Interface().(Node)
+    v.Field(0).SetInt(9)
+    runtime.GC()
+    return snapshot.Value==-12 && x.Interface().(*Node).Value==9 && v.Addr().Interface()==x.Interface()
+}
+func Cyclic()bool{
+    x,y:=&Node{},&Node{}
+    x.next=x;y.next=y
+    a:=map[string][]any{"x":{x, []int{}, "yes"}}
+    b:=map[string][]any{"x":{y, []int{}, "yes"}}
+    if !reflect.DeepEqual(a,b)||reflect.DeepEqual([]int{},[]int(nil)){return false}
+    y.Value=1
+    return !reflect.DeepEqual(a,b)
+}
+func Collections()bool{
+    v:=reflect.MakeSlice(reflect.TypeOf([]int{}),1,3)
+    v.Index(0).SetInt(5)
+    u:=reflect.Append(v,reflect.ValueOf(4))
+    w:=reflect.AppendSlice(u,reflect.ValueOf([]int{7}))
+    reflect.Swapper(w.Interface())(0,2)
+    return reflect.DeepEqual(w.Interface(),[]int{7,4,5}) && v.Index(0).Int()==7
+}
+func Format()bool{
+    return fmt.Sprintf("%+v %v %v %q",struct{N int}{3},map[int]string{12:"x",2:"y"},[]note{"p"},[][]byte{[]byte("go")})=="{N:3} map[2:y 12:x] [<p>] [\"go\"]"
+}`)
+	for _, name := range []string{"Layout", "Cyclic", "Collections", "Format"} {
+		gcCheck(t, m, name, 1)
+	}
+}
+
+func TestReflectedConversions(t *testing.T) {
+	m := gcModule(t, `package probe
+import "reflect"
+type small int8
+type flag bool
+type text string
+type other struct {X int}
+type record struct {X int "json:\"value\""}
+type marker interface {Mark() int}
+func (x small) Mark() int {return int(x)}
+func Numbers() bool {
+    v:=reflect.ValueOf(255)
+    n:=v.Convert(reflect.TypeFor[small]())
+    z:=reflect.ValueOf(complex64(3+4i))
+    return n.Int()==-1 && n.Interface().(small)==-1 && !n.CanSet() &&
+        n.Convert(reflect.TypeFor[uint16]()).Uint()==65535 &&
+        v.Convert(reflect.TypeFor[float64]()).Float()==255 &&
+        reflect.ValueOf(-3.5).Convert(reflect.TypeFor[int16]()).Int()==-3 &&
+        reflect.ValueOf(true).Convert(reflect.TypeFor[flag]()).Bool() &&
+        z.Convert(reflect.TypeFor[complex128]()).Complex()==3+4i &&
+        !v.CanConvert(z.Type())
+}
+func Text() bool {
+    v:=reflect.ValueOf(text("a中"))
+    b:=v.Convert(reflect.TypeFor[[]byte]())
+    r:=v.Convert(reflect.TypeFor[[]rune]())
+    return b.Len()==4 && r.Len()==2 && r.Index(1).Int()=='中' &&
+        r.Convert(v.Type()).String()=="a中" && b.Convert(v.Type()).String()=="a中" &&
+        reflect.ValueOf(uint64(1<<32+65)).Convert(v.Type()).String()=="\uFFFD"
+}
+func Arrays() bool {
+    a:=[]int{1,2}
+    v:=reflect.ValueOf(a)
+    t:=reflect.TypeFor[[3]int]()
+    if !v.Type().ConvertibleTo(t) || v.CanConvert(t) {return false}
+    snapshot:=v.Convert(reflect.TypeFor[[2]int]())
+    ptr:=v.Convert(reflect.TypeFor[*[2]int]())
+    ptr.Elem().Index(0).SetInt(9)
+    return a[0]==9 && snapshot.Index(0).Int()==1 && !snapshot.CanSet()
+}
+func Names() bool {
+    x:=other{5}
+    p:=reflect.ValueOf(&x)
+    p.Convert(reflect.TypeFor[*record]()).Elem().Field(0).SetInt(7)
+    i:=reflect.ValueOf(small(9)).Convert(reflect.TypeFor[marker]())
+    return x.X==7 && i.Kind()==reflect.Interface && i.Elem().Int()==9 &&
+        i.Convert(reflect.TypeFor[any]()).Interface().(small)==9
+}`)
+	for _, name := range []string{"Numbers", "Text", "Arrays", "Names"} {
+		gcCheck(t, m, name, 1)
+	}
+}
+
+func TestRuntimeFunctionPC(t *testing.T) {
+	m := gcModule(t, `package probe
+import ("reflect"; "runtime")
+func f() uintptr {
+    pc,_,_,_:=runtime.Caller(0)
+    return runtime.FuncForPC(pc).Entry()
+}
+func g(v *int) int { return *v }
+func Inspect() bool {
+    x,y:=reflect.ValueOf(f).Pointer(),reflect.ValueOf(g).Pointer()
+    a,b:=runtime.FuncForPC(x),runtime.FuncForPC(y)
+    if x==y || a==nil || b==nil || a.Name()!="probe.f" || b.Name()!="probe.g" {return false}
+    file,line:=a.FileLine(x)
+    n:=1
+    fn:=func() int{return n}
+    c:=runtime.FuncForPC(reflect.ValueOf(fn).Pointer())
+    return a.Entry()==x && b.Entry()==y && f()==x && file=="gc.go" && line==3 &&
+        c!=nil && c.Name()=="probe.Inspect.func1" && runtime.FuncForPC(0)==nil
+}`)
+	gcCheck(t, m, "Inspect", 1)
+}
+
+func TestRuntimeTypes(t *testing.T) {
+	m := gcModule(t, `package probe
+import("reflect";"runtime")
+func Known() bool {
+    a:=reflect.ArrayOf(3,reflect.TypeFor[int]())
+    value:=reflect.New(a).Elem()
+    value.Index(1).SetInt(7)
+    raw:=value.Interface().([3]int)
+    r:=reflect.StructOf([]reflect.StructField{{Name:"X",Type:a}})
+    s:=reflect.SliceOf(r)
+    return raw[1]==7 && s==reflect.TypeFor[[]struct{X [3]int}]() &&
+        reflect.MapOf(a,r)==reflect.TypeOf(map[[3]int]struct{X [3]int}{})
+}
+func Dynamic(n int) bool {
+    a:=reflect.ArrayOf(n,reflect.TypeFor[string]())
+    t:=reflect.StructOf([]reflect.StructField{{Name:"Items",Type:a}})
+    key:=reflect.New(t).Elem()
+    key.FieldByName("Items").Index(n-1).SetString("saved")
+    data:=reflect.MakeMap(reflect.MapOf(t,reflect.TypeOf(0)))
+    data.SetMapIndex(key,reflect.ValueOf(8))
+    runtime.GC()
+    k:=reflect.ValueOf(key.Interface())
+    return data.MapIndex(k).Int()==8 && reflect.ArrayOf(n,reflect.TypeOf(""))==a &&
+        reflect.ArrayOf(n+1,reflect.TypeOf(""))!=a
+}`)
+	gcCheck(t, m, "Known", 1)
+	vals, err := m.ExportedFunction("Dynamic").Call(t.Context(), 17)
+	if err != nil || len(vals) != 1 || vals[0] != 1 {
+		t.Fatalf("dynamic layout: %v, %v", vals, err)
+	}
 }

@@ -2,26 +2,13 @@
 // The compiler replaces the memory primitives with Wasm instructions.
 package runtime
 
-const (
-	heapStatic = 256 // first byte of global storage
-	heapShadow = 64  // first unused byte of the shadow stack
-	heapBase   = 68  // first block, after static storage and the shadow stack
-	heapCycles = 72
-	heapLive   = 76 // live block count at the end of the last sweep
-	heapFreed  = 80 // cumulative number of reclaimed allocations
-	heapEnd    = 84 // first byte past the last block
-	heapCount  = 88 // number of physical blocks, including free blocks
-	heapFree   = 92 // first free block, or zero
-	heapBudget = 96 // allocation bytes before the next automatic collection
-
-	heapPage     = 65536
-	heapMax      = 4096 * heapPage
-	heapStack    = 256 * 1024
-	heapHeader   = 8
-	heapMinBlock = 16
-	heapUsed     = 1
-	heapMarked   = 2
-)
+func addCounter(addr, n uint32) {
+	old := load(addr)
+	store(addr, old+n)
+	if old+n < old {
+		store(addr+4, load(addr+4)+1)
+	}
+}
 
 func initHeap(staticEnd uint32) {
 	if staticEnd < heapStatic || staticEnd > heapMax-heapStack || staticEnd&7 != 0 {
@@ -73,6 +60,9 @@ func alloc(n uint32) uint32 {
 			} else {
 				store(heapBudget, budget-span)
 			}
+			store(heapAllocated, load(heapAllocated)+span)
+			addCounter(heapTotal, span)
+			addCounter(heapMallocs, 1)
 			store(block, span|heapUsed)
 			zero(block+heapHeader, span-heapHeader)
 			return block + heapHeader
@@ -168,9 +158,22 @@ func collect() {
 		index += 4
 	}
 	pending := heapScan(heapStatic, roots, 0)
+	// Keep cleanup closures and arguments strong, even if they retain
+	// their subject. The subject itself is stored complemented.
+	pending = heapScan(cleanupHead, cleanupHead+4, pending)
 	for pending != 0 {
 		block := pending
 		pending = heapScan(block+heapHeader, block+(load(block)&^7), load(block+4))
+	}
+	if load(finalizerHead) != 0 {
+		heapFinalizers(top)
+	}
+	// Run after finalizer marking. Cleanups never resurrect the subject,
+	// so all registrations on unreachable cycles are eligible together.
+	for f := load(cleanupHead); f != 0; f = load(f) {
+		if weak := load(f + 4); weak != 0 && load(heapOwner(top, ^weak))&heapMarked == 0 {
+			store(f+4, 0)
+		}
 	}
 	heapSweep(top)
 }
@@ -213,9 +216,44 @@ func heapSweep(index uint32) {
 	store(heapCount, live+holes)
 	store(heapCycles, load(heapCycles)+1)
 	store(heapLive, live)
+	if freed < load(heapFreed) {
+		store(heapFreedHigh, load(heapFreedHigh)+1)
+	}
 	store(heapFreed, freed)
+	store(heapAllocated, bytes)
 	if bytes < heapPage {
 		bytes = heapPage
 	}
 	store(heapBudget, bytes)
+}
+
+// Scan every weak subject's outgoing references before choosing any
+// finalizers, so A -> B finalizes A first and cycles remain conservative.
+// A queued subject stays alive even if another GC precedes dispatch.
+func heapFinalizers(top uint32) {
+	table := load(finalizerHead)
+	pending := heapScan(finalizerHead, finalizerHead+4, 0)
+	for i := uint32(0); i < finalizerBuckets; i++ {
+		for f := load(table + 4*i); f != 0; f = load(f) {
+			ptr := ^load(f + 4)
+			block := heapOwner(top, ptr)
+			if load(block)&heapMarked == 0 {
+				pending = heapScan(block+heapHeader, block+(load(block)&^7), pending)
+			}
+		}
+	}
+	for pending != 0 {
+		block := pending
+		pending = heapScan(block+heapHeader, block+(load(block)&^7), load(block+4))
+	}
+	for i := uint32(0); i < finalizerBuckets; i++ {
+		for f := load(table + 4*i); f != 0; f = load(f) {
+			ptr := ^load(f + 4)
+			block := heapOwner(top, ptr)
+			if load(block)&heapMarked == 0 {
+				store(f+8, ptr)
+				store(block, load(block)|heapMarked)
+			}
+		}
+	}
 }

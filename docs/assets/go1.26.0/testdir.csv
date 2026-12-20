@@ -2,46 +2,46 @@ recipe,file,result,detail
 run,235.go,PASS,
 run,alias1.go,PASS,
 run,align.go,PASS,
-run,append.go,IMPORT,reflect
+run,append.go,PASS,
 run,armimm.go,PASS,
 run,atomicload.go,PASS,
 run,bigalg.go,PASS,
 run,bigmap.go,PASS,
-run,blank.go,IMPORT,os
+run,blank.go,PASS,
 run,chancap.go,PASS,
 run,chanlinear.go,BUILD,//go:build darwin || linux
-run,char_lit.go,IMPORT,os
+run,char_lit.go,PASS,
 run,clear.go,PASS,
-run,closedchan.go,IMPORT,os
-run,closure.go,COMPILE,closure.go:98:26: undefined: runtime.MemStats
+run,closedchan.go,PASS,
+run,closure.go,PASS,
 run,closure1.go,PASS,
 run,closure2.go,PASS,
 run,closure4.go,PASS,
 compile,closure6.go,PASS,
 run,closure7.go,PASS,
-run,cmp.go,IMPORT,os
+run,cmp.go,PASS,
 run,complit.go,PASS,
 run,compos.go,PASS,
-run,const.go,IMPORT,os
+run,const.go,PASS,
 run,const3.go,PASS,
 run,const4.go,PASS,
-run,const7.go,IMPORT,"io/ioutil, log, os, os/exec, path/filepath"
+run,const7.go,IMPORT,"io/ioutil, log, os/exec, path/filepath"
 run,const8.go,PASS,
 run,convT2X.go,PASS,
-run,convert.go,IMPORT,reflect
+run,convert.go,PASS,
 run,convert4.go,PASS,
-run,copy.go,IMPORT,os
+run,copy.go,TIMEOUT,context deadline exceeded
 run,ddd.go,PASS,
 run,decl.go,PASS,
 run,defer.go,PASS,
-run,deferfin.go,COMPILE,deferfin.go:43:12: undefined: runtime.SetFinalizer
+run,deferfin.go,PASS,
 run,defernil.go,PASS,
 run,deferprint.go,PASS,
-run,devirtualization_nil_panics.go,COMPILE,devirtualization_nil_panics.go:79:17: undefined: runtime.Callers
+run,devirtualization_nil_panics.go,PASS,
 run,divide.go,PASS,
-run,divmod.go,PASS,
+run,divmod.go,TIMEOUT,context deadline exceeded
 compile,empty.go,PASS,
-run,env.go,IMPORT,os
+run,env.go,PASS,
 compile,eof.go,PASS,
 compile,eof1.go,PASS,
 run,escape.go,PASS,
@@ -61,18 +61,18 @@ run,gc.go,PASS,
 run,gc1.go,PASS,
 run,gc2.go,BUILD,//go:build !nacl && !js
 run,gcgort.go,IMPORT,runtime/debug
-run,gcstring.go,COMPILE,gcstring.go:28:7: undefined: time.Sleep
+run,gcstring.go,PASS,
 run,goprint.go,IMPORT,log
 run,heapsampling.go,COMPILE,heapsampling.go:166:41: undefined: runtime.MemProfileRecord
 run,helloworld.go,PASS,
 run,if.go,PASS,
-compile,import.go,IMPORT,"os, os, os"
+compile,import.go,COMPILE,import.go:16:1: f: external declarations are unsupported
 run,indirect.go,PASS,
-run,init1.go,COMPILE,init1.go:28:26: undefined: runtime.MemStats
+run,init1.go,PASS,
 run,initcomma.go,PASS,
-run,initialize.go,IMPORT,reflect
-run,inline_literal.go,IMPORT,"log, reflect"
-run,int_lit.go,IMPORT,os
+run,initialize.go,PASS,
+run,inline_literal.go,IMPORT,log
+run,int_lit.go,PASS,
 run,intcvt.go,PASS,
 run,iota.go,PASS,
 run,linkmain_run.go,BUILD,//go:build !nacl && !js && !wasip1
@@ -82,9 +82,9 @@ run,literal.go,PASS,
 run,literal2.go,PASS,
 compile,live1.go,COMPILE,live1.go:30:1: M: external declarations are unsupported
 run,makeslice.go,PASS,
-run,mallocfin.go,COMPILE,mallocfin.go:60:11: undefined: runtime.SetFinalizer
+run,mallocfin.go,COMPILE,"mallocfin.go:54:6: main: block 1, runtime.SetFinalizer(t15, t16): runtime.SetFinalizer requires func(*go2wasm.root.A)"
 run,map.go,PASS,
-run,mapclear.go,IMPORT,os
+run,mapclear.go,PASS,
 run,maplinear.go,BUILD,//go:build darwin || linux
 run,method.go,PASS,
 run,method3.go,PASS,
@@ -92,7 +92,7 @@ run,method5.go,PASS,
 run,method7.go,PASS,
 run,named.go,PASS,
 run,newexpr.go,PASS,
-run,nil.go,COMPILE,nil.go:64:7: undefined: time.Sleep
+run,nil.go,PASS,
 run,nilptr.go,COMPILE,static data exceeds linear memory limit
 run,nilptr2.go,PASS,
 run,nilptr_aix.go,BUILD,//go:build aix
@@ -105,18 +105,18 @@ run,printbig.go,COMPILE,printbig.go:12:8: cannot use -(1 << 63) (untyped int con
 run,range.go,PASS,
 run,range3.go,PASS,
 run,range4.go,PASS,
-run,recover.go,IMPORT,"os, reflect"
+run,recover.go,TRAP,wasm error: unreachable
 run,recover1.go,PASS,
 run,recover2.go,TRAP,wasm error: unreachable
 run,recover3.go,TRAP,wasm error: unreachable
 run,recover4.go,BUILD,//go:build linux || darwin
-run,reflectmethod1.go,IMPORT,reflect
-run,reflectmethod2.go,IMPORT,reflect
-run,reflectmethod3.go,IMPORT,reflect
-run,reflectmethod4.go,IMPORT,reflect
-run,reflectmethod5.go,IMPORT,reflect
-run,reflectmethod6.go,IMPORT,reflect
-run,reflectmethod7.go,IMPORT,reflect
+run,reflectmethod1.go,PASS,
+run,reflectmethod2.go,PASS,
+run,reflectmethod3.go,PASS,
+run,reflectmethod4.go,PASS,
+run,reflectmethod5.go,PASS,
+run,reflectmethod6.go,PASS,
+run,reflectmethod7.go,PASS,
 compile,reflectmethod8.go,PASS,
 run,rename.go,PASS,
 run,reorder.go,PASS,
@@ -129,38 +129,38 @@ run,simassign.go,PASS,
 run,sizeof.go,PASS,
 run,slicecap.go,PASS,
 run,stack.go,TRAP,wasm error: stack overflow
-run,stackobj.go,COMPILE,stackobj.go:45:10: undefined: runtime.SetFinalizer
+run,stackobj.go,TRAP,wasm error: unreachable
 run,stackobj2.go,TRAP,wasm error: unreachable
-run,stackobj3.go,COMPILE,stackobj3.go:65:10: undefined: runtime.SetFinalizer
-run,strcopy.go,IMPORT,reflect
-run,string_lit.go,IMPORT,os
-run,stringrange.go,IMPORT,os
+run,stackobj3.go,TRAP,wasm error: unreachable
+run,strcopy.go,PASS,
+run,string_lit.go,PASS,
+run,stringrange.go,PASS,
 run,struct0.go,PASS,
-run,switch.go,IMPORT,os
-run,tinyfin.go,COMPILE,tinyfin.go:28:11: undefined: runtime.SetFinalizer
+run,switch.go,PASS,
+run,tinyfin.go,PASS,
 compile,torture.go,PASS,
 run,turing.go,PASS,
-run,typeswitch.go,IMPORT,os
+run,typeswitch.go,PASS,
 run,typeswitch1.go,PASS,
-run,uintptrescapes3.go,COMPILE,uintptrescapes3.go:51:11: undefined: runtime.SetFinalizer
-run,unsafe_slice_data.go,IMPORT,reflect
+run,uintptrescapes3.go,PASS,
+run,unsafe_slice_data.go,PASS,
 run,unsafe_string.go,PASS,
-run,unsafe_string_data.go,IMPORT,reflect
+run,unsafe_string_data.go,PASS,
 run,unsafebuiltins.go,PASS,
 run,utf.go,PASS,
 run,varinit.go,PASS,
-run,winbatch.go,IMPORT,"io/ioutil, log, os, path/filepath"
+run,winbatch.go,IMPORT,"io/ioutil, log, path/filepath"
 run,zerodivide.go,PASS,
 run,zerosize.go,TRAP,wasm error: unreachable
 run,ken/array.go,PASS,
-run,ken/chan.go,IMPORT,os
+run,ken/chan.go,PASS,
 run,ken/chan1.go,PASS,
 run,ken/complit.go,PASS,
 run,ken/convert.go,PASS,
 run,ken/cplx0.go,PASS,
 run,ken/cplx1.go,PASS,
 run,ken/cplx2.go,PASS,
-run,ken/cplx3.go,IMPORT,reflect
+run,ken/cplx3.go,PASS,
 run,ken/cplx4.go,PASS,
 run,ken/cplx5.go,PASS,
 run,ken/divconst.go,IMPORT,math/rand
@@ -193,14 +193,14 @@ run,ken/sliceslice.go,PASS,
 run,ken/string.go,PASS,
 run,ken/strvar.go,PASS,
 run,chan/doubleselect.go,IMPORT,flag
-run,chan/fifo.go,IMPORT,os
-run,chan/goroutines.go,IMPORT,os
-run,chan/nonblock.go,COMPILE,chan/nonblock.go:63:19: undefined: time.Tick
-run,chan/powser1.go,IMPORT,os
-run,chan/powser2.go,IMPORT,os
+run,chan/fifo.go,PASS,
+run,chan/goroutines.go,PASS,
+run,chan/nonblock.go,PASS,
+run,chan/powser1.go,PASS,
+run,chan/powser2.go,PASS,
 run,chan/select.go,PASS,
 run,chan/select2.go,COMPILE,chan/select2.go:31:10: undefined: runtime.MemProfileRate
-run,chan/select3.go,COMPILE,chan/select3.go:45:9: undefined: time.Sleep
+run,chan/select3.go,PASS,
 run,chan/select4.go,PASS,
 run,chan/select6.go,PASS,
 run,chan/select7.go,PASS,
@@ -213,21 +213,21 @@ run,interface/bigdata.go,PASS,
 run,interface/convert.go,PASS,
 run,interface/convert1.go,PASS,
 run,interface/convert2.go,PASS,
-run,interface/embed.go,IMPORT,os
+run,interface/embed.go,PASS,
 run,interface/fail.go,PASS,
-run,interface/fake.go,IMPORT,reflect
+run,interface/fake.go,PASS,
 run,interface/noeq.go,PASS,
 run,interface/receiver.go,PASS,
 compile,interface/recursive.go,PASS,
 run,interface/returntype.go,PASS,
-run,interface/struct.go,IMPORT,os
+run,interface/struct.go,PASS,
 run,dwarf/linedirectives.go,PASS,
 run,fixedbugs/bug000.go,PASS,
 run,fixedbugs/bug002.go,PASS,
 run,fixedbugs/bug003.go,PASS,
 run,fixedbugs/bug004.go,PASS,
 run,fixedbugs/bug005.go,PASS,
-run,fixedbugs/bug006.go,IMPORT,os
+run,fixedbugs/bug006.go,PASS,
 run,fixedbugs/bug007.go,PASS,
 run,fixedbugs/bug008.go,PASS,
 run,fixedbugs/bug009.go,PASS,
@@ -254,8 +254,8 @@ run,fixedbugs/bug055.go,PASS,
 run,fixedbugs/bug056.go,PASS,
 compile,fixedbugs/bug057.go,PASS,
 run,fixedbugs/bug058.go,PASS,
-run,fixedbugs/bug059.go,IMPORT,os
-run,fixedbugs/bug060.go,IMPORT,os
+run,fixedbugs/bug059.go,PASS,
+run,fixedbugs/bug060.go,PASS,
 run,fixedbugs/bug061.go,PASS,
 compile,fixedbugs/bug063.go,PASS,
 compile,fixedbugs/bug064.go,PASS,
@@ -292,20 +292,20 @@ compile,fixedbugs/bug115.go,PASS,
 run,fixedbugs/bug116.go,PASS,
 compile,fixedbugs/bug118.go,PASS,
 run,fixedbugs/bug119.go,PASS,
-run,fixedbugs/bug120.go,IMPORT,os
+run,fixedbugs/bug120.go,PASS,
 run,fixedbugs/bug128.go,PASS,
 compile,fixedbugs/bug129.go,PASS,
-run,fixedbugs/bug130.go,IMPORT,os
+run,fixedbugs/bug130.go,PASS,
 compile,fixedbugs/bug135.go,PASS,
 compile,fixedbugs/bug137.go,PASS,
 compile,fixedbugs/bug139.go,PASS,
 compile,fixedbugs/bug140.go,PASS,
-run,fixedbugs/bug141.go,IMPORT,os
+run,fixedbugs/bug141.go,PASS,
 run,fixedbugs/bug142.go,PASS,
 compile,fixedbugs/bug143.go,PASS,
 compile,fixedbugs/bug144.go,PASS,
 compile,fixedbugs/bug145.go,PASS,
-run,fixedbugs/bug147.go,COMPILE,fixedbugs/bug147.go:17:8: undefined: time.Sleep
+run,fixedbugs/bug147.go,PASS,
 run,fixedbugs/bug148.go,PASS,
 compile,fixedbugs/bug149.go,PASS,
 compile,fixedbugs/bug150.go,COMPILE,fixedbugs/bug150.go:10:1: M: external declarations are unsupported
@@ -316,18 +316,18 @@ run,fixedbugs/bug154.go,PASS,
 compile,fixedbugs/bug156.go,PASS,
 compile,fixedbugs/bug157.go,PASS,
 compile,fixedbugs/bug158.go,PASS,
-run,fixedbugs/bug159.go,IMPORT,os
+run,fixedbugs/bug159.go,PASS,
 compile,fixedbugs/bug161.go,PASS,
 compile,fixedbugs/bug164.go,PASS,
 run,fixedbugs/bug168.go,PASS,
 compile,fixedbugs/bug173.go,PASS,
 compile,fixedbugs/bug174.go,PASS,
-run,fixedbugs/bug177.go,IMPORT,reflect
+run,fixedbugs/bug177.go,PASS,
 run,fixedbugs/bug178.go,PASS,
 run,fixedbugs/bug180.go,PASS,
 run,fixedbugs/bug184.go,PASS,
 run,fixedbugs/bug185.go,PASS,
-run,fixedbugs/bug187.go,IMPORT,os
+run,fixedbugs/bug187.go,PASS,
 compile,fixedbugs/bug190.go,PASS,
 run,fixedbugs/bug194.go,PASS,
 run,fixedbugs/bug19403.go,PASS,
@@ -366,12 +366,12 @@ run,fixedbugs/bug254.go,PASS,
 run,fixedbugs/bug257.go,IMPORT,crypto/md5
 run,fixedbugs/bug258.go,PASS,
 run,fixedbugs/bug259.go,PASS,
-run,fixedbugs/bug260.go,IMPORT,os
+run,fixedbugs/bug260.go,PASS,
 run,fixedbugs/bug261.go,PASS,
 run,fixedbugs/bug262.go,PASS,
 run,fixedbugs/bug263.go,PASS,
 run,fixedbugs/bug264.go,PASS,
-run,fixedbugs/bug265.go,IMPORT,os
+run,fixedbugs/bug265.go,PASS,
 run,fixedbugs/bug266.go,PASS,
 compile,fixedbugs/bug267.go,PASS,
 run,fixedbugs/bug269.go,PASS,
@@ -420,9 +420,9 @@ compile,fixedbugs/bug338.go,PASS,
 run,fixedbugs/bug339.go,PASS,
 run,fixedbugs/bug341.go,PASS,
 run,fixedbugs/bug343.go,PASS,
-run,fixedbugs/bug346.go,IMPORT,os
-run,fixedbugs/bug347.go,COMPILE,fixedbugs/bug347.go:33:34: undefined: runtime.Caller
-run,fixedbugs/bug348.go,COMPILE,fixedbugs/bug348.go:28:34: undefined: runtime.Caller
+run,fixedbugs/bug346.go,PASS,
+run,fixedbugs/bug347.go,PASS,
+run,fixedbugs/bug348.go,PASS,
 run,fixedbugs/bug352.go,PASS,
 compile,fixedbugs/bug354.go,PASS,
 run,fixedbugs/bug355.go,PASS,
@@ -471,7 +471,7 @@ run,fixedbugs/bug440_64.go,PASS,
 run,fixedbugs/bug441.go,PASS,
 run,fixedbugs/bug442.go,PASS,
 compile,fixedbugs/bug443.go,COMPILE,fixedbugs/bug443.go:16:1: M: external declarations are unsupported
-run,fixedbugs/bug444.go,IMPORT,reflect
+run,fixedbugs/bug444.go,PASS,
 compile,fixedbugs/bug445.go,PASS,
 run,fixedbugs/bug446.go,PASS,
 run,fixedbugs/bug450.go,PASS,
@@ -482,7 +482,7 @@ run,fixedbugs/bug455.go,PASS,
 run,fixedbugs/bug456.go,PASS,
 run,fixedbugs/bug457.go,PASS,
 compile,fixedbugs/bug458.go,PASS,
-run,fixedbugs/bug461.go,IMPORT,reflect
+run,fixedbugs/bug461.go,PASS,
 run,fixedbugs/bug470.go,PASS,
 compile,fixedbugs/bug471.go,PASS,
 run,fixedbugs/bug473.go,PASS,
@@ -529,7 +529,7 @@ run,fixedbugs/gcc61258.go,PASS,
 compile,fixedbugs/gcc61264.go,PASS,
 compile,fixedbugs/gcc61265.go,PASS,
 compile,fixedbugs/gcc61273.go,PASS,
-run,fixedbugs/gcc65755.go,IMPORT,reflect
+run,fixedbugs/gcc65755.go,PASS,
 compile,fixedbugs/gcc78763.go,PASS,
 compile,fixedbugs/gcc80226.go,PASS,
 compile,fixedbugs/gcc89321.go,PASS,
@@ -538,10 +538,10 @@ run,fixedbugs/issue10135.go,PASS,
 run,fixedbugs/issue10253.go,PASS,
 compile,fixedbugs/issue10284.go,PASS,
 run,fixedbugs/issue10320.go,PASS,
-run,fixedbugs/issue10332.go,IMPORT,reflect
+run,fixedbugs/issue10332.go,PASS,
 run,fixedbugs/issue10353.go,TRAP,wasm error: stack overflow
 compile,fixedbugs/issue10441.go,PASS,
-run,fixedbugs/issue10486.go,COMPILE,fixedbugs/issue10486.go:21:12: undefined: runtime.Callers
+run,fixedbugs/issue10486.go,PASS,
 run,fixedbugs/issue10607.go,BUILD,//go:build linux && !ppc64 && gc && cgo
 compile,fixedbugs/issue10654.go,PASS,
 run,fixedbugs/issue10925.go,PASS,
@@ -570,13 +570,13 @@ run,fixedbugs/issue12621.go,PASS,
 compile,fixedbugs/issue12686.go,PASS,
 run,fixedbugs/issue1304.go,PASS,
 run,fixedbugs/issue13160.go,PASS,
-run,fixedbugs/issue13162.go,IMPORT,os
+run,fixedbugs/issue13162.go,PASS,
 run,fixedbugs/issue13169.go,TIMEOUT,context deadline exceeded
 run,fixedbugs/issue13171.go,PASS,
 compile,fixedbugs/issue13261.go,PASS,
 compile,fixedbugs/issue13262.go,PASS,
 compile,fixedbugs/issue13263.go,PASS,
-run,fixedbugs/issue13268.go,IMPORT,"io/ioutil, log, os, os/exec"
+run,fixedbugs/issue13268.go,IMPORT,"io/ioutil, log, os/exec"
 compile,fixedbugs/issue13337.go,PASS,
 run,fixedbugs/issue13684.go,PASS,
 compile,fixedbugs/issue13821.go,PASS,
@@ -584,7 +584,7 @@ compile,fixedbugs/issue14405.go,PASS,
 run,fixedbugs/issue14553.go,PASS,
 run,fixedbugs/issue14591.go,PASS,
 run,fixedbugs/issue14636.go,BUILD,//go:build !nacl && !js && !wasip1 && !android && gc
-run,fixedbugs/issue14646.go,COMPILE,fixedbugs/issue14646.go:16:31: undefined: runtime.Caller
+run,fixedbugs/issue14646.go,PASS,
 run,fixedbugs/issue14651.go,PASS,
 compile,fixedbugs/issue14652.go,PASS,
 run,fixedbugs/issue14725.go,PASS,
@@ -597,15 +597,15 @@ compile,fixedbugs/issue15141.go,PASS,
 run,fixedbugs/issue15175.go,PASS,
 run,fixedbugs/issue15252.go,PASS,
 run,fixedbugs/issue15277.go,BUILD,//go:build amd64
-run,fixedbugs/issue15281.go,COMPILE,fixedbugs/issue15281.go:62:17: undefined: runtime.MemStats
-run,fixedbugs/issue15303.go,IMPORT,os
-run,fixedbugs/issue15329.go,IMPORT,reflect
-run,fixedbugs/issue15439.go,IMPORT,reflect
-run,fixedbugs/issue15528.go,IMPORT,"os, reflect"
+run,fixedbugs/issue15281.go,MISMATCH,"want """", got ""BUG: f1: after alloc: expected delta below 1MB, got:  10485920\n[0/0]0x0\nBUG: f2: after alloc: expected delta below 1MB, """
+run,fixedbugs/issue15303.go,PASS,
+run,fixedbugs/issue15329.go,PASS,
+run,fixedbugs/issue15439.go,PASS,
+run,fixedbugs/issue15528.go,TRAP,wasm error: unreachable
 run,fixedbugs/issue15550.go,PASS,
 compile,fixedbugs/issue15585.go,PASS,
 compile,fixedbugs/issue15602.go,PASS,
-compile,fixedbugs/issue15604.go,IMPORT,os
+compile,fixedbugs/issue15604.go,PASS,
 compile,fixedbugs/issue15733.go,PASS,
 compile,fixedbugs/issue15747b.go,PASS,
 compile,fixedbugs/issue15895.go,PASS,
@@ -614,20 +614,20 @@ compile,fixedbugs/issue15961.go,PASS,
 run,fixedbugs/issue15975.go,PASS,
 compile,fixedbugs/issue15988.go,PASS,
 run,fixedbugs/issue15992.go,PASS,
-run,fixedbugs/issue16016.go,COMPILE,fixedbugs/issue16016.go:45:9: undefined: time.Sleep
+run,fixedbugs/issue16016.go,PASS,
 run,fixedbugs/issue16037_run.go,BUILD,//go:build !nacl && !js && !wasip1 && !android && !gccgo
 run,fixedbugs/issue16095.go,PASS,
 run,fixedbugs/issue16130.go,PASS,
 compile,fixedbugs/issue16193.go,PASS,
 run,fixedbugs/issue16249.go,PASS,
 compile,fixedbugs/issue16306.go,PASS,
-run,fixedbugs/issue16331.go,IMPORT,reflect
+run,fixedbugs/issue16331.go,TRAP,wasm error: stack overflow
 run,fixedbugs/issue16515.go,PASS,
 compile,fixedbugs/issue16733.go,PASS,
 compile,fixedbugs/issue16741.go,PASS,
 run,fixedbugs/issue16760.go,PASS,
 compile,fixedbugs/issue16804.go,PASS,
-run,fixedbugs/issue16870.go,IMPORT,"log, reflect"
+run,fixedbugs/issue16870.go,IMPORT,log
 run,fixedbugs/issue16948.go,PASS,
 run,fixedbugs/issue16985.go,PASS,
 compile,fixedbugs/issue17005.go,PASS,
@@ -635,7 +635,7 @@ run,fixedbugs/issue17039.go,PASS,
 compile,fixedbugs/issue17111.go,PASS,
 compile,fixedbugs/issue17194.go,PASS,
 compile,fixedbugs/issue17270.go,PASS,
-run,fixedbugs/issue17381.go,COMPILE,fixedbugs/issue17381.go:23:16: undefined: runtime.Callers
+run,fixedbugs/issue17381.go,PASS,
 compile,fixedbugs/issue17551.go,PASS,
 compile,fixedbugs/issue17596.go,COMPILE,fixedbugs/issue17596.go:13:1: f: external declarations are unsupported
 run,fixedbugs/issue17640.go,PASS,
@@ -643,25 +643,25 @@ compile,fixedbugs/issue17710.go,PASS,
 run,fixedbugs/issue17752.go,PASS,
 compile,fixedbugs/issue17918.go,PASS,
 compile,fixedbugs/issue18089.go,PASS,
-run,fixedbugs/issue18149.go,COMPILE,fixedbugs/issue18149.go:19:25: undefined: runtime.Caller
+run,fixedbugs/issue18149.go,PASS,
 run,fixedbugs/issue18410.go,PASS,
 run,fixedbugs/issue18595.go,PASS,
 run,fixedbugs/issue18636.go,IMPORT,runtime/debug
 compile,fixedbugs/issue18640.go,PASS,
-run,fixedbugs/issue18661.go,IMPORT,os
-run,fixedbugs/issue18725.go,IMPORT,os
+run,fixedbugs/issue18661.go,PASS,
+run,fixedbugs/issue18725.go,PASS,
 run,fixedbugs/issue18808.go,PASS,
 run,fixedbugs/issue18906.go,PASS,
 run,fixedbugs/issue18994.go,PASS,
 run,fixedbugs/issue19040.go,MISMATCH,"want """", got ""panicwrap error text:\n\t\""runtime error: invalid memory address or nil pointer dereference\""\nwant:\n\t\""value method main.T.F """
 run,fixedbugs/issue19078.go,PASS,
 compile,fixedbugs/issue19084.go,PASS,
-run,fixedbugs/issue19113.go,IMPORT,reflect
+run,fixedbugs/issue19113.go,PASS,
 compile,fixedbugs/issue19137.go,PASS,
 run,fixedbugs/issue19182.go,BUILD,//go:build !js && !wasip1
 run,fixedbugs/issue19201.go,PASS,
 compile,fixedbugs/issue19217.go,PASS,
-run,fixedbugs/issue19246.go,IMPORT,os
+run,fixedbugs/issue19246.go,PASS,
 run,fixedbugs/issue19275.go,PASS,
 run,fixedbugs/issue19359.go,PASS,
 compile,fixedbugs/issue19515.go,PASS,
@@ -675,7 +675,7 @@ compile,fixedbugs/issue19696.go,PASS,
 compile,fixedbugs/issue19705.go,PASS,
 run,fixedbugs/issue19710.go,PASS,
 compile,fixedbugs/issue19783.go,PASS,
-run,fixedbugs/issue19799.go,IMPORT,os
+run,fixedbugs/issue19799.go,PASS,
 run,fixedbugs/issue19911.go,PASS,
 run,fixedbugs/issue20029.go,PASS,
 compile,fixedbugs/issue20097.go,PASS,
@@ -694,7 +694,7 @@ run,fixedbugs/issue21576.go,BUILD,//go:build !nacl && !js && !wasip1 && !gccgo
 compile,fixedbugs/issue21655.go,PASS,
 run,fixedbugs/issue21687.go,PASS,
 run,fixedbugs/issue21808.go,PASS,
-run,fixedbugs/issue21879.go,COMPILE,fixedbugs/issue21879.go:32:16: undefined: runtime.Frame
+run,fixedbugs/issue21879.go,PASS,
 run,fixedbugs/issue21887.go,PASS,
 run,fixedbugs/issue21963.go,PASS,
 compile,fixedbugs/issue22076.go,PASS,
@@ -706,9 +706,9 @@ compile,fixedbugs/issue22327.go,PASS,
 compile,fixedbugs/issue22344.go,PASS,
 compile,fixedbugs/issue22429.go,PASS,
 compile,fixedbugs/issue22458.go,PASS,
-run,fixedbugs/issue22605.go,IMPORT,reflect
+run,fixedbugs/issue22605.go,PASS,
 run,fixedbugs/issue22660.go,BUILD,//go:build !js && !wasip1 && gc
-run,fixedbugs/issue22662.go,COMPILE,fixedbugs/issue22662.go:18:25: undefined: runtime.Caller
+run,fixedbugs/issue22662.go,PASS,
 run,fixedbugs/issue22662b.go,BUILD,//go:build !js && !wasip1 && gc
 run,fixedbugs/issue22683.go,PASS,
 run,fixedbugs/issue22781.go,IMPORT,runtime/debug
@@ -739,15 +739,15 @@ compile,fixedbugs/issue24173.go,PASS,
 run,fixedbugs/issue24187.go,BUILD,//go:build amd64p32
 run,fixedbugs/issue24419.go,TRAP,wasm error: stack overflow
 run,fixedbugs/issue24449.go,PASS,
-run,fixedbugs/issue24488.go,COMPILE,fixedbugs/issue24488.go:27:15: undefined: runtime.Stack
-run,fixedbugs/issue24491a.go,COMPILE,fixedbugs/issue24491a.go:20:10: undefined: runtime.SetFinalizer
-run,fixedbugs/issue24491b.go,COMPILE,fixedbugs/issue24491b.go:21:10: undefined: runtime.SetFinalizer
+run,fixedbugs/issue24488.go,PASS,
+run,fixedbugs/issue24491a.go,PASS,
+run,fixedbugs/issue24491b.go,TRAP,wasm error: unreachable
 run,fixedbugs/issue24503.go,PASS,
 run,fixedbugs/issue24547.go,PASS,
 compile,fixedbugs/issue24760.go,PASS,
 run,fixedbugs/issue24763.go,PASS,
 run,fixedbugs/issue24799.go,PASS,
-run,fixedbugs/issue24817.go,IMPORT,os
+run,fixedbugs/issue24817.go,PASS,
 run,fixedbugs/issue24937.go,PASS,
 compile,fixedbugs/issue24939.go,PASS,
 compile,fixedbugs/issue25006.go,PASS,
@@ -756,8 +756,8 @@ run,fixedbugs/issue25322.go,PASS,
 compile,fixedbugs/issue25516.go,PASS,
 compile,fixedbugs/issue25741.go,PASS,
 run,fixedbugs/issue25776.go,PASS,
-run,fixedbugs/issue25897a.go,IMPORT,reflect
-run,fixedbugs/issue25897b.go,IMPORT,reflect
+run,fixedbugs/issue25897a.go,TIMEOUT,context deadline exceeded
+run,fixedbugs/issue25897b.go,PASS,
 compile,fixedbugs/issue26024.go,PASS,
 compile,fixedbugs/issue26043.go,PASS,
 run,fixedbugs/issue26094.go,TRAP,wasm error: unreachable
@@ -768,7 +768,7 @@ compile,fixedbugs/issue26120.go,PASS,
 run,fixedbugs/issue2615.go,PASS,
 run,fixedbugs/issue26153.go,PASS,
 run,fixedbugs/issue26248.go,PASS,
-run,fixedbugs/issue26335.go,IMPORT,reflect
+run,fixedbugs/issue26335.go,PASS,
 compile,fixedbugs/issue26340.go,PASS,
 run,fixedbugs/issue26407.go,PASS,
 run,fixedbugs/issue26411.go,BUILD,//go:build !nacl && !js && !wasip1
@@ -776,28 +776,28 @@ run,fixedbugs/issue26426.go,PASS,
 run,fixedbugs/issue26438.go,PASS,
 run,fixedbugs/issue26495.go,PASS,
 compile,fixedbugs/issue27143.go,PASS,
-run,fixedbugs/issue27201.go,COMPILE,fixedbugs/issue27201.go:29:15: undefined: runtime.Stack
+run,fixedbugs/issue27201.go,PASS,
 compile,fixedbugs/issue27232.go,PASS,
 compile,fixedbugs/issue27267.go,PASS,
 run,fixedbugs/issue27278.go,TRAP,wasm error: stack overflow
 run,fixedbugs/issue27289.go,PASS,
 run,fixedbugs/issue27518a.go,PASS,
-run,fixedbugs/issue27518b.go,COMPILE,fixedbugs/issue27518b.go:48:10: undefined: runtime.SetFinalizer
-run,fixedbugs/issue27695.go,IMPORT,"reflect, runtime/debug"
-run,fixedbugs/issue27695b.go,IMPORT,reflect
-run,fixedbugs/issue27695c.go,IMPORT,reflect
+run,fixedbugs/issue27518b.go,PASS,
+run,fixedbugs/issue27695.go,IMPORT,runtime/debug
+run,fixedbugs/issue27695b.go,PASS,
+run,fixedbugs/issue27695c.go,PASS,
 run,fixedbugs/issue27718.go,PASS,
 run,fixedbugs/issue27829.go,PASS,
 run,fixedbugs/issue27961.go,PASS,
 compile,fixedbugs/issue28055.go,PASS,
 compile,fixedbugs/issue28078.go,PASS,
 compile,fixedbugs/issue28079a.go,PASS,
-run,fixedbugs/issue28390.go,MISMATCH,"want ""1\n{2 3 map[3:3]}\n"", got ""1\n<unsupported>\n"""
+run,fixedbugs/issue28390.go,PASS,
 compile,fixedbugs/issue28430.go,COMPILE,fixedbugs/issue28430.go:12:1: g: external declarations are unsupported
 compile,fixedbugs/issue28445.go,PASS,
 compile,fixedbugs/issue28601.go,PASS,
 compile,fixedbugs/issue28616.go,PASS,
-run,fixedbugs/issue28748.go,IMPORT,reflect
+run,fixedbugs/issue28748.go,PASS,
 run,fixedbugs/issue28797.go,PASS,
 run,fixedbugs/issue29013a.go,PASS,
 run,fixedbugs/issue29013b.go,PASS,
@@ -805,7 +805,7 @@ run,fixedbugs/issue29190.go,PASS,
 compile,fixedbugs/issue29215.go,PASS,
 compile,fixedbugs/issue29218.go,PASS,
 compile,fixedbugs/issue29220.go,PASS,
-run,fixedbugs/issue29264.go,MISMATCH,"want """", got ""got  \""<unsupported>\""\nwant \""[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[["""
+run,fixedbugs/issue29264.go,PASS,
 run,fixedbugs/issue29304.go,PASS,
 run,fixedbugs/issue29312.go,PASS,
 compile,fixedbugs/issue29350.go,PASS,
@@ -813,30 +813,30 @@ run,fixedbugs/issue29362.go,PASS,
 run,fixedbugs/issue29362b.go,PASS,
 compile,fixedbugs/issue29389.go,PASS,
 run,fixedbugs/issue29402.go,PASS,
-run,fixedbugs/issue29504.go,COMPILE,fixedbugs/issue29504.go:2124:16: undefined: runtime.Callers
+run,fixedbugs/issue29504.go,PASS,
 compile,fixedbugs/issue29562.go,PASS,
-run,fixedbugs/issue29735.go,COMPILE,fixedbugs/issue29735.go:18:10: undefined: runtime.Callers
+run,fixedbugs/issue29735.go,PASS,
 compile,fixedbugs/issue29870.go,IMPORT,log
 run,fixedbugs/issue29943.go,PASS,
-run,fixedbugs/issue30041.go,IMPORT,reflect
+run,fixedbugs/issue30041.go,PASS,
 compile,fixedbugs/issue30061.go,COMPILE,fixedbugs/issue30061.go:14:1: memmove: external declarations are unsupported
-run,fixedbugs/issue30116.go,IMPORT,os
-run,fixedbugs/issue30116u.go,IMPORT,os
+run,fixedbugs/issue30116.go,MISMATCH,"want ""                         slice[-9876543210] runtime error: index out of range [-9876543210]\n                            "", got ""                         slice[-9876543210] runtime error: index out of range\n                                  slice[-1"""
+run,fixedbugs/issue30116u.go,MISMATCH,"want ""                                                              slice[0] no panic\n                                        "", got ""                                                              slice[0] no panic\n                                        """
 run,fixedbugs/issue30243.go,PASS,
 compile,fixedbugs/issue30430.go,PASS,
-run,fixedbugs/issue30476.go,COMPILE,fixedbugs/issue30476.go:15:10: undefined: runtime.SetFinalizer
+run,fixedbugs/issue30476.go,PASS,
 run,fixedbugs/issue30566a.go,PASS,
 run,fixedbugs/issue30566b.go,PASS,
-run,fixedbugs/issue30606.go,IMPORT,reflect
-run,fixedbugs/issue30606b.go,IMPORT,reflect
+run,fixedbugs/issue30606.go,PASS,
+run,fixedbugs/issue30606b.go,PASS,
 compile,fixedbugs/issue30679.go,PASS,
 run,fixedbugs/issue30709.go,PASS,
-run,fixedbugs/issue30956.go,MISMATCH,"want ""{42}\n"", got ""<unsupported>\n"""
+run,fixedbugs/issue30956.go,PASS,
 run,fixedbugs/issue30977.go,TIMEOUT,context deadline exceeded
 compile,fixedbugs/issue31010.go,COMPILE,fixedbugs/issue31010.go:14:1: a: external declarations are unsupported
 compile,fixedbugs/issue31412a.go,PASS,
 run,fixedbugs/issue31419.go,PASS,
-run,fixedbugs/issue31546.go,IMPORT,reflect
+run,fixedbugs/issue31546.go,TRAP,wasm error: unreachable
 compile,fixedbugs/issue31777.go,PASS,
 run,fixedbugs/issue31782.go,PASS,
 run,fixedbugs/issue31987.go,PASS,
@@ -845,7 +845,7 @@ run,fixedbugs/issue32187.go,IMPORT,log
 run,fixedbugs/issue32288.go,PASS,
 compile,fixedbugs/issue32347.go,PASS,
 compile,fixedbugs/issue32454.go,PASS,
-run,fixedbugs/issue32477.go,COMPILE,fixedbugs/issue32477.go:47:10: undefined: runtime.SetFinalizer
+run,fixedbugs/issue32477.go,TRAP,wasm error: unreachable
 run,fixedbugs/issue32560.go,PASS,
 compile,fixedbugs/issue32680b.go,PASS,
 compile,fixedbugs/issue32959.go,PASS,
@@ -856,8 +856,8 @@ compile,fixedbugs/issue33438.go,PASS,
 run,fixedbugs/issue33555.go,BUILD,//go:build !nacl && !js && !wasip1 && !gccgo
 run,fixedbugs/issue33724.go,IMPORT,runtime/debug
 compile,fixedbugs/issue33903.go,PASS,
-run,fixedbugs/issue34123.go,COMPILE,fixedbugs/issue34123.go:30:16: undefined: runtime.Callers
-run,fixedbugs/issue34395.go,TRAP,start function[86] failed: wasm error: unreachable
+run,fixedbugs/issue34123.go,PASS,
+run,fixedbugs/issue34395.go,TRAP,start function[88] failed: wasm error: unreachable
 compile,fixedbugs/issue34520.go,PASS,
 compile,fixedbugs/issue35157.go,PASS,
 run,fixedbugs/issue35576.go,PASS,
@@ -865,10 +865,10 @@ compile,fixedbugs/issue35652.go,PASS,
 compile,fixedbugs/issue36259.go,PASS,
 run,fixedbugs/issue36437.go,BUILD,//go:build !nacl && !js && !wasip1 && gc
 compile,fixedbugs/issue37246.go,PASS,
-run,fixedbugs/issue37716.go,IMPORT,reflect
+run,fixedbugs/issue37716.go,PASS,
 run,fixedbugs/issue37753.go,PASS,
 run,fixedbugs/issue37975.go,TRAP,wasm error: unreachable
-run,fixedbugs/issue38093.go,IMPORT,"os, syscall/js"
+run,fixedbugs/issue38093.go,IMPORT,syscall/js
 compile,fixedbugs/issue38125.go,PASS,
 compile,fixedbugs/issue38356.go,PASS,
 compile,fixedbugs/issue38359.go,PASS,
@@ -881,7 +881,7 @@ compile,fixedbugs/issue38916.go,PASS,
 compile,fixedbugs/issue39459.go,PASS,
 compile,fixedbugs/issue39505.go,PASS,
 run,fixedbugs/issue39505b.go,PASS,
-run,fixedbugs/issue39541.go,IMPORT,reflect
+run,fixedbugs/issue39541.go,TIMEOUT,context deadline exceeded
 run,fixedbugs/issue39651.go,PASS,
 run,fixedbugs/issue40152.go,PASS,
 run,fixedbugs/issue40367.go,PASS,
@@ -932,9 +932,9 @@ compile,fixedbugs/issue44383.go,PASS,
 run,fixedbugs/issue4448.go,PASS,
 compile,fixedbugs/issue44739.go,PASS,
 run,fixedbugs/issue44823.go,PASS,
-run,fixedbugs/issue44830.go,IMPORT,reflect
+run,fixedbugs/issue44830.go,PASS,
 run,fixedbugs/issue4495.go,PASS,
-run,fixedbugs/issue45045.go,IMPORT,reflect
+run,fixedbugs/issue45045.go,PASS,
 run,fixedbugs/issue45175.go,PASS,
 run,fixedbugs/issue4518.go,PASS,
 run,fixedbugs/issue45242.go,PASS,
@@ -944,7 +944,7 @@ compile,fixedbugs/issue45323.go,COMPILE,fixedbugs/issue45323.go:9:1: g: external
 compile,fixedbugs/issue45344.go,COMPILE,fixedbugs/issue45344.go:20:1: G: external declarations are unsupported
 compile,fixedbugs/issue45359.go,PASS,
 compile,fixedbugs/issue45606.go,PASS,
-run,fixedbugs/issue4562.go,COMPILE,fixedbugs/issue4562.go:38:32: undefined: runtime.Caller
+run,fixedbugs/issue4562.go,PASS,
 compile,fixedbugs/issue45665.go,PASS,
 compile,fixedbugs/issue45693.go,PASS,
 compile,fixedbugs/issue45706.go,PASS,
@@ -953,13 +953,13 @@ run,fixedbugs/issue4585.go,PASS,
 run,fixedbugs/issue45851.go,PASS,
 compile,fixedbugs/issue45947.go,PASS,
 compile,fixedbugs/issue4614.go,PASS,
-run,fixedbugs/issue4618.go,IMPORT,"os, testing"
+run,fixedbugs/issue4618.go,IMPORT,testing
 run,fixedbugs/issue4620.go,PASS,
 run,fixedbugs/issue46304.go,PASS,
 compile,fixedbugs/issue46556.go,PASS,
-run,fixedbugs/issue4667.go,IMPORT,"os, testing"
+run,fixedbugs/issue4667.go,IMPORT,testing
 compile,fixedbugs/issue46720.go,PASS,
-run,fixedbugs/issue46725.go,COMPILE,fixedbugs/issue46725.go:21:10: undefined: runtime.SetFinalizer
+run,fixedbugs/issue46725.go,PASS,
 run,fixedbugs/issue46903.go,BUILD,//go:build cgo
 compile,fixedbugs/issue46907.go,PASS,
 compile,fixedbugs/issue4734.go,PASS,
@@ -970,7 +970,7 @@ run,fixedbugs/issue47771.go,PASS,
 run,fixedbugs/issue4785.go,PASS,
 compile,fixedbugs/issue48033.go,PASS,
 run,fixedbugs/issue48289.go,PASS,
-run,fixedbugs/issue48357.go,IMPORT,reflect
+run,fixedbugs/issue48357.go,PASS,
 compile,fixedbugs/issue48459.go,PASS,
 run,fixedbugs/issue48473.go,PASS,
 run,fixedbugs/issue48476.go,PASS,
@@ -980,7 +980,7 @@ compile,fixedbugs/issue48916.go,PASS,
 compile,fixedbugs/issue49029.go,PASS,
 run,fixedbugs/issue49100.go,PASS,
 run,fixedbugs/issue49100b.go,PASS,
-run,fixedbugs/issue49110.go,IMPORT,reflect
+run,fixedbugs/issue49110.go,PASS,
 compile,fixedbugs/issue49122.go,PASS,
 run,fixedbugs/issue49145.go,PASS,
 compile,fixedbugs/issue49240.go,PASS,
@@ -989,7 +989,7 @@ compile,fixedbugs/issue49378.go,PASS,
 run,fixedbugs/issue49512.go,PASS,
 compile,fixedbugs/issue49592.go,PASS,
 compile,fixedbugs/issue49611.go,PASS,
-run,fixedbugs/issue49665.go,MISMATCH,"want ""*interface {}\n*interface {}\n"", got ""?\n?\n"""
+run,fixedbugs/issue49665.go,PASS,
 compile,fixedbugs/issue50169.go,PASS,
 run,fixedbugs/issue50190.go,PASS,
 compile,fixedbugs/issue50439.go,PASS,
@@ -998,7 +998,7 @@ run,fixedbugs/issue50671.go,PASS,
 run,fixedbugs/issue50672.go,PASS,
 run,fixedbugs/issue50854.go,PASS,
 run,fixedbugs/issue51101.go,PASS,
-run,fixedbugs/issue51401.go,COMPILE,fixedbugs/issue51401.go:30:10: undefined: runtime.Callers
+run,fixedbugs/issue51401.go,PASS,
 compile,fixedbugs/issue51437.go,PASS,
 compile,fixedbugs/issue51475.go,PASS,
 run,fixedbugs/issue51733.go,BUILD,//go:build cgo
@@ -1014,8 +1014,8 @@ compile,fixedbugs/issue52535.go,PASS,
 run,fixedbugs/issue52612.go,PASS,
 compile,fixedbugs/issue52673.go,PASS,
 compile,fixedbugs/issue52701.go,PASS,
-run,fixedbugs/issue52788.go,IMPORT,reflect
-run,fixedbugs/issue52788a.go,IMPORT,"reflect, os"
+run,fixedbugs/issue52788.go,PASS,
+run,fixedbugs/issue52788a.go,PASS,
 compile,fixedbugs/issue52841.go,PASS,
 compile,fixedbugs/issue52846.go,PASS,
 compile,fixedbugs/issue52870.go,PASS,
@@ -1032,10 +1032,10 @@ run,fixedbugs/issue53619.go,PASS,
 run,fixedbugs/issue53635.go,PASS,
 run,fixedbugs/issue53653.go,PASS,
 run,fixedbugs/issue53702.go,PASS,
-run,fixedbugs/issue5373.go,IMPORT,os
+run,fixedbugs/issue5373.go,PASS,
 run,fixedbugs/issue54220.go,PASS,
 compile,fixedbugs/issue54307.go,PASS,
-run,fixedbugs/issue54343.go,COMPILE,fixedbugs/issue54343.go:25:10: undefined: runtime.SetFinalizer
+run,fixedbugs/issue54343.go,PASS,
 run,fixedbugs/issue54348.go,PASS,
 run,fixedbugs/issue54467.go,PASS,
 run,fixedbugs/issue54542.go,BUILD,//go:build !js && !wasip1
@@ -1044,7 +1044,7 @@ compile,fixedbugs/issue54638.go,PASS,
 compile,fixedbugs/issue54722.go,PASS,
 compile,fixedbugs/issue54722b.go,PASS,
 compile,fixedbugs/issue54911.go,PASS,
-run,fixedbugs/issue5493.go,COMPILE,fixedbugs/issue5493.go:27:10: undefined: runtime.SetFinalizer
+run,fixedbugs/issue5493.go,PASS,
 run,fixedbugs/issue54959.go,PASS,
 compile,fixedbugs/issue54991.go,PASS,
 run,fixedbugs/issue55122.go,PASS,
@@ -1059,24 +1059,24 @@ compile,fixedbugs/issue56777.go,PASS,
 compile,fixedbugs/issue56923.go,PASS,
 run,fixedbugs/issue56990.go,IMPORT,"path/filepath, testing"
 run,fixedbugs/issue5704.go,PASS,
-run,fixedbugs/issue57184.go,IMPORT,"log, reflect"
+run,fixedbugs/issue57184.go,IMPORT,log
 run,fixedbugs/issue57309.go,PASS,
 run,fixedbugs/issue5753.go,PASS,
 compile,fixedbugs/issue57778.go,PASS,
-run,fixedbugs/issue57823.go,COMPILE,fixedbugs/issue57823.go:40:10: undefined: runtime.SetFinalizer
+run,fixedbugs/issue57823.go,TRAP,wasm error: unreachable
 compile,fixedbugs/issue57846.go,PASS,
 run,fixedbugs/issue5793.go,PASS,
 compile,fixedbugs/issue57955.go,PASS,
 run,fixedbugs/issue5809.go,PASS,
 run,fixedbugs/issue5820.go,PASS,
 compile,fixedbugs/issue58293.go,PASS,
-run,fixedbugs/issue58300.go,IMPORT,reflect
-run,fixedbugs/issue58300b.go,IMPORT,reflect
+run,fixedbugs/issue58300.go,PASS,
+run,fixedbugs/issue58300b.go,PASS,
 compile,fixedbugs/issue58325.go,PASS,
 compile,fixedbugs/issue58341.go,PASS,
 compile,fixedbugs/issue58345.go,PASS,
 compile,fixedbugs/issue58439.go,PASS,
-run,fixedbugs/issue5856.go,IMPORT,os
+run,fixedbugs/issue5856.go,TRAP,exit status 1
 compile,fixedbugs/issue58572.go,PASS,
 run,fixedbugs/issue58671.go,PASS,
 compile,fixedbugs/issue59169.go,PASS,
@@ -1086,17 +1086,17 @@ run,fixedbugs/issue59338.go,PASS,
 run,fixedbugs/issue59367.go,PASS,
 compile,fixedbugs/issue59378.go,PASS,
 run,fixedbugs/issue59404part2.go,PASS,
-run,fixedbugs/issue59411.go,IMPORT,reflect
+run,fixedbugs/issue59411.go,PASS,
 run,fixedbugs/issue59572.go,PASS,
-run,fixedbugs/issue5963.go,IMPORT,os
-run,fixedbugs/issue59680.go,COMPILE,fixedbugs/issue59680.go:58:16: undefined: time.After
+run,fixedbugs/issue5963.go,COMPILE,fixedbugs/issue5963.go:25:10: undefined: runtime.Goexit
+run,fixedbugs/issue59680.go,TRAP,wasm error: stack overflow
 compile,fixedbugs/issue6036.go,COMPILE,fixedbugs/issue6036.go:15:9: invalid array length 1 << 31 (untyped int constant 2147483648)
 run,fixedbugs/issue6055.go,PASS,
 run,fixedbugs/issue60601.go,PASS,
 compile,fixedbugs/issue60982.go,PASS,
 compile,fixedbugs/issue60990.go,PASS,
 compile,fixedbugs/issue61127.go,PASS,
-compile,fixedbugs/issue61187.go,IMPORT,reflect
+compile,fixedbugs/issue61187.go,PASS,
 compile,fixedbugs/issue6131.go,PASS,
 compile,fixedbugs/issue6140.go,PASS,
 compile,fixedbugs/issue61778.go,PASS,
@@ -1148,15 +1148,15 @@ compile,fixedbugs/issue68734.go,PASS,
 run,fixedbugs/issue68809.go,PASS,
 run,fixedbugs/issue68816.go,PASS,
 run,fixedbugs/issue6899.go,PASS,
-run,fixedbugs/issue6902.go,IMPORT,os
+run,fixedbugs/issue6902.go,PASS,
 run,fixedbugs/issue69434.go,PASS,
 run,fixedbugs/issue69507.go,PASS,
-run,fixedbugs/issue70156.go,IMPORT,reflect
+run,fixedbugs/issue70156.go,PASS,
 compile,fixedbugs/issue70175.go,PASS,
 run,fixedbugs/issue70189.go,PASS,
-run,fixedbugs/issue7044.go,IMPORT,reflect
+run,fixedbugs/issue7044.go,PASS,
 run,fixedbugs/issue70481.go,PASS,
-run,fixedbugs/issue7050.go,IMPORT,os
+run,fixedbugs/issue7050.go,PASS,
 run,fixedbugs/issue7083.go,IMPORT,runtime/debug
 compile,fixedbugs/issue71184.go,PASS,
 run,fixedbugs/issue71675.go,PASS,
@@ -1184,14 +1184,14 @@ run,fixedbugs/issue73916b.go,PASS,
 run,fixedbugs/issue73917.go,PASS,
 run,fixedbugs/issue73920.go,PASS,
 compile,fixedbugs/issue7405.go,PASS,
-run,fixedbugs/issue7419.go,IMPORT,os
-run,fixedbugs/issue74379.go,IMPORT,os
-run,fixedbugs/issue74379b.go,IMPORT,os
-run,fixedbugs/issue74379c.go,IMPORT,os
+run,fixedbugs/issue7419.go,PASS,
+run,fixedbugs/issue74379.go,PASS,
+run,fixedbugs/issue74379b.go,PASS,
+run,fixedbugs/issue74379c.go,PASS,
 compile,fixedbugs/issue74836.go,COMPILE,fixedbugs/issue74836.go:17:1: g: external declarations are unsupported
 compile,fixedbugs/issue74888.go,PASS,
 compile,fixedbugs/issue74908.go,PASS,
-run,fixedbugs/issue74935.go,IMPORT,reflect
+run,fixedbugs/issue74935.go,PASS,
 compile,fixedbugs/issue75063.go,PASS,
 run,fixedbugs/issue75327.go,TRAP,wasm error: unreachable
 compile,fixedbugs/issue7538b.go,PASS,
@@ -1199,9 +1199,9 @@ compile,fixedbugs/issue7547.go,PASS,
 run,fixedbugs/issue7550.go,PASS,
 run,fixedbugs/issue75569.go,PASS,
 compile,fixedbugs/issue7590.go,PASS,
-run,fixedbugs/issue76008.go,COMPILE,fixedbugs/issue76008.go:29:29: undefined: runtime.Caller
+run,fixedbugs/issue76008.go,PASS,
 run,fixedbugs/issue76709.go,PASS,
-run,fixedbugs/issue7690.go,COMPILE,fixedbugs/issue7690.go:24:10: undefined: runtime.Stack
+run,fixedbugs/issue7690.go,PASS,
 compile,fixedbugs/issue76950.go,PASS,
 run,fixedbugs/issue7740.go,PASS,
 compile,fixedbugs/issue7742.go,PASS,
@@ -1213,7 +1213,7 @@ run,fixedbugs/issue7995.go,PASS,
 compile,fixedbugs/issue7996.go,PASS,
 compile,fixedbugs/issue7997.go,PASS,
 compile,fixedbugs/issue7998.go,PASS,
-run,fixedbugs/issue8004.go,IMPORT,reflect
+run,fixedbugs/issue8004.go,PASS,
 run,fixedbugs/issue8011.go,PASS,
 compile,fixedbugs/issue8017.go,PASS,
 compile,fixedbugs/issue8028.go,PASS,
@@ -1231,7 +1231,7 @@ run,fixedbugs/issue8132.go,PASS,
 run,fixedbugs/issue8139.go,PASS,
 compile,fixedbugs/issue8154.go,PASS,
 run,fixedbugs/issue8155.go,PASS,
-run,fixedbugs/issue8158.go,COMPILE,fixedbugs/issue8158.go:18:7: undefined: time.Sleep
+run,fixedbugs/issue8158.go,COMPILE,fixedbugs/issue8158.go:27:11: undefined: runtime.Goexit
 run,fixedbugs/issue8325.go,PASS,
 run,fixedbugs/issue8336.go,PASS,
 run,fixedbugs/issue8347.go,PASS,
@@ -1254,8 +1254,8 @@ compile,fixedbugs/issue9731.go,PASS,
 run,fixedbugs/issue9738.go,PASS,
 run,fixedbugs/issue9862_run.go,BUILD,//go:build !nacl && !js && !wasip1 && gc
 compile,abi/bad_internal_offsets.go,BUILD,//go:build !wasm
-run,abi/convF_criteria.go,MISMATCH,"want ""{[] -1.25}\n{[] -7.97 []}\n"", got ""<unsupported>\n<unsupported>\n"""
-run,abi/convT64_criteria.go,MISMATCH,"want ""{[] 27 9887 {0}}\n"", got ""<unsupported>\n"""
+run,abi/convF_criteria.go,PASS,
+run,abi/convT64_criteria.go,PASS,
 run,abi/defer_aggregate.go,PASS,
 run,abi/defer_recover_results.go,PASS,
 run,abi/double_nested_addressed_struct.go,BUILD,//go:build !wasm
@@ -1269,7 +1269,7 @@ run,abi/leaf.go,BUILD,//go:build !wasm
 run,abi/leaf2.go,BUILD,//go:build !wasm
 run,abi/many_int_input.go,BUILD,//go:build !wasm
 run,abi/many_intstar_input.go,BUILD,//go:build !wasm
-run,abi/map.go,COMPILE,abi/map.go:28:10: undefined: runtime.SetFinalizer
+run,abi/map.go,PASS,
 run,abi/method_wrapper.go,PASS,
 run,abi/more_intstar_input.go,BUILD,//go:build !wasm
 run,abi/named_results.go,BUILD,//go:build !wasm
@@ -1295,7 +1295,7 @@ run,typeparam/absdiff2.go,PASS,
 run,typeparam/absdiff3.go,PASS,
 run,typeparam/adder.go,PASS,
 run,typeparam/append.go,PASS,
-run,typeparam/boundmethod.go,IMPORT,reflect
+run,typeparam/boundmethod.go,PASS,
 compile,typeparam/builtins.go,PASS,
 run,typeparam/chans.go,IMPORT,context
 run,typeparam/combine.go,PASS,
@@ -1304,7 +1304,7 @@ run,typeparam/devirtualize1.go,PASS,
 run,typeparam/devirtualize2.go,PASS,
 run,typeparam/dictionaryCapture.go,PASS,
 run,typeparam/dottype.go,MISMATCH,"want ""3\n3 true\n0 false\n3\n3 true\n0 false\n3\n3\n0\n0 true\n"", got ""3\n3 true\n0 false\n3\n<unsupported> true\n<unsupported> false\n3\n3\n0\n0 true\n"""
-run,typeparam/double.go,IMPORT,reflect
+run,typeparam/double.go,PASS,
 run,typeparam/eface.go,PASS,
 run,typeparam/equal.go,PASS,
 run,typeparam/fact.go,PASS,
@@ -1339,11 +1339,11 @@ run,typeparam/issue47684b.go,PASS,
 run,typeparam/issue47684c.go,PASS,
 run,typeparam/issue47708.go,PASS,
 compile,typeparam/issue47710.go,PASS,
-run,typeparam/issue47713.go,MISMATCH,"want ""Sent asdf\n"", got ""Sent %!s(?=<unsupported>)\n"""
+run,typeparam/issue47713.go,PASS,
 run,typeparam/issue47716.go,PASS,
 run,typeparam/issue47723.go,PASS,
 run,typeparam/issue47740.go,PASS,
-run,typeparam/issue47740b.go,IMPORT,reflect
+run,typeparam/issue47740b.go,PASS,
 run,typeparam/issue47775b.go,PASS,
 compile,typeparam/issue47797.go,PASS,
 run,typeparam/issue47877.go,PASS,
@@ -1360,14 +1360,14 @@ compile,typeparam/issue47966.go,PASS,
 run,typeparam/issue48013.go,PASS,
 run,typeparam/issue48016.go,PASS,
 run,typeparam/issue48030.go,PASS,
-run,typeparam/issue48042.go,IMPORT,reflect
+run,typeparam/issue48042.go,PASS,
 run,typeparam/issue48047.go,PASS,
 run,typeparam/issue48049.go,PASS,
 compile,typeparam/issue48056.go,PASS,
 run,typeparam/issue48137.go,PASS,
 compile,typeparam/issue48198.go,PASS,
-run,typeparam/issue48225.go,IMPORT,reflect
-run,typeparam/issue48253.go,IMPORT,reflect
+run,typeparam/issue48225.go,PASS,
+run,typeparam/issue48253.go,PASS,
 run,typeparam/issue48276a.go,PASS,
 run,typeparam/issue48276b.go,PASS,
 run,typeparam/issue48317.go,IMPORT,encoding/json
@@ -1381,7 +1381,7 @@ run,typeparam/issue48598.go,PASS,
 run,typeparam/issue48602.go,PASS,
 compile,typeparam/issue48609.go,PASS,
 run,typeparam/issue48617.go,PASS,
-run,typeparam/issue48645a.go,IMPORT,reflect
+run,typeparam/issue48645a.go,PASS,
 run,typeparam/issue48645b.go,PASS,
 run,typeparam/issue48838.go,PASS,
 run,typeparam/issue49049.go,PASS,
@@ -1391,7 +1391,7 @@ run,typeparam/issue49421.go,PASS,
 compile,typeparam/issue49432.go,PASS,
 compile,typeparam/issue49516.go,PASS,
 compile,typeparam/issue49538.go,PASS,
-run,typeparam/issue49547.go,MISMATCH,"want """", got ""want: main.F[main.foo], got: ?\n"""
+run,typeparam/issue49547.go,PASS,
 compile,typeparam/issue49611.go,PASS,
 run,typeparam/issue49659b.go,PASS,
 compile,typeparam/issue49875.go,PASS,
@@ -1412,14 +1412,14 @@ run,typeparam/issue50690b.go,PASS,
 run,typeparam/issue50690c.go,PASS,
 run,typeparam/issue50833.go,PASS,
 run,typeparam/issue51236.go,PASS,
-run,typeparam/issue51303.go,MISMATCH,"want ""xe [1]\nye [2 3]\nx [[1]]\nSetEq [1] [2 3]\n"", got ""xe [1]\nye [2 3]\nx <unsupported>\nSetEq [1] [2 3]\n"""
+run,typeparam/issue51303.go,PASS,
 compile,typeparam/issue51355.go,PASS,
 run,typeparam/issue51521.go,PASS,
 run,typeparam/issue51522a.go,PASS,
 run,typeparam/issue51522b.go,PASS,
 run,typeparam/issue51700.go,PASS,
 compile,typeparam/issue51765.go,PASS,
-compile,typeparam/issue51832.go,PANIC,codegen: missing runtime helper enterFrame
+compile,typeparam/issue51832.go,PASS,
 compile,typeparam/issue51840.go,PASS,
 compile,typeparam/issue51909.go,PASS,
 compile,typeparam/issue51925.go,PASS,
@@ -1436,19 +1436,19 @@ run,typeparam/issue53477.go,PASS,
 compile,typeparam/issue53762.go,PASS,
 run,typeparam/issue54135.go,PASS,
 run,typeparam/issue54225.go,PASS,
-run,typeparam/issue54456.go,IMPORT,reflect
+run,typeparam/issue54456.go,PASS,
 run,typeparam/issue54535.go,PASS,
 run,typeparam/issue54537.go,PASS,
 compile,typeparam/issue55101.go,PASS,
-run,typeparam/issue58513.go,COMPILE,typeparam/issue58513.go:55:13: undefined: runtime.Caller
+run,typeparam/issue58513.go,PASS,
 run,typeparam/list.go,PASS,
 run,typeparam/list2.go,PASS,
 run,typeparam/lockable.go,PASS,
-run,typeparam/map.go,IMPORT,reflect
+run,typeparam/map.go,PASS,
 run,typeparam/maps.go,PASS,
 run,typeparam/metrics.go,PASS,
 run,typeparam/min.go,PASS,
-run,typeparam/nested.go,IMPORT,reflect
+run,typeparam/nested.go,MISMATCH,"want ""0,3: main.T[int;int]\n4,7: main.T[int;main.U[int;int]·3]\n22,23: main.T[main.Int;main.Int]\n26,27: main.T[main.Int;main.U[m"", got ""0,3: main.T[int]\n4,7: main.T[main.U[int]]\n22,23: main.T[main.GlobalInt]\n26,27: main.T[main.U[main.GlobalInt]]\n"""
 run,typeparam/ordered.go,PASS,
 run,typeparam/orderedmap.go,IMPORT,context
 run,typeparam/pair.go,PASS,
@@ -1459,7 +1459,7 @@ run,typeparam/slices.go,PASS,
 run,typeparam/smallest.go,PASS,
 compile,typeparam/smoketest.go,PASS,
 run,typeparam/stringable.go,PASS,
-run,typeparam/stringer.go,IMPORT,reflect
+run,typeparam/stringer.go,PASS,
 run,typeparam/struct.go,PASS,
 run,typeparam/subdict.go,PASS,
 run,typeparam/sum.go,PASS,
@@ -1475,7 +1475,7 @@ run,typeparam/value.go,PASS,
 run,typeparam/mdempsky/13.go,PASS,
 run,typeparam/mdempsky/14.go,PASS,
 run,typeparam/mdempsky/16.go,MISMATCH,"want """", got ""FAIL: unexpected panic message: \""interface conversion failed\""\n"""
-run,typeparam/mdempsky/17.go,IMPORT,reflect
+run,typeparam/mdempsky/17.go,PASS,
 run,typeparam/mdempsky/18.go,PASS,
 run,typeparam/mdempsky/19.go,PASS,
 compile,typeparam/mdempsky/2.go,PASS,

@@ -19,32 +19,41 @@ import (
 )
 
 type program struct {
-	root               *ssa.Package
-	panicFn            *ssa.Function
-	deferSites         map[*ssa.Function][]*ssa.Defer
-	hostPath           string
-	table              bool
-	exports            map[*ssa.Function]string
-	extern             map[string]*ssa.Function
-	inits              []*ssa.Function
-	suspends           map[*ssa.Function]bool
-	spawns             []*ssa.Go
-	tasks              map[*ssa.Go]int
-	module             *wasm.Module
-	guest              bool
-	firstType          int // first extra signature for indirect calls
-	indices            map[*ssa.Function]int
-	globals            map[*ssa.Global]int
-	localTypeIDs       map[*types.TypeName]int
-	helpers            map[string]int
-	intrinsics         bool
-	values             bool // needs string, map or dynamic equality helpers
-	literals           map[string]int
-	literalGlobal      int
-	stringHeaders      []int
-	console            *ssa.Global
-	consoleAddr        int
-	zeroBase, zeroSize int // shared immutable zero value for aggregate constants
+	reflectList               int
+	typeFactory               bool
+	reflectedValues           map[types.Type]bool
+	reflectCalls              map[string]reflectCall
+	finalize                  *ssa.Function
+	trace                     *traceInfo
+	root                      *ssa.Package
+	panicFn                   *ssa.Function
+	deferSites                map[*ssa.Function][]*ssa.Defer
+	hostPath                  string
+	table                     bool
+	exports                   map[*ssa.Function]string
+	extern                    map[string]*ssa.Function
+	inits                     []*ssa.Function
+	suspends                  map[*ssa.Function]bool
+	spawns                    []*ssa.Go
+	tasks                     map[*ssa.Go]int
+	module                    *wasm.Module
+	guest                     bool
+	firstType                 int // first extra signature for indirect calls
+	indices                   map[*ssa.Function]int
+	globals                   map[*ssa.Global]int
+	localTypeIDs              map[*types.TypeName]int
+	helpers                   map[string]int
+	intrinsics                bool
+	values                    bool // needs string, map or dynamic equality helpers
+	literals                  map[string]int
+	literalGlobal             int
+	reflection                map[string]*typeRecord
+	typeInit                  wasm.Buf
+	wantPointers, wantMethods bool
+	stringHeaders             []int
+	console                   *ssa.Global
+	consoleAddr               int
+	zeroBase, zeroSize        int // shared immutable zero value for aggregate constants
 }
 
 type library struct {
@@ -101,6 +110,11 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 		m.TableSize = runtime.TableSize
 	}
 	packages := p.packages()
+	// Host and guest may pass interface values to a module using reflect.
+	if p.hostPath != "" || pkg.Prog.ImportedPackage("reflect") != nil {
+		p.reflection = make(map[string]*typeRecord)
+		p.reflectedValues = make(map[types.Type]bool)
+	}
 	funcs, err := p.functions(packages)
 	if err != nil {
 		return m, err
@@ -135,6 +149,9 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 			}
 			if size > abi.MaxBytes-end-runtime.ShadowBytes {
 				return m, fmt.Errorf("static data exceeds linear memory limit")
+			}
+			if unit.Pkg.Path() == "reflect" && name == "knownTypes" && p.typeFactory {
+				p.reflectList = end
 			}
 			if unit.Pkg.Path() == frontend.ConsolePath && name == "buf" {
 				p.console = v
@@ -217,7 +234,7 @@ func needsValues(t types.Type) bool {
 func (p *program) needsMemory(fn *ssa.Function) bool {
 	memory := false
 	check := func(t types.Type) {
-		if reference(t) {
+		if reference(t) || isFunc(t) {
 			memory = true
 			p.values = p.values || needsValues(t)
 		}
@@ -247,6 +264,7 @@ func (p *program) needsMemory(fn *ssa.Function) bool {
 
 func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 	p.module = m
+	funcs = p.prepareTrace(funcs)
 	if p.indices == nil {
 		p.indices = make(map[*ssa.Function]int)
 	}
@@ -262,6 +280,10 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 	if p.guest {
 		p.firstType++
 	}
+	if err := p.prepareReflectCalls(funcs); err != nil {
+		return err
+	}
+	first = len(m.Imports) + len(m.Functions)
 	for i, fn := range funcs {
 		p.indices[fn] = first + i
 	}

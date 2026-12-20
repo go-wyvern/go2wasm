@@ -205,8 +205,21 @@ func (h *Host) invoke(ctx context.Context, mod api.Module, fn api.Function, para
 			close(done)
 		})
 	}
+	engine.SyncClock(h.mod)
 	result, err := fn.Call(ctx, params...)
-	if err == nil {
+	exit := engine.Exit(ctx, h.mod, err)
+	if exit != nil {
+		// All linked modules share the console, exit record and lifetime.
+		err = exit.Flush(ctx, h.mod, h.output)
+		if err == nil {
+			// A module that exited in its initializer cannot be loaded.
+			for _, name := range fn.Definition().ExportNames() {
+				if name == linker.Open {
+					err = exit
+				}
+			}
+		}
+	} else if err == nil {
 		err = engine.Flush(ctx, h.mod, h.output)
 	}
 	if err == nil && mod != nil && mod != h.mod {
@@ -219,7 +232,7 @@ func (h *Host) invoke(ctx context.Context, mod api.Module, fn api.Function, para
 	if err != nil && ctx.Err() != nil {
 		err = ctx.Err()
 	}
-	if err != nil {
+	if err != nil || exit != nil {
 		h.close(context.Background())
 	}
 	return result, err

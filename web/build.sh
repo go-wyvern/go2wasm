@@ -11,7 +11,8 @@ go run ./cmd/go2wasm build -o "$out/calc.wasm" ./examples/standalone
 GOOS=js GOARCH=wasm go build -buildvcs=false -trimpath -ldflags='-s -w' -o "$tmp/compiler.wasm" ./web/compiler
 gzip -9n -c "$tmp/compiler.wasm" > "$out/compiler.wasm.gz"
 goroot=$(go env GOROOT)
-cp "$goroot/lib/wasm/wasm_exec.js" "$out/"
+# Downloaded Go toolchains can mark wasm_exec.js read-only. Allow rebuilds.
+install -m 644 "$goroot/lib/wasm/wasm_exec.js" "$out/wasm_exec.js"
 cp examples/language/main.go "$out/walk.go.txt"
 cp examples/unwind/main.go "$out/unwind.go.txt"
 cp examples/stdlib/main.go "$out/stdlib.go.txt"

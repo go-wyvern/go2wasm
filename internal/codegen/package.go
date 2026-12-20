@@ -1,6 +1,7 @@
 package codegen
 
 import (
+	"fmt"
 	"go/types"
 	"maps"
 	"slices"
@@ -242,6 +243,9 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 			}
 		}
 		fn := funcs[i]
+		if fn.Pkg != nil && fn.Pkg.Pkg.Path() == "reflect" && fn.Name() == "internType" {
+			p.typeFactory = true
+		}
 		for _, child := range fn.AnonFuncs {
 			add(child)
 			p.table = true
@@ -262,6 +266,9 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 				case *ssa.Panic, *ssa.Defer:
 					unwind = true
 				case ssa.CallInstruction:
+					if m := x.Common().Method; p.reflection != nil && m != nil && (m.Name() == "Method" || m.Name() == "MethodByName" || m.Name() == "Methods") {
+						p.wantMethods = true
+					}
 					if b, ok := x.Common().Value.(*ssa.Builtin); ok && (b.Name() == "recover" || b.Name() == "panic") {
 						unwind = true
 					}
@@ -272,6 +279,9 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 				}
 				if x, ok := inst.(*ssa.MakeInterface); ok {
 					p.table = true
+					if p.reflection != nil {
+						p.retainReflected(x.X.Type(), add)
+					}
 					for _, sel := range p.interfaceMethods(x.X.Type()) {
 						if _, name := p.importedAdapter(sel); name == "" {
 							add(fn.Prog.MethodValue(sel))
@@ -287,6 +297,35 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 				for _, op := range inst.Operands(ops[:0]) {
 					if f, ok := (*op).(*ssa.Function); ok {
 						add(f)
+						if p.reflection != nil && (fn.Pkg == nil || fn.Pkg.Pkg.Path() != "reflect") {
+							if f.Pkg != nil && f.Pkg.Pkg.Path() == "reflect" {
+								switch f.Name() {
+								case "New", "PointerTo", "PtrTo", "Addr", "NewAt":
+									p.wantPointers = true
+								case "Method", "MethodByName", "Methods":
+									p.wantMethods = true
+								}
+							}
+							if f.Name() == "Method$thunk" || f.Name() == "MethodByName$thunk" {
+								p.wantMethods = true
+							}
+						}
+						if f.Pkg != nil && f.Pkg.Pkg.Path() == "runtime" {
+							switch f.Name() {
+							case "NumGoroutine":
+								p.table = true
+							case "SetFinalizer", "registerCleanup":
+								if p.hostPath != "" {
+									return nil, fmt.Errorf("runtime finalizers and cleanups require a standalone module")
+								}
+								if f.Name() == "SetFinalizer" {
+									add(f.Pkg.Func("bindFinalizer"))
+								}
+								p.finalize = f.Pkg.Func("runFinalizers")
+								add(p.finalize)
+								p.table = true
+							}
+						}
 						if c, ok := inst.(*ssa.Call); !ok || op != &c.Call.Value {
 							p.table = true
 						}

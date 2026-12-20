@@ -25,7 +25,7 @@ func (e *emitter) helper(name string) {
 func runtimeHelperName(fn *ssa.Function) string {
 	if fn != nil && fn.Pkg != nil && fn.Pkg.Pkg.Path() == "runtime" {
 		switch fn.Name() {
-		case "GC":
+		case "forceCollect":
 			return "collect"
 		case "Gosched":
 			return "gosched"
@@ -69,6 +69,20 @@ func (e *emitter) call(x *ssa.Call) error {
 	}
 	id, ok := e.indices[fn]
 	if !ok {
+		// Only the embedded reflect package may declare these private
+		// primitives. User packages must provide concrete function bodies.
+		if fn.Blocks == nil && fn.Pkg != nil && fn.Pkg.Pkg.Path() == "reflect" {
+			switch fn.Name() {
+			case "makeMap", "clearMap", "mapSlot":
+				for _, arg := range c.Args {
+					if err := e.load(arg); err != nil {
+						return err
+					}
+				}
+				e.helper(fn.Name())
+				return nil
+			}
+		}
 		if handled, err := e.mathIntrinsic(fn, c.Args); handled {
 			return err
 		}
@@ -100,8 +114,41 @@ func (e *emitter) call(x *ssa.Call) error {
 			e.Code.Op(wasm.Unreachable)
 			return nil
 		}
+		if fn.Pkg != nil && fn.Pkg.Pkg.Path() == "runtime" {
+			switch fn.Name() {
+			case "SetFinalizer":
+				return e.bindFinalizer(c, fn)
+			case "invokeMain":
+				target, ok := e.indices[e.root.Func("main")]
+				if !ok {
+					return fmt.Errorf("runtime entry has no main function")
+				}
+				e.Code.Op(wasm.Call)
+				e.Code.Index(target)
+				return nil
+			case "traceTable":
+				if e.trace == nil {
+					return fmt.Errorf("missing runtime trace table")
+				}
+				e.address(e.trace.address)
+				return nil
+			case "memoryPages":
+				e.Code.Op(wasm.MemorySize, 0)
+				return nil
+			case "forceCollect":
+				e.i32(runtime.Forced)
+				e.word(runtime.Forced)
+				e.i32(1)
+				e.Code.Op(wasm.I32Add)
+				e.Code.Mem(wasm.I32Store, 2, 0)
+			}
+		}
 		if name := runtimeHelperName(fn); name != "" {
 			e.helper(name)
+			if name == "collect" && e.finalize != nil {
+				e.Code.Op(wasm.Call)
+				e.Code.Index(e.indices[e.finalize])
+			}
 			return nil
 		}
 		return fmt.Errorf("unsupported call to %s", fn)

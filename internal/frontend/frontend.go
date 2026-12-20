@@ -114,7 +114,7 @@ func (i *importer) Import(path string) (*types.Package, error) {
 		i.prog.CreatePackage(types.Unsafe, nil, nil, true)
 		return types.Unsafe, nil
 	case "runtime":
-		pkg, err := i.source(path, runtime.PanicSources(), true, true)
+		pkg, err := i.source(path, runtime.PublicSources(), true, true)
 		if err != nil {
 			return nil, err
 		}
@@ -134,7 +134,7 @@ func (i *importer) Import(path string) (*types.Package, error) {
 		return nil, fmt.Errorf("no source for import %q", path)
 	}
 	i.checked[path] = nil
-	private := !provided && (path == "math" || path == "math/bits")
+	private := !provided && (path == "math" || path == "math/bits" || path == "reflect")
 	pkg, err := i.source(path, files, private, true)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)

@@ -36,10 +36,22 @@ function channel(url, name, signal, onOutput) {
     stop(new Error(event.message || `Failed to start ${name}`))
   }
   worker.onmessageerror = () => stop(new Error(`Invalid response from ${name}`))
-  worker.onmessage = ({ data: { id, value, error, output } }) => {
+  worker.onmessage = ({ data: { id, value, error, output, exitCode } }) => {
     const request = pending.get(id)
     if (!request) return
     pending.delete(id)
+    if (exitCode !== undefined) {
+      const exit = Object.assign(new Error(`exit status ${exitCode}`), { exitCode })
+      stop(exit)
+      try {
+        if (output) onOutput?.(output)
+        if (exitCode === 0) request.resolve(undefined)
+        else request.reject(exit)
+      } catch (err) {
+        request.reject(err)
+      }
+      return
+    }
     // A trap can leave the shared runtime midway through a call.
     if (error !== undefined) {
       const failure = new Error(error)

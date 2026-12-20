@@ -19,6 +19,7 @@ type emitter struct {
 	tuples            map[ssa.Value][]int
 	roots             map[int]int // Wasm local index → byte offset in this shadow frame
 	frame, pc, caller int
+	traced            bool
 	live              []byte // SSA registers saved at suspension (excludes compiler scratch)
 	starts            []int
 	cases, current    int
@@ -107,12 +108,23 @@ func (e *emitter) function(fn *ssa.Function) error {
 		e.Code.Op(wasm.GlobalGet, dataBase)
 		e.Code.Mem(wasm.I32Store, 2, 0)
 	}
-	if len(e.roots) > 0 {
+	size := len(e.roots) * 4
+	if e.trace != nil && e.trace.entries[fn] != 0 {
+		size += 12
+		if e.handles() {
+			size += 12
+		}
+		e.traced = true
+	}
+	if size > 0 {
 		e.frame = len(e.Params) + len(e.Locals)
 		e.Locals = append(e.Locals, wasm.I32)
-		e.i32(len(e.roots) * 4)
+		e.i32(size)
 		e.helper("enterFrame")
 		e.local(wasm.LocalSet, e.frame)
+		if e.traced {
+			e.enterTrace(e.trace.entries[fn])
+		}
 	}
 	for i, p := range fn.Params {
 		if reference(p.Type()) || isFunc(p.Type()) || narrow(p.Type()) {
@@ -160,6 +172,11 @@ func (e *emitter) set(id int) {
 }
 
 func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error {
+	if e.traced {
+		if pc := e.trace.sites[inst]; pc != 0 {
+			e.tracePC(pc)
+		}
+	}
 	switch x := inst.(type) {
 	case *ssa.Send:
 		return e.send(x)

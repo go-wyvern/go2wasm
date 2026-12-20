@@ -87,6 +87,8 @@ SDK 调用方自行选择文件。`engine.Packages[导入路径][文件名]` 存
 | `codegen/memory.go` 和 `slice.go` | 计算地址，检查边界，生成读写和切片操作。 |
 | `codegen/string.go` 和 `runtime/strings.go` | 常量池、UTF-8 遍历和字符串转换。 |
 | `codegen/map.go` 和 `runtime/maps.go` | 生成键布局，实现哈希、比较、扩容与迭代。 |
+| `codegen/reflect.go` 和 `codegen/reflectcall.go` | 为可达类型生成可重定位的类型描述和动态调用适配代码，供 `reflect` 和 `fmt` 使用。 |
+| `codegen/trace.go` 和 `runtime/api.go` | 记录调用点与源码位置，提供栈查询、堆统计和清理回调。 |
 | `codegen/complex.go` | 分别生成实部与虚部的浮点运算。 |
 | `codegen/equal.go` | 逐字段、逐元素比较，跳过填充字节。 |
 | `codegen/controlflow.go` | 转换分支、循环和 Phi 节点。 |
@@ -112,6 +114,13 @@ Compile / CompileFiles → Wasm 字节 → 保存到文件
 ```
 
 独立模块导出 Go 的公开函数和主包入口，Wasm 导入表为空。纯标量示例无需线性内存。需要内存时，编译器使用同一条 Go SSA 管线编译内置的 `internal/runtime` 源码，缓存生成的运行时函数，随程序一起写入模块。Wasm 的启动函数先初始化堆，再执行包变量初始化和 `init`，每个实例只执行一次。
+
+### 标准库与宿主边界
+
+- `reflect` 使用模块静态区的类型信息和函数表里的调用适配代码。编译器先登记类型，再递归写入字段描述，支持类型通过指针引用自身。`fmt` 用这些信息输出复合值。
+- `os` 的文件和环境变量留在模块内。`os.Exit` 写入退出码并触发陷阱。Go SDK 和浏览器 Worker 识别退出记录，取出缓冲输出并终止实例，跳过延迟调用。
+- 宿主与脚本共享一个时钟。Go SDK 和浏览器 Worker 在调用边界将时钟推进到宿主时间。`time.Sleep` 和定时器使用协作式调度。直接运行 Wasm 时，未设置的时钟从 Unix 纪元开始。
+- 独立模块对清理对象保留弱引用，清理函数和参数仍由 GC 跟踪。清理回调如果引用了原对象，会延长其寿命。显式调用 `runtime.GC()` 会调度已就绪的回调。[查看标准库边界](compatibility.md)。
 
 ### wasm32 内存布局
 

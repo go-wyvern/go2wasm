@@ -46,9 +46,33 @@ self.onmessage = async ({ data: { id, op, wasm, host, entry, args } }) => {
     if (!Array.isArray(args) || args.length !== fn.length) {
       throw new Error(`${entry} expects ${fn.length} arguments`)
     }
+    // Timers advance virtual time inside a call. Reconcile with wall time
+    // between calls without rewinding a host/guest clock.
+    const buffer = (parentExports ?? program).memory?.buffer
+    if (buffer?.byteLength >= 240) {
+      const clock = new DataView(buffer, 228, 12)
+      if (clock.getUint32(0, true) === 0x54494d45) {
+        const now = BigInt(Date.now()) * 1000000n
+        if (clock.getBigUint64(4, true) < now) clock.setBigUint64(4, now, true)
+      }
+    }
     const value = fn(...args)
     self.postMessage({ id, value, output: drain(parentExports) + drain(program) })
   } catch (error) {
+    // os.Exit traps to skip defers. Its record lives in shared memory.
+    const buffer = (parentExports ?? program)?.memory?.buffer
+    if (error instanceof WebAssembly.RuntimeError && buffer?.byteLength >= 256) {
+      const record = new DataView(buffer, 248, 8)
+      if (record.getUint32(0, true) === 0x45584954) {
+        try {
+          const exitCode = record.getInt32(4, true)
+          self.postMessage({ id, exitCode, output: drain(parentExports) + drain(program) })
+          return
+        } catch (err) {
+          error = err
+        }
+      }
+    }
     self.postMessage({ id, error: error.message || String(error) })
   }
 }

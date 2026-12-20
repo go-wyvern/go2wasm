@@ -234,6 +234,11 @@ func (e *emitter) runDefers(after, extra int) {
 // Only frames with registered defer sites can stop the propagation. At the
 // outer boundary, trap after all Go cleanup has already run.
 func (e *emitter) propagate() {
+	// An unrecovered panic may cross several deferred calls. Forward
+	// its original location before releasing the handler's trace frame.
+	if e.handles() {
+		e.rememberFault()
+	}
 	e.leaveFrame()
 	e.word(runtime.Handlers)
 	e.Code.Op(wasm.I32Eqz, wasm.If, wasm.Empty, wasm.Unreachable, wasm.End)
@@ -247,6 +252,7 @@ func (e *emitter) acceptPanic(extra int) {
 		e.propagate()
 		return
 	}
+	e.traceFault()
 	e.word(runtime.Pending)
 	e.set(e.failure)
 	e.clearWord(runtime.Pending)
@@ -272,6 +278,9 @@ func (e *emitter) raise(v ssa.Value, code, extra int) error {
 	if e.fn == nil {
 		e.Code.Op(wasm.Unreachable)
 		return nil
+	}
+	if !e.handles() {
+		e.rememberFault()
 	}
 	e.i32(runtime.Pending)
 	if v == nil {

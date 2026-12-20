@@ -87,6 +87,8 @@ The backend visits dependencies before their importers, gathers functions and gl
 | `codegen/memory.go` and `slice.go` | Compute addresses, check bounds, load, store and slice values. |
 | `codegen/string.go` and `runtime/strings.go` | Pool literals, iterate UTF-8 and convert strings. |
 | `codegen/map.go` and `runtime/maps.go` | Describe key layouts, hash, compare, grow and iterate. |
+| `codegen/reflect.go` and `codegen/reflectcall.go` | Emit relocatable type descriptors and call adapters for reachable types used by `reflect` and `fmt`. |
+| `codegen/trace.go` and `runtime/api.go` | Track call sites and source positions, expose heap statistics and dispatch cleanup callbacks. |
 | `codegen/complex.go` | Emit floating-point operations on real and imaginary components. |
 | `codegen/equal.go` | Compare typed fields and elements, skipping padding. |
 | `codegen/controlflow.go` | Lower branches, loops and Phi nodes. |
@@ -112,6 +114,13 @@ File or embedded bytes → Run / Call → engine → result or error
 ```
 
 Standalone modules export public Go functions and the main package entry point. Their Wasm import table is empty. The scalar example needs no memory. For programs that need memory, the same Go SSA pipeline compiles the embedded `internal/runtime` sources. The compiler caches the resulting functions and includes them in the module. A Wasm start function initializes the heap, package variables and `init` functions once per instance.
+
+### Standard library and host boundary
+
+- `reflect` reads type metadata from static storage and uses call adapters in the function table. The emitter registers types before descending into fields so pointers can refer back to their own type. `fmt` uses this information to print composite values.
+- Files and environment variables belong to the module. `os.Exit` records the status and traps. The Go SDK and browser Worker identify the exit, drain output and terminate the instance. Deferred calls do not run.
+- Hosts and guests share a clock. The SDK and browser Worker advance it to at least the host time at call boundaries. `time.Sleep` and timers use the cooperative scheduler. Raw Wasm starts at the Unix epoch unless seeded.
+- Standalone modules keep weak references to cleanup subjects. The collector still traces the callback and its argument, so either can prolong the subject’s lifetime. Explicit `runtime.GC()` dispatches ready callbacks. [See the library limits](compatibility.md).
 
 ### wasm32 layout
 

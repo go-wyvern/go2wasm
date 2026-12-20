@@ -39,6 +39,10 @@ Results are printed as unsigned integers representing raw Wasm bits.`
 
 func main() {
 	if err := cli(os.Args[1:], os.Stdout); err != nil {
+		var status interface{ ExitCode() int }
+		if errors.As(err, &status) {
+			os.Exit(status.ExitCode())
+		}
 		fmt.Fprintln(os.Stderr, "go2wasm:", err)
 		os.Exit(1)
 	}

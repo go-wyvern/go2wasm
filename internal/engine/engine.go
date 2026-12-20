@@ -6,9 +6,10 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"slices"
+	"time"
 
 	"github.com/go-wyvern/go2wasm/internal/linker"
-	"slices"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
@@ -29,11 +30,62 @@ func Call(ctx context.Context, out io.Writer, module []byte, name string, args .
 	if err != nil {
 		return nil, err
 	}
+	SyncClock(mod)
 	result, err := fn.Call(ctx, params...)
+	if exit := Exit(ctx, mod, err); exit != nil {
+		return nil, exit.Flush(ctx, mod, out)
+	}
 	if err == nil {
 		err = Flush(ctx, mod, out)
 	}
 	return result, err
+}
+
+// SyncClock samples the wall clock only at SDK boundaries. A timer may
+// have advanced virtual time farther. Never wind the shared clock back.
+func SyncClock(mod api.Module) {
+	if mem := mod.ExportedMemory("memory"); mem != nil {
+		if data, ok := mem.Read(228, 12); ok && binary.LittleEndian.Uint32(data) == 0x54494d45 {
+			now := uint64(time.Now().UnixNano())
+			if binary.LittleEndian.Uint64(data[4:]) < now {
+				binary.LittleEndian.PutUint64(data[4:], now)
+			}
+		}
+	}
+}
+
+// ExitError carries os.Exit's signed wasm32 status without terminating the
+// embedding process. Callers can use errors.As with interface{ ExitCode() int }.
+type ExitError struct{ code int }
+
+func (e *ExitError) ExitCode() int { return e.code }
+func (e *ExitError) Error() string { return fmt.Sprintf("exit status %d", e.code) }
+
+// Exit recognizes the two reserved words written by the bundled os.Exit
+// immediately before its trap. Ordinary traps and cancellation pass through.
+func Exit(ctx context.Context, mod api.Module, err error) *ExitError {
+	if err == nil || ctx.Err() != nil || mod == nil || mod.IsClosed() {
+		return nil
+	}
+	mem := mod.ExportedMemory("memory")
+	if mem == nil {
+		return nil
+	}
+	record, ok := mem.Read(248, 8)
+	if !ok || binary.LittleEndian.Uint32(record) != 0x45584954 {
+		return nil
+	}
+	return &ExitError{int(int32(binary.LittleEndian.Uint32(record[4:])))}
+}
+
+func (e *ExitError) Flush(ctx context.Context, mod api.Module, out io.Writer) error {
+	if err := Flush(ctx, mod, out); err != nil {
+		return err
+	}
+	if e.code == 0 {
+		return nil
+	}
+	return e
 }
 
 // NewRuntime creates an isolated, interruptible interpreter.

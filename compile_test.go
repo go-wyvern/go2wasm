@@ -1423,6 +1423,7 @@ func TestUpstreamRun(t *testing.T) {
 	dirs := strings.Fields(`. ken chan interface internal/runtime/sys syntax dwarf
         fixedbugs codegen abi typeparam typeparam/mdempsky arenas simd`)
 	var report [][]string
+	var sources [][]byte
 	counts := map[string]map[string]int{"run": {}, "compile": {}}
 	passed := map[string]bool{}
 	for _, sub := range dirs {
@@ -1444,18 +1445,36 @@ func TestUpstreamRun(t *testing.T) {
 			if action != "run" && action != "compile" {
 				continue
 			}
-			status, reason := "BUILD", excluded
-			if excluded == "" {
-				status, reason = upstreamCase(t, action, dir, name, src)
-			}
-			counts[action][status]++
-			passed[name] = status == "PASS"
-			if status != "PASS" {
-				t.Logf("%s %-9s %s %s", action, status, name, reason)
-			}
-			report = append(report, []string{action, name, status, reason})
+			report = append(report, []string{action, name, "BUILD", excluded})
+			sources = append(sources, src)
 		}
-		t.Logf("Completed %s (%d programs so far)", sub, len(report))
+	}
+	// Independent SDKs can run the long GC and concurrency stress tests
+	// concurrently. Bound memory usage and retain deterministic CSV order.
+	jobs := make(chan int, len(report))
+	for i, row := range report {
+		if row[3] == "" {
+			jobs <- i
+		}
+	}
+	close(jobs)
+	t.Run("fixtures", func(t *testing.T) {
+		for worker := range 4 {
+			t.Run(strconv.Itoa(worker), func(t *testing.T) {
+				t.Parallel()
+				for i := range jobs {
+					row := report[i]
+					row[2], row[3] = upstreamCase(t, row[0], dir, row[1], sources[i])
+					if row[2] != "PASS" {
+						t.Logf("%s %-9s %s %s", row[0], row[2], row[1], row[3])
+					}
+				}
+			})
+		}
+	})
+	for _, row := range report {
+		counts[row[0]][row[2]]++
+		passed[row[1]] = row[2] == "PASS"
 	}
 	for _, action := range []string{"run", "compile"} {
 		n := counts[action]
@@ -1587,6 +1606,230 @@ func writeUpstreamReport(t *testing.T, filename string, rows [][]string) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, filename), buf.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCompileVirtualOS(t *testing.T) {
+	t.Setenv("GO2WASM_PRIVATE_TEST", "host-only")
+	e := go2wasm.New()
+	m, err := e.Compile("sandbox.go", []byte(`package main
+
+import (
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+)
+
+func check(ok bool) {
+	if !ok {
+		panic("os check failed")
+	}
+}
+func main() {
+	_, present := os.LookupEnv("GO2WASM_PRIVATE_TEST")
+	check(!present)
+	check(os.Setenv("GO2WASM_PRIVATE_TEST", "local") == nil)
+	check(os.ExpandEnv("$GO2WASM_PRIVATE_TEST") == "local")
+	check(os.Mkdir("/work", 0700) == nil)
+	check(os.WriteFile("/work/a", []byte("go"), 0600) == nil)
+	f, err := os.OpenFile("/work/a", os.O_RDWR|os.O_APPEND, 0)
+	check(err == nil)
+	_, err = f.WriteString("2wasm")
+	check(err == nil)
+	_, err = f.Seek(0, io.SeekStart)
+	check(err == nil)
+	b, err := io.ReadAll(f)
+	check(err == nil && string(b) == "go2wasm")
+	check(f.Close() == nil)
+	_, err = f.Read(b)
+	check(errors.Is(err, os.ErrClosed))
+	root := os.DirFS("/work")
+	_, err = fs.ReadFile(root, "../a")
+	check(errors.Is(err, os.ErrInvalid))
+	check(os.Rename("/work/a", "/work/b") == nil)
+	list, err := fs.ReadDir(root, ".")
+	check(err == nil && len(list) == 1 && list[0].Name() == "b")
+	check(os.RemoveAll("/work") == nil)
+	_, err = os.Stat("/work/b")
+	check(errors.Is(err, os.ErrNotExist))
+	check(os.Mkdir("/work", 0700) == nil)
+}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The second instance must see neither the first one's directory nor its environment.
+	for range 2 {
+		if err := e.Run(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if os.Getenv("GO2WASM_PRIVATE_TEST") != "host-only" {
+		t.Fatal("Wasm mutated the host environment")
+	}
+}
+
+func TestCompileProcessExit(t *testing.T) {
+	e := go2wasm.New()
+	var output bytes.Buffer
+	e.Output = &output
+	m, err := e.Compile("exit.go", []byte(`package main
+
+import "os"
+
+func Stop(code int) {
+	defer func() { println("defer"); recover() }()
+	os.Stdout.WriteString("out")
+	os.Stderr.WriteString("err")
+	os.Exit(code)
+	println("returned")
+}
+func Trap() { panic("ordinary panic") }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, code := range []int{0, 7} {
+		output.Reset()
+		_, err = e.Call(t.Context(), m, "Stop", uint64(code))
+		if code == 0 && err != nil {
+			t.Fatal(err)
+		}
+		if code != 0 {
+			status, ok := err.(interface{ ExitCode() int })
+			if !ok || status.ExitCode() != code {
+				t.Fatalf("Exit(%d): %v", code, err)
+			}
+		}
+		if got := output.String(); got != "outerr" {
+			t.Fatalf("Exit(%d) wrote %q", code, got)
+		}
+	}
+	_, err = e.Call(t.Context(), m, "Trap")
+	if _, exit := err.(interface{ ExitCode() int }); err == nil || exit {
+		t.Fatalf("ordinary panic reported as exit: %v", err)
+	}
+}
+
+func TestCompileReflectionCalls(t *testing.T) {
+	e := go2wasm.New()
+	var output bytes.Buffer
+	e.Output = &output
+	module, err := e.Compile("reflect.go", []byte(`package main
+
+import (
+	"reflect"
+	"runtime"
+)
+
+type count int
+func (n count) Add(d float64) float64 { return float64(n) + d }
+
+func total(n int8, rest ...int16) int {
+	sum := int(n)
+	for _, x := range rest { sum += int(x) }
+	return sum
+}
+
+func main() {
+	in := reflect.ValueOf
+	x := in(count(2))
+	method, _ := x.Type().MethodByName("Add")
+	r := method.Func.Call([]reflect.Value{x, in(3.5)})
+	println(r[0].Float() == 5.5)
+	bound := x.MethodByName("Add").Interface().(func(float64) float64)
+	println(bound(6.25) == 8.25)
+
+	sum := in(total)
+	println(sum.Call([]reflect.Value{in(int8(-5)), in(int16(13)), in(int16(-3))})[0].Int())
+	println(sum.CallSlice([]reflect.Value{in(int8(-5)), in([]int16{13, -3})})[0].Int())
+
+	type pair struct{ name string; offset int64 }
+	d := int64(7)
+	f := reflect.MakeFunc(reflect.TypeFor[func(pair) (string, int64)](), func(args []reflect.Value) []reflect.Value {
+		runtime.GC()
+		p := args[0].Interface().(pair)
+		return []reflect.Value{in(p.name + "!"), in(p.offset + d)}
+	})
+	g := f.Interface().(func(pair) (string, int64))
+	runtime.GC()
+	a, b := g(pair{"direct", 1<<40})
+	println(a, b)
+	r = f.Call([]reflect.Value{in(pair{"nested", 9})})
+	println(r[0].String(), r[1].Int())
+
+	defer func() { println(recover() != nil) }()
+	sum.Call([]reflect.Value{in("not an integer")})
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Run(module); err != nil {
+		t.Fatal(err)
+	}
+	const want = "true\ntrue\n5\n5\ndirect! 1099511627783\nnested! 16\ntrue\n"
+	if got := output.String(); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestCompileReflectMaps(t *testing.T) {
+	e := go2wasm.New()
+	module, err := e.Compile("maps.go", []byte(`package main
+
+import (
+	"reflect"
+	"runtime"
+)
+
+type key struct { name string; index int16 }
+type payload [129]byte
+func check(ok bool) { if !ok { panic("reflect map check failed") } }
+func rejected(f func()) (failed bool) {
+	defer func() { failed = recover() != nil }()
+	f()
+	return
+}
+
+func main() {
+	v := reflect.ValueOf
+	m := reflect.MakeMapWithSize(reflect.TypeFor[map[key]payload](), 1)
+	raw := m.Interface().(map[key]payload)
+	var data payload
+	for i := 0; i < 50; i++ {
+		data[128] = byte(i)
+		m.SetMapIndex(v(key{"k", int16(i)}), v(&data).Elem())
+	}
+	runtime.GC()
+	k := key{"k", 17}
+	check(raw[k][128] == 17)
+	saved := m.MapIndex(v(k))
+	raw[k] = payload{3}
+	check(saved.Index(128).Uint() == 17 && m.MapIndex(v(k)).Index(0).Uint() == 3)
+	m.SetMapIndex(v(k), reflect.Value{})
+	check(len(raw) == 49 && !m.MapIndex(v(k)).IsValid())
+	check(rejected(func() { m.SetMapIndex(v(k), v(99)) }) && len(raw) == 49)
+	it := m.MapRange()
+	check(it.Next())
+	m.Clear()
+	check(len(raw) == 0 && !it.Next())
+
+	a := reflect.MakeMap(reflect.TypeFor[map[any]any]())
+	a.SetMapIndex(v("name"), v(-8))
+	check(a.Interface().(map[any]any)["name"] == -8)
+	check(rejected(func() { a.SetMapIndex(v([]int{1}), v(1)) }))
+	var nilMap map[int]int
+	check(rejected(func() { v(nilMap).SetMapIndex(v(2), v(5)) }))
+	s := []string{"a", "b", "c"}
+	v(s[:2]).Clear()
+	check(s[0] == "" && s[1] == "" && s[2] == "c")
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Run(module); err != nil {
 		t.Fatal(err)
 	}
 }

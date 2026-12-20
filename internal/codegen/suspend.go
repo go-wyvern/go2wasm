@@ -175,7 +175,10 @@ func (e *emitter) leaveFrame() {
 		e.local(wasm.LocalGet, e.caller)
 		e.Code.Mem(wasm.I32Store, 2, 0)
 	}
-	if len(e.roots) > 0 {
+	if e.traced {
+		e.leaveTrace()
+	}
+	if len(e.roots) > 0 || e.traced {
 		e.i32(runtime.ShadowTop)
 		e.local(wasm.LocalGet, e.frame)
 		e.Code.Mem(wasm.I32Store, 2, 0)

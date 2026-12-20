@@ -9,6 +9,7 @@ import (
 )
 
 func (e *emitter) blocks(fn *ssa.Function) error {
+	dead := e.deadRoots(fn)
 	// Split a block immediately before each potentially suspending call.
 	// The resume PC retries only the innermost call at each stack depth.
 	e.starts = make([]int, len(fn.Blocks))
@@ -75,6 +76,10 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 				if _, builtin := call.Call.Value.(*ssa.Builtin); !builtin {
 					e.checkCall()
 				}
+			}
+			for _, id := range dead[inst] {
+				e.i32(0)
+				e.set(id)
 			}
 			if _, drain := inst.(*ssa.RunDefers); drain && e.handles() {
 				e.Code.Op(wasm.End)

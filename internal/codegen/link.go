@@ -47,6 +47,12 @@ func (p *program) link(m *wasm.Module, c linker.Contract) error {
 		}
 		m.Functions = append(m.Functions, lib.functions...)
 		p.helpers = lib.names
+		if p.hostPath == "" {
+			// A standalone module owns the entire table. Its handles are
+			// raw indices, without shared group generations. call_indirect
+			// still checks bounds, nil entries and function signatures.
+			m.Functions[p.helpers["slot"]].Code = wasm.Buf{wasm.LocalGet, 0, wasm.End}
+		}
 	} else {
 		m.ImportFrom = linker.Host
 		m.Globals = 2 // relocated static base and generation-tagged table base
@@ -167,6 +173,8 @@ func (p *program) start(m *wasm.Module, end int, memory bool) {
 			e.Code.Mem(wasm.I32Store, 2, 0)
 		}
 	}
+	e.linkTrace()
+	e.Code = append(e.Code, p.typeInit...)
 	for i, id := range m.Declared {
 		e.tableIndex(i + 1)
 		e.Code.Op(wasm.RefFunc)
@@ -283,7 +291,11 @@ func (e *emitter) tableHandle(id int) error {
 	i := slices.Index(e.module.Declared, id)
 	if i < 0 {
 		i = len(e.module.Declared)
-		if i+1 >= runtime.GroupSize {
+		limit := runtime.GroupSize
+		if e.hostPath == "" {
+			limit = runtime.TableSize
+		}
+		if i+1 >= limit {
 			return fmt.Errorf("too many callbacks in one module")
 		}
 		e.module.Declared = append(e.module.Declared, id)

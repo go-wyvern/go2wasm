@@ -1,13 +1,12 @@
 //go:build ignore
 
-// Package fmt formats basic values, common slices, errors and Stringers.
-// Arbitrary struct traversal, pointer formatting and scanning require
-// reflection and are outside this portable implementation.
+// Package fmt formats and scans values using the module's Go type graph.
 package fmt
 
 import (
 	"errors"
 	"io"
+	"reflect"
 	"strconv"
 	"unicode/utf8"
 )
@@ -91,8 +90,9 @@ func Errorf(format string, a ...any) error {
 }
 
 type field struct {
-	left, zero, plus, sharp, space bool
-	width, prec                    int
+	hasWidth                              bool
+	left, zero, plus, sharp, space, names bool
+	width, prec                           int
 }
 
 // Bound width and precision before using them as allocation sizes.
@@ -168,6 +168,9 @@ func formatArgs(dst []byte, format string, a []any, causes []error) []byte {
 					n, valid = a[arg].(int)
 					arg++
 				}
+				if part == 0 {
+					f.hasWidth = valid && -limit <= n && n <= limit
+				}
 				if !valid || n < -limit || n > limit || part == 1 && n < 0 {
 					if part == 0 {
 						dst = append(dst, "%!(BADWIDTH)"...)
@@ -186,6 +189,7 @@ func formatArgs(dst []byte, format string, a []any, causes []error) []byte {
 			}
 			if n < 0 {
 				f.left = true
+				f.zero = false
 				n = -n
 			}
 			f.width = n
@@ -456,66 +460,23 @@ func (f field) floating(verb rune, x float64, bits int) string {
 }
 
 func typeName(x any) string {
-	switch x.(type) {
-	case nil:
+	if x == nil {
 		return "<nil>"
-	case bool:
-		return "bool"
-	case string:
-		return "string"
-	case int:
-		return "int"
-	case int8:
-		return "int8"
-	case int16:
-		return "int16"
-	case int32:
-		return "int32"
-	case int64:
-		return "int64"
-	case uint:
-		return "uint"
-	case uint8:
-		return "uint8"
-	case uint16:
-		return "uint16"
-	case uint32:
-		return "uint32"
-	case uint64:
-		return "uint64"
-	case uintptr:
-		return "uintptr"
-	case float32:
-		return "float32"
-	case float64:
-		return "float64"
-	case complex64:
-		return "complex64"
-	case complex128:
-		return "complex128"
-	case []byte:
-		return "[]uint8"
-	case []int:
-		return "[]int"
-	case []int32:
-		return "[]int32"
-	case []string:
-		return "[]string"
-	case []bool:
-		return "[]bool"
-	case []float64:
-		return "[]float64"
-	case []any:
-		return "[]interface {}"
 	}
-	return "?"
+	return reflect.TypeOf(x).String()
 }
 
 func (f field) value(verb rune, x any) string {
 	if verb == 'T' {
 		return f.pad(typeName(x))
 	}
+	if verb != 'p' && verb != 'w' {
+		if formatter, ok := x.(Formatter); ok {
+			return f.custom(verb, formatter)
+		}
+	}
 	if verb == 'v' {
+		f.names = f.names || f.plus
 		f.plus = false
 	}
 	if x == nil {
@@ -547,19 +508,6 @@ func (f field) value(verb rune, x any) string {
 		case 's', 'q', 'x', 'X':
 			return f.text(verb, string(v))
 		}
-		return formatSlice(f, verb, v)
-	case []int:
-		return formatSlice(f, verb, v)
-	case []int32:
-		return formatSlice(f, verb, v)
-	case []string:
-		return formatSlice(f, verb, v)
-	case []bool:
-		return formatSlice(f, verb, v)
-	case []float64:
-		return formatSlice(f, verb, v)
-	case []any:
-		return formatSlice(f, verb, v)
 	case bool:
 		if verb == 't' || verb == 'v' {
 			return f.pad(strconv.FormatBool(v))
@@ -613,37 +561,5 @@ func (f field) value(verb rune, x any) string {
 			}
 		}
 	}
-	if verb == 'v' {
-		return "<unsupported>"
-	}
-	return "%!" + string(verb) + "(" + typeName(x) + "=" + f.value('v', x) + ")"
-}
-
-func formatSlice[T any](f field, verb rune, v []T) string {
-	var out []byte
-	left, right, sep := "[", "]", " "
-	literal := verb == 'v' && f.sharp
-	if literal {
-		typ := typeName(v)
-		if typ == "[]uint8" {
-			typ = "[]byte"
-		}
-		if v == nil {
-			return typ + "(nil)"
-		}
-		left, right, sep = typ+"{", "}", ", "
-	}
-	for i, c := range v {
-		if i > 0 {
-			out = append(out, sep...)
-		}
-		if any(c) != nil {
-			out = append(out, f.value(verb, c)...)
-		} else if literal {
-			out = append(out, "interface {}(nil)"...)
-		} else {
-			out = append(out, "<nil>"...)
-		}
-	}
-	return left + string(out) + right
+	return f.reflected(verb, reflect.ValueOf(x), 0)
 }

@@ -131,6 +131,55 @@ func Spin() { for {} }` },
   assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(Uint8Array.from(stdlib.bytes))), [])
   await workers(page)
 
+  // The compiler Worker and the execution Worker use the same type graph.
+  // No host imports are needed for the virtual disk or cooperative timers.
+  assert.deepEqual(await page.evaluate(async () => {
+    let output = ''
+    const session = await sdk.run({ files: { 'main.go': `package main
+import ("fmt"; "os"; "reflect"; "runtime"; "time")
+type Row struct { N int }
+func main() {
+    now := time.Now()
+    if now.Year() < 2020 { panic("missing clock seed") }
+    var r Row
+    reflect.ValueOf(&r).Elem().Field(0).SetInt(7)
+    if err:=os.WriteFile("/tmp/test", []byte("ok"), 0600);err!=nil{panic(err)}
+    runtime.GC()
+    b,err:=os.ReadFile("/tmp/test")
+    if err!=nil{panic(err)}
+    time.Sleep(time.Second)
+    fmt.Printf("%+v %s %v", r, b, time.Since(now))
+}` }, onOutput: s => { output += s } })
+    const imports = WebAssembly.Module.imports(new WebAssembly.Module(session.wasm))
+    session.stop()
+    return [output, imports]
+  }), ['{N:7} ok 1s', []])
+  await workers(page)
+
+  // os.Exit flushes the console and terminates the worker, even for exit(0).
+  assert.deepEqual(await page.evaluate(async () => {
+    const wasm = await sdk.compile({ files: { 'stop.go': `package main
+import "os"
+func Stop(code int) {
+    defer println("bad")
+    os.Stdout.WriteString("out")
+    os.Stderr.WriteString("err")
+    os.Exit(code)
+}` } })
+    const results = []
+    for (const code of [0, 7]) {
+      let output = ''
+      try {
+        await sdk.run({ wasm, entry: 'Stop', args: [code], onOutput: s => { output += s } })
+        results.push([0, output])
+      } catch (err) {
+        results.push([err.exitCode, output])
+      }
+    }
+    return results
+  }), [[0, 'outerr'], [7, 'outerr']])
+  await workers(page)
+
   // Run multiple jobs without dispatching any external events. Channel
   // wakeups must be driven by the scheduler inside the compiled module.
   const channels = await page.evaluate(async source => {
