@@ -13,8 +13,16 @@ import (
 // Keep the original allocation: Go tables are mutable and their addresses
 // must remain distinct even if two initializers share an interned literal.
 type tableInit struct {
-	data []byte
-	skip int
+	data    []byte
+	strings []tableString
+	skip    int
+}
+
+// Each nonempty string needs its address fixed up after the loader
+// chooses the module's literal base. Empty strings stay zero-initialized.
+type tableString struct {
+	off  int
+	text string
 }
 
 // Recognize constant initializers immediately following a fresh
@@ -39,8 +47,8 @@ func (e *emitter) matchTable(a *ssa.Alloc, rest []ssa.Instruction) int {
 		return 0
 	}
 	data := make([]byte, size)
-	r := tableReader{rest}
-	if !r.aggregate(a, data, false) {
+	r := tableReader{rest: rest, data: data}
+	if !r.aggregate(a, 0, false) {
 		return 0
 	}
 	n := len(rest) - len(r.rest)
@@ -51,7 +59,7 @@ func (e *emitter) matchTable(a *ssa.Alloc, rest []ssa.Instruction) int {
 	if e.tables == nil {
 		e.tables = make(map[*ssa.Alloc]tableInit)
 	}
-	e.tables[a] = tableInit{data, n}
+	e.tables[a] = tableInit{data, r.strings, n}
 	return n
 }
 
@@ -60,8 +68,20 @@ func (e *emitter) copyTable(a *ssa.Alloc) int {
 	if !ok {
 		return 0
 	}
+	var off int
+	if len(t.strings) == 0 {
+		off = e.literal(t.data)
+	} else {
+		// Never intern an unrelocated template. Equal lengths and scalar
+		// values do not imply equal strings, and raw literals cannot be patched.
+		off = e.typeStorage(len(t.data))
+		copy(e.module.Data[^off:], t.data)
+		for _, field := range t.strings {
+			e.metaString(off-field.off, field.text)
+		}
+	}
 	e.local(wasm.LocalGet, e.locals[a])
-	e.address(e.literal(t.data))
+	e.address(off)
 	e.i32(len(t.data))
 	e.Code.Copy()
 	return t.skip
@@ -70,7 +90,9 @@ func (e *emitter) copyTable(a *ssa.Alloc) int {
 // No side effect, branch or other instruction may intervene. Any mismatch
 // leaves the SSA untouched and falls back to ordinary instruction lowering.
 type tableReader struct {
-	rest []ssa.Instruction
+	rest    []ssa.Instruction
+	data    []byte
+	strings []tableString
 }
 
 func (r *tableReader) next() ssa.Instruction {
@@ -82,7 +104,7 @@ func (r *tableReader) next() ssa.Instruction {
 	return i
 }
 
-func (r *tableReader) aggregate(a *ssa.Alloc, dst []byte, temporary bool) bool {
+func (r *tableReader) aggregate(a *ssa.Alloc, base int, temporary bool) bool {
 	t := a.Type().Underlying().(*types.Pointer).Elem().Underlying()
 	var n int
 	switch u := t.(type) {
@@ -136,13 +158,13 @@ func (r *tableReader) aggregate(a *ssa.Alloc, dst []byte, temporary bool) bool {
 		}
 		previous = i
 		r.next()
-		if len(*addr.Referrers()) != 1 || size <= 0 || !r.store(addr, dst[off:off+size]) {
+		if len(*addr.Referrers()) != 1 || size <= 0 || !r.store(addr, base+off, size) {
 			return false
 		}
 	}
 }
 
-func (r *tableReader) store(addr ssa.Value, dst []byte) bool {
+func (r *tableReader) store(addr ssa.Value, off, size int) bool {
 	switch x := r.next().(type) {
 	case *ssa.Store:
 		c, ok := x.Val.(*ssa.Const)
@@ -151,6 +173,14 @@ func (r *tableReader) store(addr ssa.Value, dst []byte) bool {
 		}
 		var bits uint64
 		switch c.Value.Kind() {
+		case constant.String:
+			if size != 8 || !isString(c.Type()) {
+				return false
+			}
+			if s := constant.StringVal(c.Value); s != "" {
+				r.strings = append(r.strings, tableString{off, s})
+			}
+			return true
 		case constant.Int:
 			if unsigned(c.Type()) {
 				bits = c.Uint64()
@@ -164,15 +194,15 @@ func (r *tableReader) store(addr ssa.Value, dst []byte) bool {
 		default:
 			return false
 		}
-		for i := range dst {
-			dst[i] = byte(bits)
+		for i := range size {
+			r.data[off+i] = byte(bits)
 			bits >>= 8
 		}
 		return true
 	case *ssa.Alloc:
 		// A struct or array literal is initialized in a temporary allocation,
 		// then loaded once and stored as a whole. Account for ABI padding.
-		if !types.Identical(x.Type(), addr.Type()) || !r.aggregate(x, dst, true) {
+		if !types.Identical(x.Type(), addr.Type()) || !r.aggregate(x, off, true) {
 			return false
 		}
 		load, ok := r.next().(*ssa.UnOp)

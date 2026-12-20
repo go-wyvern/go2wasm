@@ -1667,6 +1667,56 @@ func Fallback() bool {
 	}
 }
 
+func TestLinkStringTables(t *testing.T) {
+	// Lowering each address and temporary in these rows separately would
+	// require over 50,000 Wasm locals for the package initializer.
+	var src strings.Builder
+	src.WriteString(`package main
+import "runtime"
+type label string
+type row struct { Name label; Kind, Version int8; Note string }
+var tables = map[string][]row{"large": {
+`)
+	for i := range 9000 {
+		fmt.Fprintf(&src, "{%q,1,-3,%q},\n", fmt.Sprintf("entry%04d", i), "same")
+	}
+	src.WriteString(`}}
+var sparse = [4][2]string{1:{"a","b"},3:{"c","d"}}
+func names() []string { return []string{"abc","xyz",""} }
+var other = []string{"123","456",""}
+var calls int
+func text() string { calls++; return "dynamic" }
+var mixed = []string{"constant", text(), "rest"}
+func Check() bool {
+    a := names()
+    a[0] = "mutated"
+    b := names()
+    runtime.GC()
+    r := tables["large"]
+    return r[0].Name=="entry0000" && r[8999]==(row{"entry8999",1,-3,"same"}) &&
+        sparse[0][0]=="" && sparse[1][1]=="b" && sparse[3][0]=="c" &&
+        a[0]=="mutated" && b[0]=="abc" && b[1]=="xyz" && b[2]=="" &&
+        other[0]=="123" && other[1]=="456" && calls==1 && mixed[1]=="dynamic"
+}
+`)
+	e := New()
+	host, err := e.CompileHost(files("package host"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := e.CompileGuest(files(src.String()), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(guest) > 1<<20 {
+		t.Fatalf("expected compact string tables, guest is %d bytes", len(guest))
+	}
+	h := openHost(t, host)
+	for range 2 {
+		checkCall(t, loadGuest(t, h, guest), "Check", 1)
+	}
+}
+
 func TestLinkConsole(t *testing.T) {
 	var out bytes.Buffer
 	e := &Engine{Output: &out}
