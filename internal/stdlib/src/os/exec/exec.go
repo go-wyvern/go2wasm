@@ -132,3 +132,11 @@ func (c *Cmd) CombinedOutput() ([]byte, error) {
 	}
 	return c.Output()
 }
+
+// ExitError describes an unsuccessful command and its captured stderr.
+type ExitError struct {
+	*os.ProcessState
+	Stderr []byte
+}
+
+func (e *ExitError) Error() string { return e.ProcessState.String() }

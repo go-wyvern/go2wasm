@@ -32,9 +32,17 @@ func (e *emitter) metaWord(off, value int) {
 	binary.LittleEndian.PutUint32(e.module.Data[^off:], uint32(value))
 }
 
-// References cannot be absolute until the loader has chosen a base for a
-// guest. Emit relocations into the start function before any Go init runs.
+// Static literal addresses become absolute once the data layout is complete.
+// Resolve them in the encoder input so a large type graph does not generate
+// a store instruction sequence for every edge in the start function.
+type staticRef struct{ off, target int }
+
 func (e *emitter) metaRef(off, target int) {
+	if !e.guest && off < 0 && target < 0 {
+		e.staticRefs = append(e.staticRefs, staticRef{off, target})
+		return
+	}
+	// Guests relocate every time they attach to a host.
 	init := emitter{program: e.program}
 	init.address(off)
 	init.address(target)

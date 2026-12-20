@@ -7,7 +7,6 @@
 // See internal/stdlib/LICENSE.go.txt and LICENSE.math.txt for license terms.
 package strconv
 
-import "errors"
 import "internal/bytealg"
 import "internal/strconv"
 import "internal/stringslite"
@@ -846,8 +845,8 @@ func toError(fn, s string, base, bitSize int, err error) error {
 	return err
 }
 
-var ErrRange = errors.New("value out of range")
-var ErrSyntax = errors.New("invalid syntax")
+var ErrRange = numberError("value out of range")
+var ErrSyntax = numberError("invalid syntax")
 
 type NumError struct {
 	Func string
@@ -866,10 +865,10 @@ func rangeError(fn, str string) *NumError {
 	return &NumError{fn, stringslite.Clone(str), ErrRange}
 }
 func baseError(fn, str string, base int) *NumError {
-	return &NumError{fn, stringslite.Clone(str), errors.New("invalid base " + Itoa(base))}
+	return &NumError{fn, stringslite.Clone(str), numberError("invalid base " + Itoa(base))}
 }
 func bitSizeError(fn, str string, bitSize int) *NumError {
-	return &NumError{fn, stringslite.Clone(str), errors.New("invalid bit size " + Itoa(bitSize))}
+	return &NumError{fn, stringslite.Clone(str), numberError("invalid bit size " + Itoa(bitSize))}
 }
 
 // quote.go

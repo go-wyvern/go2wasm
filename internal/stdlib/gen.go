@@ -519,9 +519,15 @@ func adapt(path, src string) string {
 	case "maps/maps":
 		patch("func clone(m any) any", "")
 		patch("return clone(m).(M)", "out:=make(M,len(m));Copy(out,m);return out")
+	case "strconv/number":
+		// The portable reflect package uses strconv for tags. Keep number
+		// diagnostics independent of errors.As to avoid an import cycle.
+		patch(`"errors"`, "")
+		patch("errors.New(", "numberError(")
 	case "errors/wrap":
-		cut("import (", "func Unwrap(")
-		cut("func As(", "func AsType[")
+		patch(`"internal/reflectlite"`, `reflectlite "reflect"`)
+		patch("var errorType = reflectlite.TypeOf((*error)(nil)).Elem()", "")
+		patch("targetType.Implements(errorType)", "targetType.Implements(reflectlite.TypeOf((*error)(nil)).Elem())")
 		patch("reflectlite.TypeOf(target).Comparable()", "comparableError(target)")
 	case "strings/builder":
 		patch("\"internal/abi\"", "")

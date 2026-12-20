@@ -2260,3 +2260,86 @@ func TestCompilerHostInterface(t *testing.T) {
 		t.Fatal("accepted a guest as a host")
 	}
 }
+
+func TestLinkname(t *testing.T) {
+	e := go2wasm.New()
+	e.Packages = map[string]map[string][]byte{
+		"example.org/core.v2": {"core.go": []byte(`package core
+type Node struct{ value int }
+type state struct{ next *state; n int }
+func (p *Node) bump(args []*state) int {
+	p.value += args[0].next.n
+	return p.value
+}
+func offset(n int) int { return n+1 }
+func (p Node) read() int { return p.value }
+`)},
+		"bridge": {"bridge.go": []byte(`package bridge
+import ("example.org/core.v2"; _ "unsafe")
+type mirror struct{ next *mirror; n int }
+//go:linkname update example.org/core.v2.(*Node).bump
+func update(*core.Node, []*mirror) int
+//go:linkname lookup example.org/core.v2.Node.read
+func lookup(core.Node) int
+//go:linkname increment example.org/core.v2.offset
+func increment(int) int
+func Apply(n int) int {
+	var p core.Node
+	f:=increment
+	update(&p, []*mirror{{next:&mirror{n:f(n)}}})
+	return lookup(p)
+}
+`)},
+	}
+	m, err := e.Compile("main.go", []byte(`package main
+import "bridge"
+func Run(n int) int { return bridge.Apply(n) }`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.Call(t.Context(), m, "Run", 41)
+	if err != nil || len(got) != 1 || got[0] != 42 {
+		t.Fatalf("Run = %v, %v", got, err)
+	}
+	const src = `package main
+import ("example.org/core.v2"; _ "unsafe")
+//go:linkname Read example.org/core.v2.(*Node).bump
+func Read(*core.Node, []int) int`
+	for _, tc := range []struct{ from, to, message string }{
+		{"[]int", "[]int", "incompatible signature"},
+		{"; _ \"unsafe\"", "", "requires importing unsafe"},
+		{"(*Node).bump", "Node.bump", "no imported Go definition"},
+		{"core.v2.(*Node).bump", "missing.hidden", "no imported Go definition"},
+		{"linkname Read", "linkname Wrong", "invalid go:linkname"},
+	} {
+		_, err := e.Compile("main.go", []byte(strings.Replace(src, tc.from, tc.to, 1)))
+		if err == nil || !strings.Contains(err.Error(), tc.message) {
+			t.Errorf("replacement %q: got %v, want %q", tc.to, err, tc.message)
+		}
+	}
+}
+
+func TestErrorTargets(t *testing.T) {
+	e := go2wasm.New()
+	m, err := e.Compile("main.go", []byte(`package main
+import ("errors";"os";"os/exec")
+type timed interface{Timeout()bool}
+func matchAny(err error, target any)bool{return errors.As(err, target)}
+func Test()bool{
+    e:=os.NewSyscallError("start",errors.New("stopped"))
+    var wrapped *os.SyscallError
+    var cmd *exec.ExitError
+    var t timed
+    if !matchAny(errors.Join(errors.New("other"),e),&wrapped)||wrapped.Syscall!="start" || wrapped.Err.Error()!="stopped"{return false}
+    if matchAny(e,&cmd)||!matchAny(e,&t)||t.Timeout(){return false}
+    return os.NewSyscallError("start",nil)==nil && errors.Unwrap(e)==wrapped.Err
+}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.Call(t.Context(), m, "Test")
+	if err != nil || len(got) != 1 || got[0] != 1 {
+		t.Fatalf("%v %v", got, err)
+	}
+}

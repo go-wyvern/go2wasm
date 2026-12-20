@@ -219,6 +219,26 @@ func Check() bool {
   }), [1, 1, [{ module: 'go2wasm.random', name: 'fill', kind: 'function' }]])
   await workers(page)
 
+  // Linked hosts can request Web Crypto without access to syscall/js.
+  assert.deepEqual(await page.evaluate(async () => {
+    const host = await sdk.compile({ mode: 'host', files: { 'host.go': `package host
+import "crypto/rand"
+var token = rand.Text()
+func Check() bool {
+    b:=make([]byte,65536+32)
+    n,err:=rand.Read(b)
+    return n==len(b) && err==nil && len(token)>=26 && token!=rand.Text()
+}` } })
+    const session = await sdk.run({ host, entry: 'Check', files: { 'guest.go': `package main
+import "host"
+func Check() bool { return host.Check() }` } })
+    session.stop()
+    const { instantiateHost } = await import('./javascript.js')
+    const parent = await instantiateHost(host)
+    return [session.result, parent.exports.Check()]
+  }), [1, 1])
+  await workers(page)
+
   // Use the real Worker JavaScript engine during package initialization,
   // then call a Go function with a receiver and UTF-8 arguments.
   const javascript = await page.evaluate(async () => {
@@ -337,13 +357,15 @@ func Count() int32 { return count }` } })
   await workers(page)
   const jsPair = await page.evaluate(async () => {
     const host = await sdk.compile({ mode: 'host', files: { 'host.go': `package host
-import ("runtime"; "syscall/js"; "github.com/go-wyvern/go2wasm/event")
+import ("runtime"; "syscall/js"; "crypto/rand"; "github.com/go-wyvern/go2wasm/event")
+var token = rand.Text()
 var total = js.Global().Get("Number").Invoke("40").Int()
 var callback = js.FuncOf(func(this js.Value, args []js.Value) any {
     total += args[0].Int()
     return total
 })
 func init() {
+    if len(token)<26 || token==rand.Text() {panic("missing random service")}
     js.Global().Set("onSample", callback)
     event.Once(5, func() {
         event.Wait(6)

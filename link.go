@@ -61,19 +61,13 @@ func (e *Engine) NewHost(ctx context.Context, module []byte) (*Host, error) {
 		return nil, err
 	}
 	cfg := wazero.NewModuleConfig().WithName(linker.Host).WithStartFunctions()
-	var activateJS func(context.Context) func()
-	for _, fn := range code.ImportedFunctions() {
-		if from, _, _ := fn.Import(); from != wasm.JSModule {
-			continue
-		}
-		activateJS, err = engine.InstallJS(ctx, rt)
-		if err != nil {
-			rt.Close(ctx)
-			return nil, err
-		}
+	cfg, activateJS, err := engine.InstallServices(ctx, rt, code, cfg)
+	if err != nil {
+		rt.Close(ctx)
+		return nil, err
+	}
+	if activateJS != nil {
 		defer activateJS(ctx)()
-		cfg = cfg.WithStartFunctions(wasm.ServiceStart)
-		break
 	}
 	mod, err := rt.InstantiateModule(ctx, code, cfg)
 	if err != nil {

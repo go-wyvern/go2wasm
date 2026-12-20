@@ -25,24 +25,12 @@ async function start(wasm, host, javascript) {
   }
   const usesJS = required.some(i => i.module === 'go2wasm.js' && i.name === 'call' && i.kind === 'function')
   const usesRandom = required.some(i => i.module === 'go2wasm.random' && i.name === 'fill' && i.kind === 'function')
-  if (usesRandom) {
-    if (host !== undefined) throw new Error('crypto/rand requires a standalone module')
-    if (typeof globalThis.crypto?.getRandomValues !== 'function') throw new Error('crypto/rand requires Web Crypto')
-    const fill = globalThis.crypto.getRandomValues.bind(globalThis.crypto)
-    imports['go2wasm.random'] = {
-      fill(ptr, size) {
-        // Web Crypto accepts at most 65,536 bytes per call. Recreate the
-        // view for each request because Go allocations can grow memory.
-        const bytes = new Uint8Array(program.memory.buffer, ptr >>> 0, size >>> 0)
-        for (let i = 0; i < bytes.length; i += 65536) fill(bytes.subarray(i, i + 65536))
-      },
-    }
-  }
-  if (usesJS) {
-    if (javascript !== true) throw new Error('syscall/js requires javascript: true for trusted programs')
-    if (host !== undefined) throw new Error('syscall/js requires a standalone or host module')
-    const { javascriptImports } = await import('./javascript.js')
-    imports['go2wasm.js'] = javascriptImports(() => program)
+  if (usesRandom || usesJS) {
+    if (host !== undefined) throw new Error('Only standalone and host modules can import services')
+    if (usesJS && javascript !== true) throw new Error('syscall/js requires javascript: true for trusted programs')
+    const { javascriptImports, randomImports } = await import('./javascript.js')
+    if (usesRandom) imports['go2wasm.random'] = randomImports(() => program)
+    if (usesJS) imports['go2wasm.js'] = javascriptImports(() => program)
   }
   if (host !== undefined) {
     // The ABI-specific attach import is checked by WebAssembly.instantiate.
@@ -52,8 +40,8 @@ async function start(wasm, host, javascript) {
       throw new Error('Expected a go2wasm ABI v4 guest for this host')
     }
     const parent = await WebAssembly.compile(host)
-    if (WebAssembly.Module.imports(parent).some(i => i.module === 'go2wasm.js')) {
-      if (javascript !== true) throw new Error('syscall/js requires javascript: true for trusted programs')
+    const services = WebAssembly.Module.imports(parent)
+    if (services.some(i => i.module === 'go2wasm.js' || i.module === 'go2wasm.random')) {
       const { instantiateHost } = await import('./javascript.js')
       parentExports = (await instantiateHost(parent, { javascript })).exports
     } else {

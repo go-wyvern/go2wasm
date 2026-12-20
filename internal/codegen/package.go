@@ -163,6 +163,7 @@ func (p *program) interfaceMethods(t types.Type) []*types.Selection {
 func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 	p.extern = make(map[string]*ssa.Function)
 	p.exports = make(map[*ssa.Function]string)
+	links := make(map[*ssa.Function]*ssa.Function)
 	seen := map[*ssa.Function]bool{}
 	var funcs []*ssa.Function
 	add := func(fn *ssa.Function) {
@@ -184,6 +185,18 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 	}
 	for _, pkg := range packages {
 		for _, name := range slices.Sorted(maps.Keys(pkg.Members)) {
+			// Resolve imported linknames before the reachability walk. The
+			// target body must participate in all analyses, including GC
+			// and suspension propagation, like an ordinary direct call.
+			if f, ok := pkg.Members[name].(*ssa.Function); ok && f.Blocks == nil {
+				target, err := frontend.LinkTarget(f)
+				if err != nil {
+					return nil, err
+				}
+				if target != f {
+					links[f] = target
+				}
+			}
 			// A dependency contributes its initializer and the functions
 			// reachable from SSA operands, including methods used via
 			// interfaces. Its other exports are not Wasm entry points.
@@ -204,8 +217,15 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 					}
 					p.inits = append(p.inits, m)
 				}
+				exported := isExport(m)
+				if target, ok := links[m]; ok {
+					m = target
+				}
 				add(m)
-				if (pkg == p.root || pkg == p.hostAPI) && isExport(m) {
+				if (pkg == p.root || pkg == p.hostAPI) && exported {
+					if prev, ok := p.exports[m]; ok && prev != name {
+						return nil, fmt.Errorf("cannot export %s as both %s and %s", m, prev, name)
+					}
 					p.exports[m] = name
 				}
 			case *ssa.Type:
@@ -318,6 +338,10 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 				var ops [6]*ssa.Value
 				for _, op := range inst.Operands(ops[:0]) {
 					if f, ok := (*op).(*ssa.Function); ok {
+						if target, ok := links[f]; ok {
+							f = target
+							*op = target
+						}
 						add(f)
 						if p.reflection != nil && (fn.Pkg == nil || fn.Pkg.Pkg.Path() != "reflect") {
 							if f.Pkg != nil && f.Pkg.Pkg.Path() == "reflect" {

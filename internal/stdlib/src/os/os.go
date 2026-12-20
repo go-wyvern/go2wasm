@@ -10,6 +10,7 @@ import (
 	syscall "internal/syscall/wasm"
 	"io/fs"
 	"runtime"
+	"strconv"
 	"strings"
 	"unsafe"
 )
@@ -159,4 +160,43 @@ func IsPermission(err error) bool { return errors.Is(err, ErrPermission) }
 func IsTimeout(err error) bool {
 	e, ok := err.(interface{ Timeout() bool })
 	return ok && e.Timeout()
+}
+
+// SyscallError retains the underlying error for errors.Is and errors.As.
+type SyscallError struct {
+	Syscall string
+	Err     error
+}
+
+func (e *SyscallError) Error() string { return e.Syscall + ": " + e.Err.Error() }
+func (e *SyscallError) Unwrap() error { return e.Err }
+func (e *SyscallError) Timeout() bool {
+	v, ok := e.Err.(interface{ Timeout() bool })
+	return ok && v.Timeout()
+}
+func NewSyscallError(name string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &SyscallError{name, err}
+}
+
+// ProcessState represents a completed process. The in-memory environment
+// cannot spawn subprocesses, so it never fabricates a result for Cmd.Run.
+type ProcessState struct{ pid, status int }
+
+func (s *ProcessState) Pid() int      { return s.pid }
+func (s *ProcessState) Exited() bool  { return s != nil }
+func (s *ProcessState) Success() bool { return s.ExitCode() == 0 }
+func (s *ProcessState) ExitCode() int {
+	if s == nil {
+		return -1
+	}
+	return s.status
+}
+func (s *ProcessState) String() string {
+	if s == nil {
+		return "<nil>"
+	}
+	return "exit status " + strconv.Itoa(s.status)
 }

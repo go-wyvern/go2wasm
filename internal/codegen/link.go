@@ -193,7 +193,14 @@ func (p *program) start(m *wasm.Module, end int, memory bool) {
 		e.i32(len(m.Data))
 		// Keep the passive segment for subsequent guest reattachments.
 		e.Code.Init()
+		for _, ref := range p.staticRefs {
+			e.metaWord(ref.off, end-len(m.Data)+(^ref.target))
+		}
 		for _, off := range p.stringHeaders {
+			if !p.guest {
+				e.metaWord(off, end-len(m.Data)+(^off)+8)
+				continue
+			}
 			e.address(off)
 			e.address(off)
 			e.i32(8)

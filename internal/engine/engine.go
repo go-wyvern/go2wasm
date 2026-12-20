@@ -44,19 +44,10 @@ func CallWithRoot(ctx context.Context, out io.Writer, root string, module []byte
 		return nil, err
 	}
 	defer code.Close(ctx)
-	var js, fs, random bool
 	for _, fn := range code.ImportedFunctions() {
-		mod, _, _ := fn.Import()
-		switch mod {
-		case wasm.JSModule:
-			js = true
-		case wasm.FSModule:
-			fs = true
-		case wasm.RandomModule:
-			random = true
+		if mod, _, _ := fn.Import(); mod != wasm.FSModule {
+			continue
 		}
-	}
-	if fs {
 		if root == "" {
 			return nil, fmt.Errorf("module requires a read-only GOROOT mount")
 		}
@@ -65,23 +56,14 @@ func CallWithRoot(ctx context.Context, out io.Writer, root string, module []byte
 			return nil, err
 		}
 		defer mount.Close()
+		break
 	}
-	cfg := wazero.NewModuleConfig().WithStartFunctions()
-	if js {
-		activate, err := InstallJS(ctx, rt)
-		if err != nil {
-			return nil, err
-		}
+	cfg, activate, err := InstallServices(ctx, rt, code, wazero.NewModuleConfig().WithStartFunctions())
+	if err != nil {
+		return nil, err
+	}
+	if activate != nil {
 		defer activate(ctx)()
-	}
-	if random {
-		if _, err := rt.NewHostModuleBuilder(wasm.RandomModule).NewFunctionBuilder().
-			WithFunc(fillRandom).Export("fill").Instantiate(ctx); err != nil {
-			return nil, err
-		}
-	}
-	if js || random {
-		cfg = cfg.WithStartFunctions(wasm.ServiceStart)
 	}
 	mod, err := rt.InstantiateModule(ctx, code, cfg)
 	if err != nil {
@@ -100,6 +82,40 @@ func CallWithRoot(ctx context.Context, out io.Writer, root string, module []byte
 		err = Flush(ctx, mod, out)
 	}
 	return result, err
+}
+
+// InstallServices binds the JS and entropy imports shared by hosts and
+// standalone modules. Both need access to exported memory during package
+// initialization, so request exactly one start after instantiation.
+func InstallServices(ctx context.Context, rt wazero.Runtime, code wazero.CompiledModule, cfg wazero.ModuleConfig) (wazero.ModuleConfig, func(context.Context) func(), error) {
+	var js, random bool
+	for _, fn := range code.ImportedFunctions() {
+		mod, _, _ := fn.Import()
+		switch mod {
+		case wasm.JSModule:
+			js = true
+		case wasm.RandomModule:
+			random = true
+		}
+	}
+	if random {
+		if _, err := rt.NewHostModuleBuilder(wasm.RandomModule).NewFunctionBuilder().
+			WithFunc(fillRandom).Export("fill").Instantiate(ctx); err != nil {
+			return nil, nil, err
+		}
+	}
+	var activate func(context.Context) func()
+	if js {
+		var err error
+		activate, err = InstallJS(ctx, rt)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if js || random {
+		cfg = cfg.WithStartFunctions(wasm.ServiceStart)
+	}
+	return cfg, activate, nil
 }
 
 // fillRandom writes directly into the calling module's memory. Keep large

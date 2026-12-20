@@ -40,7 +40,7 @@ go run ./cmd/go2wasm run -func Score score.wasm 0
 | `runtime/pprof` | 仅支持 `goroutine` 文本快照。输出当前调用栈及其他任务数量，挂起任务没有完整调用栈。 |
 | `testing` | 支持顺序子测试、清理和分配计数。完整的 `go test` 驱动和并行测试仍需外部工具。 |
 | `syscall/js` | 独立模块和宿主可调用 JavaScript，并通过 `FuncOf` 同步回调 Go。原生端使用 goja，浏览器端需要为可信代码启用 `javascript: true`。Worker 可访问网络 API，显式加载到 Window 的宿主还能访问页面 DOM。详见[宿主服务](architecture.md)。 |
-| `crypto/rand` | 独立模块在原生端使用 Go 的安全随机源，在浏览器 Worker 中使用 Web Crypto。可移植实现未经 FIPS 认证，也不保证各 Wasm 引擎上的恒定时间行为。 |
+| `crypto/rand` | 独立模块和宿主在原生端使用 Go 的安全随机源，在浏览器中使用 Web Crypto。Guest 可以通过宿主提供的 API 请求随机数。可移植实现未经 FIPS 认证，也不保证各 Wasm 引擎上的恒定时间行为。 |
 | `runtime.GOROOT` | 默认返回空字符串。原生端在编译和运行时都指定 `-goroot` 或 `Engine.GOROOT` 后，可通过 `/goroot` 查看目录、读取元数据和文件。浏览器不支持此挂载。 |
 | 宿主服务 | SDK 没有隐式的宿主文件系统或网络访问。`os/exec` 只在模块内查找命令，不能启动子进程。`syscall` 的进程和信号支持有限。未内置 `net/http`。 |
 | `net` 和 `net/http` | 支持内存管道、实例内回环连接、HTTP 请求与响应、处理函数和响应录制。RPC 使用传入的流。尚不支持对外拨号、HTTP 客户端传输与 TLS。 |

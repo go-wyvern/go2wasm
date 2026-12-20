@@ -74,6 +74,8 @@ For compile-only applications, use `github.com/go-wyvern/go2wasm/compiler`. Its 
 
 For `//go:embed`, the CLI collects assets inside the package directory. SDK callers add a separate input for each asset, e.g. `files[compiler.EmbedPrefix+"templates/index.html"] = data`. Paths use slashes and are relative to the package. Use the same convention inside `Engine.Packages`.
 
+A two-argument `//go:linkname` on a bodyless declaration can reference a function or declared method in a directly imported Go package. The declaring file must import `unsafe`. The compiler checks parameter and result layouts and follows the target during reachability analysis. Runtime intrinsics, missing definitions and incompatible signatures are rejected.
+
 ## 3. From SSA to bytes
 
 The backend visits dependencies before their importers, gathers functions and globals, then assigns stable function indices. A diamond dependency gets one set of globals and one initializer per module. Each build compiles all reachable source packages. A guest links against the compiled host through its contract.

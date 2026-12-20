@@ -286,7 +286,7 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 			continue
 		}
 		mode := parser.SkipObjectResolution
-		if bytes.Contains(sources[name], []byte("//go:embed")) {
+		if bytes.Contains(sources[name], []byte("//go:embed")) || bytes.Contains(sources[name], []byte("//go:linkname")) {
 			mode |= parser.ParseComments
 		}
 		f, err := parser.ParseFile(fset, name, sources[name], mode)
@@ -294,8 +294,10 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 			return nil, err
 		}
 		for _, decl := range f.Decls {
-			if d, ok := decl.(*ast.FuncDecl); ok && d.Body == nil && !runtime && (importable || !i.externRoot) {
-				return nil, fmt.Errorf("%s: %s: external declarations are unsupported", fset.Position(d.Pos()), d.Name)
+			if d, ok := decl.(*ast.FuncDecl); ok && d.Body == nil && !runtime {
+				if err := checkExternal(f, d, !importable && i.externRoot); err != nil {
+					return nil, fmt.Errorf("%s: %w", fset.Position(d.Pos()), err)
+				}
 			}
 		}
 		files = append(files, f)

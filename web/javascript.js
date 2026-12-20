@@ -10,15 +10,32 @@ export async function instantiateHost(input, { javascript = false } = {}) {
   const contract = section && JSON.parse(new TextDecoder().decode(section))
   if (contract?.kind !== 'host' || contract.version !== 4) throw new Error('Expected a go2wasm ABI v4 host')
   const imports = {}
-  const requiresJS = WebAssembly.Module.imports(module).some(i => i.module === 'go2wasm.js')
+  const required = WebAssembly.Module.imports(module)
+  const requiresJS = required.some(i => i.module === 'go2wasm.js')
+  const requiresRandom = required.some(i => i.module === 'go2wasm.random')
   let instance
   if (requiresJS) {
     if (javascript !== true) throw new Error('syscall/js requires javascript: true for trusted programs')
     imports['go2wasm.js'] = javascriptImports(() => instance.exports)
   }
+  if (requiresRandom) imports['go2wasm.random'] = randomImports(() => instance.exports)
   instance = await WebAssembly.instantiate(module, imports)
-  if (requiresJS) instance.exports.__go2wasm_start()
+  if (requiresJS || requiresRandom) instance.exports.__go2wasm_start()
   return instance
+}
+
+// A request for random bytes never enables access to the JS handle table.
+export function randomImports(instance) {
+  if (typeof globalThis.crypto?.getRandomValues !== 'function') throw new Error('crypto/rand requires Web Crypto')
+  const fill = globalThis.crypto.getRandomValues.bind(globalThis.crypto)
+  return {
+    fill(ptr, size) {
+      // Each request can follow a memory growth. Web Crypto accepts at most
+      // 65,536 bytes per call.
+      const bytes = new Uint8Array(instance().memory.buffer, ptr >>> 0, size >>> 0)
+      for (let i = 0; i < bytes.length; i += 65536) fill(bytes.subarray(i, i + 65536))
+    },
+  }
 }
 
 // syscall/js bridge for one standalone or host instance.

@@ -65,6 +65,7 @@ type program struct {
 	literalGlobal             int
 	reflection                map[string]*typeRecord
 	typeInit                  wasm.Buf
+	staticRefs                []staticRef
 	wantPointers, wantMethods bool
 	stringHeaders             []int
 	console                   *ssa.Global
@@ -299,12 +300,12 @@ func (p *program) services(m *wasm.Module, funcs []*ssa.Function) ([]*ssa.Functi
 			defined = append(defined, fn)
 			continue
 		}
-		// The host owns the JS handle table and the callback dispatcher.
-		// A guest reaches JavaScript only through the host's public API.
-		if p.guest && module == wasm.JSModule {
-			return nil, fmt.Errorf("syscall/js requires a standalone or host module")
+		// Guests import exclusively from their application host. Only the
+		// owner of memory can bind external services before initialization.
+		if p.guest {
+			return nil, fmt.Errorf("%s requires a standalone or host module", fn.Pkg.Pkg.Path())
 		}
-		if p.hostPath != "" && module != wasm.JSModule {
+		if p.hostPath != "" && module == wasm.FSModule {
 			return nil, fmt.Errorf("%s requires a standalone module", fn.Pkg.Pkg.Path())
 		}
 		f, err := signature(fn.Signature)

@@ -2565,8 +2565,17 @@ func FailedReader() {
 	if _, err := e.Call(ctx, code, "FailedReader"); err == nil {
 		t.Fatal("recovered a failed random read")
 	}
-	if _, err := e.CompileHost(map[string][]byte{"random.go": []byte(src)}); err == nil || !strings.Contains(err.Error(), "standalone") {
-		t.Fatalf("unexpected host result: %v", err)
+	randomHost, err := e.CompileHost(map[string][]byte{"random.go": []byte(src)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := e.NewHost(ctx, randomHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(ctx)
+	if got, err := h.Call(ctx, "Check"); err != nil || len(got) != 1 || got[0] != 1 {
+		t.Fatalf("host crypto/rand: %v, %v", got, err)
 	}
 	// cipher also provides random-nonce GCM. Merely importing it must
 	// leave unrelated modules free of the entropy service.
@@ -2576,7 +2585,10 @@ func Value() int { return 1 }`)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.CompileGuest(map[string][]byte{"random.go": []byte(src)}, host); err == nil || !strings.Contains(err.Error(), "standalone") {
+	if bytes.Contains(host, []byte("go2wasm.random")) {
+		t.Fatal("host imported unused entropy service")
+	}
+	if _, err := e.CompileGuest(map[string][]byte{"random.go": []byte(src)}, randomHost); err == nil || !strings.Contains(err.Error(), "standalone or host") {
 		t.Fatalf("unexpected guest result: %v", err)
 	}
 }
@@ -2586,6 +2598,26 @@ func TestCombinedServices(t *testing.T) {
 		t.Skip("native host services")
 	}
 	e := go2wasm.New()
+	host, err := e.CompileHost(map[string][]byte{"host.go": []byte(`package host
+import ("syscall/js"; "crypto/rand")
+var token = rand.Text()
+var size = js.Global().Get("Number").Invoke(len(token)).Int()
+func Size() int {
+    if token == rand.Text() { return -1 }
+    return size
+}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := e.NewHost(t.Context(), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close(t.Context())
+	if got, err := h.Call(t.Context(), "Size"); err != nil || len(got) != 1 || got[0] != 26 {
+		t.Fatalf("combined host imports: %v, %v", got, err)
+	}
+
 	e.GOROOT = t.TempDir()
 	code, err := e.Compile("services.go", []byte(`package main
 import ("syscall/js";"runtime";"os";"crypto/rand")
