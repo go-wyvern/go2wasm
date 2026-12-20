@@ -167,6 +167,10 @@ func (e *emitter) call(x *ssa.Call) error {
 			return err
 		}
 	}
+	if fn.Pkg == e.root && x.Block() != nil && fn == x.Parent() {
+		e.recursive = true
+	}
+	e.transferRoots(x)
 	e.Code.Op(wasm.Call)
 	e.Code.Index(id)
 	return nil

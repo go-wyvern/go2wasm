@@ -320,6 +320,12 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 								unwind = true
 								p.drainExit = f.Pkg.Func("drainGoexit")
 								add(p.drainExit)
+							case "MemProfile":
+								if p.hostPath != "" {
+									return nil, fmt.Errorf("runtime.MemProfile requires a standalone module")
+								}
+								p.profile = true
+								p.observeHeap = true
 							case "ReadMemStats":
 								p.observeHeap = true
 							case "NumGoroutine":
@@ -330,6 +336,11 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 								}
 								if f.Name() == "SetFinalizer" {
 									add(f.Pkg.Func("bindFinalizer"))
+									if call, ok := inst.(ssa.CallInstruction); ok && op == &call.Common().Value {
+										if err := p.reserveFinalizer(call.Common()); err != nil {
+											return nil, err
+										}
+									}
 								}
 								p.finalize = f.Pkg.Func("runFinalizers")
 								add(p.finalize)

@@ -19,6 +19,12 @@ import (
 )
 
 type program struct {
+	profile                   bool
+	finalizerShapes           map[string]wasm.Function
+	finalizerAdapters         map[string]int
+	profileAddr               int
+	recursive                 bool
+	globalsEnd                int
 	reflectList               int
 	typeFactory               bool
 	reflectedValues           map[types.Type]bool
@@ -125,6 +131,10 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 		return m, fmt.Errorf("package has no exported function or main entry point")
 	}
 	end := runtime.StaticBase
+	maxBytes := abi.MaxBytes
+	if contract.Kind != "" {
+		maxBytes = wasm.LinkedMemoryPages * wasm.PageSize
+	}
 	if p.table {
 		m.TableSize = runtime.TableSize
 		end += runtime.RegistryBytes
@@ -133,8 +143,8 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 	if p.guest {
 		end = runtime.QueueBytes
 	}
-	memory := p.table
-	var emptyGlobals []*ssa.Global
+	memory := p.table || p.profile
+	var emptyGlobals, rawGlobals []*ssa.Global
 	for _, unit := range packages {
 		for _, dep := range unit.Pkg.Imports() {
 			if dep.Path() == "runtime" {
@@ -150,7 +160,7 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 			if err != nil {
 				return m, fmt.Errorf("%s: %s: %w", pkg.Prog.Fset.Position(v.Pos()), name, err)
 			}
-			if size > abi.MaxBytes-end-runtime.ShadowBytes {
+			if size > maxBytes-end-runtime.ShadowBytes {
 				return m, fmt.Errorf("static data exceeds linear memory limit")
 			}
 			if unit.Pkg.Path() == "reflect" && name == "knownTypes" && p.typeFactory {
@@ -163,6 +173,10 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 			memory = true
 			if size == 0 {
 				emptyGlobals = append(emptyGlobals, v)
+				continue
+			}
+			if pointerFree(v.Type().Underlying().(*types.Pointer).Elem()) {
+				rawGlobals = append(rawGlobals, v)
 				continue
 			}
 			p.globals[v] = end
@@ -200,6 +214,22 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 			m.Functions = append(m.Functions, lib.functions...)
 			p.helpers = lib.names
 		}
+		// Partition globals by pointer content so bulk static data does
+		// not conservatively pin allocations or dominate scan time.
+		p.globalsEnd = end
+		// Sample records contain encoded PCs and counters, never GC roots.
+		if p.profile {
+			p.profileAddr = end
+			end += runtime.ProfileBytes
+		}
+		for _, g := range rawGlobals {
+			size := abi.Size(g.Type().Underlying().(*types.Pointer).Elem())
+			if size > maxBytes-end-runtime.ShadowBytes {
+				return m, fmt.Errorf("static data exceeds linear memory limit")
+			}
+			p.globals[g] = end
+			end += (size + 7) &^ 7
+		}
 		p.zeroBase = end
 		// Go uses one aligned, non-nil address for empty globals and new(T)
 		// when T occupies no storage. The immutable zero region suffices.
@@ -214,7 +244,7 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 	if memory || len(p.inits) > 0 {
 		end += (p.zeroSize + 7) &^ 7
 		end += len(m.Data)
-		if end > abi.MaxBytes-runtime.ShadowBytes {
+		if end > maxBytes-p.shadowBytes() {
 			return wasm.Module{}, fmt.Errorf("static data exceeds linear memory limit")
 		}
 		p.start(&m, end, memory)
@@ -293,9 +323,11 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 	if p.guest {
 		p.firstType++
 	}
+	p.firstType += len(p.finalizerShapes)
 	if err := p.prepareReflectCalls(funcs); err != nil {
 		return err
 	}
+	p.prepareFinalizers()
 	first = len(m.Imports) + len(m.Functions)
 	for i, fn := range funcs {
 		p.indices[fn] = first + i

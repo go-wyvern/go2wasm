@@ -9,7 +9,7 @@ var Sizes = types.SizesFor("gc", "amd64p32")
 
 // MaxBytes is the linear address space limit. Individual allocations
 // must also leave space for runtime metadata and other live objects.
-const MaxBytes = 256 << 20
+const MaxBytes = 1 << 30
 
 // Size returns the byte size of a concrete type, including all padding,
 // or -1 when it is invalid or cannot fit in the linear address space.

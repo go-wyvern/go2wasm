@@ -11,13 +11,23 @@ func putSlot(frame unsafe.Pointer, i int, t *rtype, v Value) {
 	if !v.IsValid() || v.ro {
 		panic("reflect: inaccessible argument or result")
 	}
+	slot := callSlot(frame, i)
+	if t != v.typ && t.kind == Interface {
+		// Value.Interface already snapshots addressable values. Store that
+		// box directly instead of allocating a zero value and cloning it.
+		if len(t.methods) != 0 && !v.typ.Implements(t) {
+			panic("reflect: incompatible types")
+		}
+		boxed := v.Interface()
+		*(*unsafe.Pointer)(slot) = unsafe.Pointer(&boxed)
+		return
+	}
 	if t != v.typ {
 		dst := Zero(t)
 		dst.addr = true
 		dst.Set(v)
 		v = dst
 	}
-	slot := callSlot(frame, i)
 	if t.flags&1 != 0 {
 		*(*unsafe.Pointer)(slot) = clone(v.ptr, t.size)
 	} else if t.kind == Int8 || t.kind == Int16 {

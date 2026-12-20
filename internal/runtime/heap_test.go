@@ -153,3 +153,114 @@ func TestFullMemory(t *testing.T) {
 		t.Fatal("failed to reclaim memory after memory.grow failed")
 	}
 }
+
+// Dense marking shares scratch storage with the sweep index. Include an
+// allocation spanning many intervals, unaligned interiors, and free holes.
+func TestDenseInteriorRoots(t *testing.T) {
+	testHeap(t, 7)
+	const n = 512
+	store(heapShadow, 256+n*4)
+	for i := uint32(0); i < n; i++ {
+		size := 8 + 8*(i%5)
+		if i == 11 {
+			size = 4096
+		}
+		p := alloc(size)
+		store(256+4*i, p+size-1)
+	}
+	collect()
+	if live := load(heapLive); live != n {
+		t.Fatalf("live = %d, want %d", live, n)
+	}
+	for i := uint32(0); i < n; i += 2 {
+		store(256+4*i, 0)
+	}
+	collect()
+	collect()
+	if live := load(heapLive); live != n/2 {
+		t.Fatalf("live after freeing alternate blocks = %d", live)
+	}
+}
+
+// Pointer-shaped integers in scalar storage and the literal pool must not
+// retain allocations. Real interior pointers to the scalar block still do.
+func TestHeapScalarRoots(t *testing.T) {
+	testHeap(t, 6)
+	initHeapLayout(288, 264, heapStack)
+	for range 2 {
+		data, scalar, literal := allocRaw(32), alloc(8), alloc(8)
+		store(256, data+8)
+		store(data, scalar)
+		store(272, literal)
+		collect()
+		if load(heapLive) != 1 || load(data) != scalar {
+			t.Fatal("non-pointer data retained another allocation")
+		}
+		collect()
+		if load(heapLive) != 1 {
+			t.Fatal("lost scalar backing block")
+		}
+	}
+}
+
+func TestHeapFreeClasses(t *testing.T) {
+	testHeap(t, 8)
+	// Separate each hole by a live allocation. The middle two large
+	// holes share a class, though only the second can fit a big request.
+	sizes := []uint32{8, 16, 256, 8, 512, 40}
+	var ptrs []uint32
+	for i, n := range sizes {
+		ptrs = append(ptrs, alloc(n))
+		store(heapStatic+4*uint32(i), alloc(8))
+	}
+	store(heapShadow, heapStatic+4*uint32(len(sizes)))
+	collect()
+	if alloc(400) != ptrs[4] || alloc(40) != ptrs[5] || alloc(256) != ptrs[2] {
+		t.Fatal("allocation lost a neighbor after splitting a non-head hole")
+	}
+	if alloc(8) != ptrs[0] || alloc(8) != ptrs[3] || alloc(16) != ptrs[1] {
+		t.Fatal("small blocks lost or returned in the wrong order")
+	}
+	if alloc(100) != ptrs[4]+408 {
+		t.Fatal("split remainder missing from smaller size class")
+	}
+	store(heapShadow, heapStatic)
+	collect()
+	if load(heapCount) != 0 || load(heapFree) != 0 || load(heapFreeLimit) != 0 {
+		t.Fatal("free lists survived a full trim")
+	}
+}
+
+func TestGuestContinuationLifetime(t *testing.T) {
+	testHeap(t, 8)
+	// Simulate an older v4 emitter that copies its locals out of a
+	// continuation without clearing their slots.
+	queue := alloc(QueueBytes)
+	store(heapStatic, queue)
+	store(heapShadow, heapStatic+4)
+	store(Owner, queue)
+	ptr := enqueue(1, Repeat)
+	store(ptr, Named|1)
+	task := load(queue)
+	store(Owner, 0)
+	t.Cleanup(func() { invokeEvent = nil })
+	invokeEvent = func(uint32) {
+		obj := alloc(16)
+		f := pushFrame(48, 3)
+		store(f+40, obj)
+		if popFrame() != f {
+			t.Fatal("wrong frame")
+		}
+		g := pushFrame(16, 4)
+		if g != f || load(g+40) != 0 {
+			t.Fatal("stale root in reused frame")
+		}
+		store(g+8, obj)
+		popFrame()
+	}
+	runTask(task)
+	collect()
+	if load(heapLive) != 2 || load(task+taskCacheBytes) != 0 || load(task+taskSpare) != 0 {
+		t.Fatal("completed guest handler retained an old continuation")
+	}
+}

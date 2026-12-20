@@ -1,24 +1,36 @@
 package runtime
 
 const (
-	heapStatic = 256 // first byte of global storage
-	heapShadow = 64  // first unused byte of the shadow stack
-	heapBase   = 68  // first block, after static storage and the shadow stack
-	heapCycles = 72
-	heapLive   = 76 // live block count at the end of the last sweep
-	heapFreed  = 80 // cumulative number of reclaimed allocations
-	heapEnd    = 84 // first byte past the last block
-	heapCount  = 88 // number of physical blocks, including free blocks
-	heapFree   = 92 // first free block, or zero
-	heapBudget = 96 // allocation bytes before the next automatic collection
+	// Only standalone programs that read a profile reserve a sample table.
+	profileRate   = 48
+	profileBase   = 52
+	profileSeed   = 56
+	profileSlots  = 1024
+	profileStride = 168 // MemProfileRecord and an aligned size-class key
+	profileBytes  = profileSlots * profileStride
+
+	heapFreeLimit  = 36  // upper bound on any remaining free block
+	staticRoots    = 44  // end of writable globals, before literal data
+	shadowCapacity = 60  // reserved bytes between static data and heap
+	heapStatic     = 256 // first byte of global storage
+	heapShadow     = 64  // first unused byte of the shadow stack
+	heapBase       = 68  // first block, after static storage and the shadow stack
+	heapCycles     = 72
+	heapLive       = 76 // live block count at the end of the last sweep
+	heapFreed      = 80 // cumulative number of reclaimed allocations
+	heapEnd        = 84 // first byte past the last block
+	heapCount      = 88 // number of physical blocks, including free blocks
+	heapFree       = 92 // first free block, or zero
+	heapBudget     = 96 // allocation bytes before the next automatic collection
 
 	heapPage     = 65536
-	heapMax      = 4096 * heapPage
+	heapMax      = 16384 * heapPage
 	heapStack    = 256 * 1024
 	heapHeader   = 8
 	heapMinBlock = 16
 	heapUsed     = 1
 	heapMarked   = 2
+	heapNoScan   = 4
 )
 
 const (

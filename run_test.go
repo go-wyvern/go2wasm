@@ -960,7 +960,7 @@ func TestUpstreamExamples(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if path == "internal" {
+		if entry.IsDir() && entry.Name() == "internal" {
 			return fs.SkipDir
 		}
 		if entry.IsDir() && bundled.Has(path) {
@@ -972,46 +972,39 @@ func TestUpstreamExamples(t *testing.T) {
 		t.Fatal(err)
 	}
 	slices.Sort(packages)
+	// Each package runs its own examples in order. Bound concurrent
+	// compilers and gather results in package order for reproducible CSVs.
+	results := make([][][]string, len(packages))
+	jobs := make(chan int, len(packages))
+	for i := range packages {
+		jobs <- i
+	}
+	close(jobs)
+	t.Run("packages", func(t *testing.T) {
+		for worker := range 2 {
+			t.Run(strconv.Itoa(worker), func(t *testing.T) {
+				t.Parallel()
+				for i := range jobs {
+					results[i] = upstreamPackageExamples(t, target, packages[i])
+				}
+			})
+		}
+	})
+	minimum := map[string]int{
+		"context": 4, "encoding/json": 13, "encoding/xml": 5, "fmt": 17,
+		"log": 2, "math/big": 14, "os": 5, "reflect": 8, "runtime": 2, "time": 36,
+	}
 	counts := map[string]int{}
 	var rows [][]string
-	for _, pkg := range packages {
-		dir := filepath.Join(runtime.GOROOT(), "src", pkg)
-		files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
-		if err != nil {
-			t.Fatal(err)
+	for i, pkg := range packages {
+		oldPassed := counts["PASS"]
+		for _, row := range results[i] {
+			counts[row[2]]++
 		}
-		oldTotal, oldPassed := len(rows), counts["PASS"]
-		for _, path := range files {
-			match, err := target.MatchFile(dir, filepath.Base(path))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !match {
-				continue
-			}
-			fset := token.NewFileSet()
-			// Preserve caller information in playable examples without
-			// embedding the path to the SDK on the reporting machine.
-			source, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			f, err := parser.ParseFile(fset, filepath.Base(path), source, parser.ParseComments)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, ex := range doc.Examples(f) {
-				status, reason := runUpstreamExample(t, fset, ex)
-				rows = append(rows, []string{pkg, "Example" + ex.Name, status, reason})
-				counts[status]++
-				if status != "PASS" {
-					t.Logf("%-10s %s.Example%s %s", status, pkg, ex.Name, reason)
-				}
-			}
-		}
+		rows = append(rows, results[i]...)
 		passed := counts["PASS"] - oldPassed
-		t.Logf("%-20s PASS=%d TOTAL=%d", pkg, passed, len(rows)-oldTotal)
-		if min := map[string]int{"context": 4, "fmt": 17, "log": 2, "os": 5, "reflect": 7, "runtime": 2, "time": 36}[pkg]; passed < min {
+		t.Logf("%-20s PASS=%d TOTAL=%d", pkg, passed, len(results[i]))
+		if min := minimum[pkg]; passed < min {
 			t.Errorf("%s: matched %d examples, want at least %d", pkg, passed, min)
 		}
 	}
@@ -1019,10 +1012,47 @@ func TestUpstreamExamples(t *testing.T) {
 	t.Logf("Go 1.26.0 examples PACKAGES=%d TOTAL=%d NO_OUTPUT=%d NO_PLAY=%d IMPORT=%d COMPILE=%d PANIC=%d TRAP=%d TIMEOUT=%d MISMATCH=%d PASS=%d",
 		len(packages), len(rows), counts["NO_OUTPUT"], counts["NO_PLAY"], counts["IMPORT"], counts["COMPILE"], counts["PANIC"], counts["TRAP"], counts["TIMEOUT"], counts["MISMATCH"], counts["PASS"])
 	// Allow newly supported packages to add examples and expose more gaps.
-	const baseline = 502
+	const baseline = 537
 	if counts["PASS"] < baseline {
 		t.Errorf("matched %d examples, want at least %d", counts["PASS"], baseline)
 	}
+}
+
+func upstreamPackageExamples(t *testing.T, target build.Context, pkg string) [][]string {
+	var rows [][]string
+	dir := filepath.Join(runtime.GOROOT(), "src", pkg)
+	files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range files {
+		match, err := target.MatchFile(dir, filepath.Base(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !match {
+			continue
+		}
+		fset := token.NewFileSet()
+		// Preserve caller information in playable examples without
+		// embedding the path to the SDK on the reporting machine.
+		source, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := parser.ParseFile(fset, filepath.Base(path), source, parser.ParseComments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ex := range doc.Examples(f) {
+			status, reason := runUpstreamExample(t, fset, ex)
+			rows = append(rows, []string{pkg, "Example" + ex.Name, status, reason})
+			if status != "PASS" {
+				t.Logf("%-10s %s.Example%s %s", status, pkg, ex.Name, reason)
+			}
+		}
+	}
+	return rows
 }
 
 func runUpstreamExample(t *testing.T, fset *token.FileSet, ex *doc.Example) (status, detail string) {
@@ -1356,6 +1386,17 @@ type Node struct{
 }
 type note string
 func(n note)String()string{return "<"+string(n)+">"}
+func BoxedResult()bool{
+    type pair struct{ A,B int }
+    x:=pair{1,2}
+    fn:=reflect.MakeFunc(reflect.TypeOf((func()any)(nil)),func([]reflect.Value)[]reflect.Value{
+        return []reflect.Value{reflect.ValueOf(&x).Elem()}
+    }).Interface().(func()any)
+    v:=fn()
+    x.A=100
+    runtime.GC()
+    return v.(pair)==(pair{1,2}) && fn().(pair)==x
+}
 func Layout()bool{
     t:=reflect.TypeFor[Node]()
     f,ok:=t.FieldByName("Value")
@@ -1389,7 +1430,7 @@ func Collections()bool{
 func Format()bool{
     return fmt.Sprintf("%+v %v %v %q",struct{N int}{3},map[int]string{12:"x",2:"y"},[]note{"p"},[][]byte{[]byte("go")})=="{N:3} map[2:y 12:x] [<p>] [\"go\"]"
 }`)
-	for _, name := range []string{"Layout", "Cyclic", "Collections", "Format"} {
+	for _, name := range []string{"Layout", "Cyclic", "Collections", "Format", "BoxedResult"} {
 		gcCheck(t, m, name, 1)
 	}
 }
@@ -1872,4 +1913,227 @@ func Ranges() bool {
         fault(3,2,a)=="runtime error: makeslice: cap out of range"
 }`)
 	gcCheck(t, m, "Ranges", 1)
+}
+
+// Last-use analysis must transfer roots across direct calls, Phi copies
+// and deferred cleanup without making weak registrations into strong roots.
+func TestRuntimeRootLifetimes(t *testing.T) {
+	m := gcModule(t, `package probe
+import ("runtime"; "unsafe")
+type data struct { value int; pad [24]byte }
+var sum int
+func object(n int) *data {
+    p:=&data{value:n}
+    extra:=n+1
+    runtime.SetFinalizer(p,func(x *data) (int64,[2]int){
+        sum+=x.value+extra
+        return 8,[2]int{1,2}
+    })
+    return p
+}
+func lifetime(p *data, retain bool) bool {
+    var q *data
+    if retain {q=p}
+    runtime.GC()
+    if q==nil {return sum==11}
+    if sum!=0 || q.value!=5 {return false}
+    runtime.GC()
+    return sum==11
+}
+func Observe() bool {
+    sum=0
+    if !lifetime(object(5),true) {return false}
+    sum=0
+    return lifetime(object(5),false)
+}
+func duringDefer(p *data) (ok bool) {
+    defer func(){
+        runtime.GC()
+        ok=recover()!=nil && sum==9
+    }()
+    runtime.GC()
+    if sum!=0 || p.value!=4 {return false}
+    panic("unwind")
+}
+func Unwind() bool {sum=0;return duringDefer(object(4))}
+//go:uintptrescapes
+func inside(p uintptr) bool {runtime.GC();return sum==0}
+func Escape() bool {
+    sum=0
+    if !inside(uintptr(unsafe.Pointer(object(6)))) {return false}
+    runtime.GC()
+    return sum==13
+}
+func Backing(n int) bool {
+    sum=0
+    s:=make([]byte,n)
+    s[0]=7
+    p:=unsafe.SliceData(s)
+    runtime.SetFinalizer(p,func(x *byte){sum=int(*x)})
+    runtime.GC()
+    if sum!=0 || *p!=7 {return false}
+    runtime.GC()
+    return sum==7
+}
+func Rehash() bool {
+    sum=0
+    for i:=0;i<540;i++ {
+        p:=new(data)
+        runtime.SetFinalizer(p,func(*data){sum++})
+        if i%3==0 {runtime.SetFinalizer(p,nil)}
+    }
+    runtime.GC()
+    return sum==360
+}`)
+	for _, name := range []string{"Observe", "Unwind", "Escape", "Rehash"} {
+		gcCheck(t, m, name, 1)
+	}
+	got, err := m.ExportedFunction("Backing").Call(t.Context(), 100)
+	if err != nil || len(got) != 1 || got[0] != 1 {
+		t.Fatalf("dynamic backing array: %v, %v", got, err)
+	}
+}
+
+func TestRuntimeRecursiveFrames(t *testing.T) {
+	m := gcModule(t, `package probe
+import ("runtime"; "runtime/debug")
+type node struct { next *node; n int }
+func descend(n int,tail *node) int {
+    if n>0 {
+        x:=&node{tail,n}
+        return descend(n-1,x)+x.n
+    }
+    runtime.GC()
+    total:=0
+    for ;tail!=nil;tail=tail.next {total+=tail.n}
+    return total
+}
+func Check() bool {
+    var m runtime.MemStats
+    runtime.ReadMemStats(&m)
+    old:=debug.SetMaxStack(128<<10)
+    debug.SetMaxStack(old)
+    return m.StackSys==uint64(old) && old>256<<10 && descend(400,nil)==400*401
+}`)
+	gcCheck(t, m, "Check", 1)
+}
+
+func TestRuntimeAllocationProfile(t *testing.T) {
+	m := gcModule(t, `package main
+import "runtime"
+var root *[193]byte
+func makeBuffer(){root=new([193]byte)}
+func usage() (int64,int64,bool) {
+    n,ok:=runtime.MemProfile(nil,true)
+    if ok || n==0 {return 0,0,false}
+    records:=make([]runtime.MemProfileRecord,n+8)
+    n,ok=runtime.MemProfile(records,true)
+    if !ok {return 0,0,false}
+    for _,r:=range records[:n] {
+        frames:=runtime.CallersFrames(r.Stack())
+        frame,_:=frames.Next()
+        if frame.Function=="main.makeBuffer" {
+            return r.InUseBytes(),r.InUseObjects(),r.AllocObjects==1
+        }
+    }
+    return 0,0,false
+}
+func Profile() bool {
+    runtime.MemProfileRate=1
+    makeBuffer()
+    runtime.GC()
+    runtime.MemProfileRate=0
+    b,o,ok:=usage()
+    if !ok || b!=193 || o!=1 {return false}
+    root=nil
+    runtime.GC()
+    b,o,ok=usage()
+    return ok && b==0 && o==0
+}
+func main(){}`)
+	gcCheck(t, m, "Profile", 1)
+}
+
+func TestPortableCodecs(t *testing.T) {
+	m := gcModule(t, `package main
+import("encoding/json"; "encoding/xml"; "reflect")
+type Item[T any] struct { Title string; Contents []T }
+func Raw() bool {
+    var x struct{ Body json.RawMessage }
+    if json.Unmarshal([]byte("{\"Body\":[1,2]}"),&x)!=nil { return false }
+    b,err:=json.Marshal(x)
+    return err==nil && string(x.Body)=="[1,2]" && string(b)=="{\"Body\":[1,2]}"
+}
+func RoundTrip() bool {
+    item:=Item[int]{"one & two",[]int{-1,2,5}}
+    b,err:=json.Marshal(item)
+    if err!=nil {return false}
+    var x Item[int]
+    if json.Unmarshal(b,&x)!=nil || !reflect.DeepEqual(x,item) {return false}
+    b,err=xml.Marshal(x)
+    var y Item[int]
+    return err==nil && xml.Unmarshal(b,&y)==nil && reflect.DeepEqual(item,y)
+}
+func Bounds() bool {
+    var b []byte
+    v:=reflect.ValueOf(&b).Elem()
+    v.SetBytes([]byte{1,2,3})
+    v.SetLen(1)
+    v.Grow(32)
+    if len(b)!=1 || cap(b)<33 || b[:3][2]!=3 {return false}
+    n,ok:=reflect.TypeAssert[int8](reflect.ValueOf(int8(-33)))
+    return ok && n==-33 && reflect.TypeOf(n).OverflowInt(128) &&
+         !reflect.TypeOf(n).OverflowInt(-128) && reflect.TypeOf(uint16(0)).OverflowUint(1<<16) &&
+         reflect.TypeOf(float32(0)).OverflowFloat(1e100)
+}
+func main(){}`)
+	gcCheck(t, m, "RoundTrip", 1)
+	gcCheck(t, m, "Raw", 1)
+	gcCheck(t, m, "Bounds", 1)
+}
+
+func TestPortableProcessAndProfile(t *testing.T) {
+	m := gcModule(t, `package main
+import("bytes";"context";"errors";"os";"os/exec";"runtime/pprof";"strings")
+func Commands() bool {
+    if err:=exec.Command("missing").Run(); !errors.Is(err,exec.ErrNotFound){return false}
+    if os.WriteFile("/tmp/tool",[]byte("data"),0755)!=nil || os.Setenv("PATH","/tmp")!=nil {return false}
+    cmd:=exec.Command("tool","argument")
+    if cmd.Path!="/tmp/tool" || !errors.Is(cmd.Run(),errors.ErrUnsupported){return false}
+    ctx,cancel:=context.WithCancel(context.Background())
+    cancel()
+    return errors.Is(exec.CommandContext(ctx,"tool").Run(),context.Canceled)
+}
+func Stack() bool {
+    p:=pprof.Lookup("goroutine")
+    var b bytes.Buffer
+    if p==nil || p.Count()!=1 || p.WriteTo(&b,2)!=nil {return false}
+    return strings.Contains(b.String(),"main.Stack") && errors.Is(p.WriteTo(&b,0),errors.ErrUnsupported)
+}
+func main(){}`)
+	gcCheck(t, m, "Commands", 1)
+	gcCheck(t, m, "Stack", 1)
+}
+
+func TestPrintWideConstants(t *testing.T) {
+	e := go2wasm.New()
+	var out bytes.Buffer
+	e.Output = &out
+	m, err := e.Compile("print.go", []byte(`package main
+func main(){const wide=1<<32-1; println(wide,-1<<63,1<<64-1)}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Run(m); err != nil || out.String() != "4294967295 -9223372036854775808 18446744073709551615\n" {
+		t.Fatalf("got %q, %v", out.String(), err)
+	}
+	for _, src := range []string{
+		"var tooWide int = 1<<32; func main(){}",
+		"func println(i int){}; func main(){println(1<<32)}",
+		"func main(){print(1<<64)}",
+	} {
+		if _, err := e.Compile("bad.go", []byte("package main; "+src)); err == nil {
+			t.Errorf("accepted %s", src)
+		}
+	}
 }

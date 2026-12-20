@@ -145,7 +145,7 @@ The CLI and Go SDK let wazero choose the native execution backend on supported p
 | `complex64` and `complex128` | Real and imaginary components in that order, totaling 8 and 16 bytes respectively. |
 | Interface | Two 32-bit addresses point to the payload and a descriptor containing the concrete type ID, representation and method entries. |
 | Function | A 32-bit tagged table handle for a named function, or an environment address for a closure. The environment stores a handle and captures. |
-| Linear memory | The first 256 bytes hold reserved zeros and metadata, followed by static data, a 256 KiB shadow stack and the heap. The instance limit is 256 MiB. |
+| Linear memory | The first 256 bytes reserve zeros and metadata, followed by static data, a shadow stack and the heap. Standalone modules grow up to 1 GiB. A v4 host and its guests share a 256 MiB limit. Neither limit is an initial allocation. |
 
 Programs can allocate with `new` and `make` and manipulate slices with `append`, `copy` and `clear`. Growth copies existing elements. Overlapping copies use `memory.copy`. Nil dereferences and invalid indices or slice bounds can be recovered. Memory exhaustion traps. Discard an externally managed instance after a trap because normal stack cleanup can be interrupted.
 
@@ -169,6 +169,8 @@ The backend lowers `ssa.MakeChan`, `ssa.Send`, `ssa.UnOp` with `token.ARROW` and
 
 Ordinary channel operations stage their records on the shadow stack. Suspension saves a record on the heap. Large selects can use the heap directly. A task yields after 64 consecutive completed channel operations. A synchronous caller also periodically gives ready tasks a turn. This lets a producer run while its consumer polls a `select` with `default`. Pure computation loops lack these scheduling points and can call `runtime.Gosched()` explicitly.
 
+Each task can reuse up to 16 KiB of saved frames and one small channel operation buffer. Restoring locals clears references in the cached frames. Older v4 guests leave these slots intact, so the host drops unused guest frames when a task yields control.
+
 When a **synchronous entry point** blocks on a channel, the scheduler runs ready tasks from the same owner’s queue until the operation completes. This lets `Pipeline` finish without calling `Dispatch`. A blocked synchronous call cannot wait for a future external event. If no task can run, the module traps. A send or receive on a nil channel can never complete. For work that spans external calls, use a scheduled task or event handler.
 
 ### Deferred calls, unwinding and recovery
@@ -185,12 +187,13 @@ Bounds errors, nil dereferences, integer division by zero, negative shifts, inva
 
 ### Object lifetime and collection
 
-1. The allocator reuses free blocks first and grows memory in 64 KiB pages when necessary. It aligns each allocation to eight bytes and clears it before use.
-2. Functions mirror reference locals on the shadow stack. The collector scans static data and active frames. A sorted block index maps an interior address back to its allocation. For example, retaining only `&buf[255]` after a function returns keeps the entire array alive.
-3. The initial allocation budget is 64 KiB. The next allocation after exhaustion triggers collection. Subsequent budgets track live block bytes with a 64 KiB minimum. Programs can also use `import "runtime"` to call `runtime.GC()`.
-4. The collector synchronously marks reachable objects, sweeps unreachable objects including cycles and coalesces adjacent free blocks. Live addresses remain stable. Freed storage is reusable. The linear memory itself never shrinks.
+1. The allocator reuses free blocks before growing memory in 64 KiB pages. It groups blocks smaller than 256 bytes by their eight-byte aligned size and uses first fit for larger blocks. It clears storage before handing it to the program.
+2. The shadow stack reserves 256 KiB by default. Standalone entry packages with direct recursion get 1 MiB. The engine also limits its own call stack. The emitter clears root slots when it can prove a reference is dead and transfers responsibility for live arguments at direct calls.
+3. The collector scans writable globals and active frames, skipping literal data and backing arrays known to contain no pointers. A reference such as `&buf[255]` keeps the entire array alive. Dense heaps index the containing block every 128 bytes. Sparse heaps use binary search by block address.
+4. The initial allocation budget is 64 KiB. Subsequent budgets depend on live bytes, the GC percentage and memory limits. A collection marks reachable objects and coalesces adjacent free blocks. Live addresses remain stable. Linear memory never shrinks.
+5. The finalizer registry holds targets weakly. Explicit `runtime.GC()` can run ready callbacks. Storing the object in a global during a callback can keep it alive. Conservative scanning can extend a lifetime when an integer looks like an address. An offset held outside the module does not keep the object alive.
 
-Conservative scanning can retain an object when an integer resembles an address. A local slot can also retain an object until overwritten or until its function returns. The module exports `memory` for inspection. A numeric offset held externally does not root an object. It is valid only in its original instance while the object remains live.
+Standalone modules using `runtime.MemProfile` can record up to 1,024 distinct size and stack combinations with up to 32 frames each. The profiler tracks allocations and frees, samples with a fixed seed at `runtime.MemProfileRate` and ignores new combinations once full. The exported `memory` exposes the current instance's linear memory for inspection.
 
 ### Calling the module
 

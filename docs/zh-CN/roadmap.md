@@ -80,7 +80,13 @@
 
 ### 任务退出、取消与反射通道
 
-支持 `log`、`context`、`runtime/debug`、`runtime.Goexit`、`reflect.MakeChan` 和 `reflect.Select`。Go 1.26.0 的 14 个测试目录中，909 / 946 个适用运行用例和 453 / 476 个仅编译用例通过。标准库示例有 537 / 558 个输出符合预期。后续重点包括堆分析、终结器与内存存活期、并发压力测试和缺失的依赖。
+支持 `log`、`context`、`runtime/debug`、`runtime.Goexit`、`reflect.MakeChan` 和 `reflect.Select`。
+
+### 递归、内存管理与并发压力测试
+
+新增 13 个可离线初始化的包。通过清理失效的根引用、为稠密堆建立对象索引、按大小复用空闲块和缓存挂起帧，改进了递归、终结器、堆采样和并发执行。
+
+[Go 1.26.0 实测](compatibility.md)通过 944 / 946 个运行用例、454 / 476 个仅编译用例和 584 / 610 个适用标准库示例。剩余运行用例需要显式提供 Go 源码树或 JavaScript 宿主接口。
 
 ### 后续性能工作
 

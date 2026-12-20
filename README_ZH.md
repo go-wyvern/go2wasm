@@ -2,8 +2,8 @@
 
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-007D9C?logo=go&logoColor=white)](go.mod)
 [![测试与 Pages](https://img.shields.io/github/actions/workflow/status/go-wyvern/go2wasm/pages.yml?branch=main&label=tests%20%26%20Pages&logo=github)](https://github.com/go-wyvern/go2wasm/actions/workflows/pages.yml?query=branch%3Amain)
-[![Go 运行用例](https://img.shields.io/badge/Go%20testdir%20run-909%2F946-4474C1)](docs/zh-CN/compatibility.md)
-[![标准库示例](https://img.shields.io/badge/Go%20examples-537%2F558-4474C1)](docs/zh-CN/compatibility.md)
+[![Go 运行用例](https://img.shields.io/badge/Go%20testdir%20run-944%2F946-4474C1)](docs/zh-CN/compatibility.md)
+[![标准库示例](https://img.shields.io/badge/Go%20examples-584%2F610-4474C1)](docs/zh-CN/compatibility.md)
 [![在线运行](https://img.shields.io/badge/Playground-Run%20Go-654FF0?logo=webassembly&logoColor=white)](https://go-wyvern.github.io/go2wasm/play/?lang=zh)
 
 [English](README.md) · [中文文档](https://go-wyvern.github.io/go2wasm/zh-CN/)
@@ -12,7 +12,7 @@ go2wasm 是一个纯 Go 编译器，提供命令行工具和 SDK，能从 Go SSA
 
 打开[在线编辑器](https://go-wyvern.github.io/go2wasm/play/?lang=zh)，点击「运行」即可编译 Go 源码并执行。也可以[直接运行已经编译好的模块](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=wasm)。两条路径都在浏览器本地完成。
 
-[试用标准库示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=stdlib)。`Score(7)` 用 `slices` 排序，打印均值 `5.75`，返回 `6`。离线 SDK 在 Go 1.26.0 的 176 个公开标准库包中通过了 53 个包的导入与初始化检查。[兼容性清单](docs/zh-CN/compatibility.md)列出具体 API 限制和 Go 官方样本结果。
+[试用标准库示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=stdlib)。`Score(7)` 用 `slices` 排序，打印均值 `5.75`，返回 `6`。离线 SDK 在 Go 1.26.0 的 176 个公开标准库包中通过了 66 个包的导入与初始化检查。[兼容性清单](docs/zh-CN/compatibility.md)列出具体 API 限制和 Go 官方样本结果。
 
 试试[通道与 select 示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=channels)。一个 goroutine 从无缓冲通道接收数字，计算平方。调用方用 `select` 发送任务，同时从有缓冲通道收集结果。`Pipeline(4)` 返回 `30`，把参数改成 `10` 就能得到 `385`，无需重新编译。也可以试试[异常恢复](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=unwind)和[泛型与路径计数](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=walk)。
 
@@ -196,12 +196,15 @@ func step(ctx context.Context, hostFiles, guestFiles map[string][]byte) (uint64,
 
 | 包 | 包级公开名称 | 官方示例通过 / 适用 | 支持的操作 |
 | --- | ---: | ---: | --- |
+| `encoding/json` | 25 / 25 | 13 / 13 | 对象、结构体、流和 `RawMessage` |
+| `encoding/xml` | 32 / 32 | 5 / 5 | 结构体标签、属性与流式编解码 |
+| `math/big` | 25 / 25 | 14 / 14 | 任意精度整数、有理数与浮点数 |
 | `log` | 27 / 27 | 2 / 2 | 标准日志、自定义记录器、文件与行号、`Fatal` 和 `Panic` |
 | `runtime/debug` | 13 / 19 | — | 调用栈、GC 统计、内存与影子栈限制、解析构建信息 |
 | `context` | 17 / 17 | 4 / 5 | 取消与原因、截止时间、超时、键值传递、`AfterFunc` |
-| `runtime` | 28 / 51 | 2 / 2 | `Goexit`、异常展开、GC 统计、清理回调和调用栈 |
-| `reflect` | 71 / 76 | 7 / 8 | 动态类型、`MakeFunc`、`MakeChan`、阻塞与非阻塞收发、关闭、`Select` |
-| `os` | 85 / 119 | 5 / 9 | 模块内存文件系统、环境变量、标准输入输出和退出码 |
+| `runtime` | 33 / 51 | 2 / 2 | `Goexit`、异常展开、堆采样、终结器和调用栈 |
+| `reflect` | 72 / 76 | 8 / 8 | `TypeAssert`、动态类型、`MakeFunc`、`MakeChan`、阻塞与非阻塞收发、关闭、`Select` |
+| `os` | 86 / 119 | 5 / 9 | 模块内存文件系统、环境变量、标准输入输出和退出码 |
 | `fmt` | 29 / 29 | 17 / 17 | 复合类型打印、`Formatter`、`Scanner` 和 `Scan` 系列 |
 | `time` | 73 / 73 | 36 / 39 | 日期、格式化、解析、时区数据库和虚拟定时器 |
 | `runtime/trace` | 10 / 13 | — | 用户任务、区间和日志事件 |
@@ -285,13 +288,13 @@ func main() {
 
 | 测试范围 | 通过 / 适用 | 通过率 |
 | --- | ---: | ---: |
-| 单文件运行，输出与官方结果一致 | 909 / 946 | 96.1% |
-| 仅编译，生成的 Wasm 通过校验 | 453 / 476 | 95.2% |
-| 已内置包的标准库示例，输出一致 | 537 / 558 | 96.2% |
+| 单文件运行，输出与官方结果一致 | 944 / 946 | 99.8% |
+| 仅编译，生成的 Wasm 通过校验 | 454 / 476 | 95.4% |
+| 已内置包的标准库示例，输出一致 | 584 / 610 | 95.7% |
 
-上轮的 946 个运行用例通过 857 个，本轮通过 909 个，净增 52 个。Go SDK 在支持的平台上使用 wazero 原生执行后端，浏览器仍使用 WebAssembly 引擎。两端都运行 go2wasm 从 Go SSA 直接生成的 Wasm。
+沿用上轮的 946 个运行用例，原有 909 个通过项全部保留，另外 35 个通过。新增 `encoding/json`、`encoding/xml`、`math/big` 等 13 个离线包，改进了深递归、GC 对象存活期、终结器和并发调度。独立模块的线性内存上限为 1 GiB，宿主和客体仍共享 256 MiB 上限。
 
-上次的 544 个适用标准库示例中，通过数从 502 增至 528。新纳入的 14 个适用示例中有 9 个通过。按 `js/wasm` 构建条件筛选，缺少依赖的用例计入分母。三组用例分别衡量不同能力。[查看分组结果、失败原因和逐项明细](docs/zh-CN/compatibility.md)。
+剩余两例分别依赖 Go 源码树和 `syscall/js`。另有三个程序在当前环境中提前返回或只走了错误路径。即使将这三项也计为失败，通过率仍为 99.5%。测试按 `js/wasm` 构建条件筛选，缺失依赖仍计入分母。[查看测试范围、限制与逐项结果](docs/zh-CN/compatibility.md)。
 
 ## 验证
 

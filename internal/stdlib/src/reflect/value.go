@@ -55,6 +55,13 @@ func (v Value) CanInterface() bool {
 	}
 	return !v.ro
 }
+
+// TypeAssert has the same visibility and value-copy rules as Interface.
+func TypeAssert[T any](v Value) (T, bool) {
+	x, ok := v.Interface().(T)
+	return x, ok
+}
+
 func (v Value) Interface() any {
 	if !v.CanInterface() {
 		panic("reflect: unexported field")
@@ -349,6 +356,22 @@ func (v Value) SetComplex(x complex128) {
 	v.typ.check(Complex128)
 	*(*complex128)(v.ptr) = x
 }
+func (v Value) Grow(n int) {
+	v.writable()
+	v.typ.check(Slice)
+	if n < 0 || n > int(^uint(0)>>1)-v.Len() {
+		panic("reflect: invalid slice growth")
+	}
+	if v.Len()+n <= v.Cap() {
+		return
+	}
+	// Elements above len remain visible if the caller reslices the result.
+	c := max(v.Len()+n, 2*v.Cap())
+	next := MakeSlice(v.typ, v.Cap(), c)
+	Copy(next, v.Slice(0, v.Cap()))
+	v.Set(next.Slice(0, v.Len()))
+}
+
 func (v Value) SetLen(n int) {
 	v.writable()
 	v.typ.check(Slice)
@@ -505,3 +528,15 @@ func (v Value) Method(i int) Value {
 	}
 	panic("reflect: unknown method")
 }
+
+func (v Value) SetBytes(b []byte) {
+	v.writable()
+	v.typ.check(Slice)
+	v.typ.elem.check(Uint8)
+	*(*[]byte)(v.ptr) = b
+}
+
+func (v Value) OverflowInt(x int64) bool          { return v.typ.OverflowInt(x) }
+func (v Value) OverflowUint(x uint64) bool        { return v.typ.OverflowUint(x) }
+func (v Value) OverflowFloat(x float64) bool      { return v.typ.OverflowFloat(x) }
+func (v Value) OverflowComplex(x complex128) bool { return v.typ.OverflowComplex(x) }

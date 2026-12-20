@@ -136,24 +136,28 @@ func Spin() { for {} }` },
   assert.deepEqual(await page.evaluate(async () => {
     let output = ''
     const session = await sdk.run({ files: { 'main.go': `package main
-import ("fmt"; "os"; "reflect"; "runtime"; "time")
+import ("encoding/json"; "fmt"; "os"; "reflect"; "runtime"; "time")
 type Row struct { N int }
 func main() {
     now := time.Now()
     if now.Year() < 2020 { panic("missing clock seed") }
     var r Row
     reflect.ValueOf(&r).Elem().Field(0).SetInt(7)
-    if err:=os.WriteFile("/tmp/test", []byte("ok"), 0600);err!=nil{panic(err)}
+    data,err:=json.Marshal(r)
+    if err!=nil{panic(err)}
+    if err:=os.WriteFile("/tmp/test", data, 0600);err!=nil{panic(err)}
     runtime.GC()
     b,err:=os.ReadFile("/tmp/test")
     if err!=nil{panic(err)}
+    var decoded struct { N json.RawMessage }
+    if err=json.Unmarshal(b, &decoded);err!=nil{panic(err)}
     time.Sleep(time.Second)
-    fmt.Printf("%+v %s %v", r, b, time.Since(now))
+    fmt.Printf("%+v %s %v", r, decoded.N, time.Since(now))
 }` }, onOutput: s => { output += s } })
     const imports = WebAssembly.Module.imports(new WebAssembly.Module(session.wasm))
     session.stop()
     return [output, imports]
-  }), ['{N:7} ok 1s', []])
+  }), ['{N:7} 7 1s', []])
   await workers(page)
 
   // A deferred cancel must unblock reflect.Select even though Goexit

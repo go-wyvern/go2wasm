@@ -9,7 +9,7 @@ import (
 )
 
 func (e *emitter) blocks(fn *ssa.Function) error {
-	dead := e.deadRoots(fn)
+	e.dead = e.deadRoots(fn)
 	// Split a block immediately before each potentially suspending call.
 	// The resume PC retries only the innermost call at each stack depth.
 	e.starts = make([]int, len(fn.Blocks))
@@ -77,7 +77,7 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 					e.checkCall()
 				}
 			}
-			for _, id := range dead[inst] {
+			for _, id := range e.dead[inst] {
 				e.i32(0)
 				e.set(id)
 			}
@@ -102,6 +102,10 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 // edge implements parallel Phi copies by stacking every source before writing
 // any destination. This also handles cycles like a,b = b,a on a back edge.
 func (e *emitter) edge(from, to *ssa.BasicBlock) error {
+	for _, id := range e.edgeDrops[[2]int{from.Index, to.Index}] {
+		e.i32(0)
+		e.set(id)
+	}
 	pred := slices.Index(to.Preds, from)
 	count := 0
 	for _, inst := range to.Instrs {

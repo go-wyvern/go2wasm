@@ -7,6 +7,7 @@ import (
 	"go/types"
 	"math"
 
+	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
 )
@@ -42,6 +43,10 @@ func (e *emitter) load(v ssa.Value) error {
 		return e.callback(fn)
 	}
 	if g, ok := v.(*ssa.Global); ok {
+		if g.Pkg.Pkg.Path() == "runtime" && g.Name() == "MemProfileRate" {
+			e.i32(runtime.ProfileRate)
+			return nil
+		}
 		if g == e.console {
 			e.consoleAddress()
 			return nil

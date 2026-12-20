@@ -80,6 +80,10 @@ type Type interface {
 	FieldAlign() int
 	Kind() Kind
 	Bits() int
+	OverflowInt(int64) bool
+	OverflowUint(uint64) bool
+	OverflowFloat(float64) bool
+	OverflowComplex(complex128) bool
 	Elem() Type
 	Key() Type
 	Len() int
@@ -394,3 +398,38 @@ func PointerTo(t Type) Type {
 	return u.ptrTo
 }
 func PtrTo(t Type) Type { return PointerTo(t) }
+
+func (t *rtype) OverflowInt(x int64) bool {
+	if k := t.Kind(); k < Int || k > Int64 {
+		panic("reflect: OverflowInt on non-int type")
+	}
+	shift := 64 - t.Bits()
+	return (x<<shift)>>shift != x
+}
+func (t *rtype) OverflowUint(x uint64) bool {
+	if k := t.Kind(); k < Uint || k > Uintptr {
+		panic("reflect: OverflowUint on non-uint type")
+	}
+	return x>>t.Bits() != 0
+}
+func overflow32(x float64) bool {
+	if x < 0 {
+		x = -x
+	}
+	// Infinities and NaNs are representable in both widths.
+	return x > 0x1.fffffep127 && x <= 0x1.fffffffffffffp1023
+}
+func (t *rtype) OverflowFloat(x float64) bool {
+	if t.Kind() == Float32 {
+		return overflow32(x)
+	}
+	t.check(Float64)
+	return false
+}
+func (t *rtype) OverflowComplex(x complex128) bool {
+	if t.Kind() == Complex64 {
+		return overflow32(real(x)) || overflow32(imag(x))
+	}
+	t.check(Complex128)
+	return false
+}

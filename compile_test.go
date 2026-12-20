@@ -1493,8 +1493,8 @@ func TestUpstreamRun(t *testing.T) {
 	// missing imports and timeouts, against the run compatibility target.
 	const eligible = 946
 	run := counts["run"]
-	if run["BUILD"] != 1006-eligible || 100*run["PASS"] < 95*eligible {
-		t.Errorf("expected at least 95%% of %d eligible run fixtures, got %d passes and %d exclusions", eligible, run["PASS"], run["BUILD"])
+	if run["BUILD"] != 1006-eligible || 100*run["PASS"] < 99*eligible {
+		t.Errorf("expected at least 99%% of %d eligible run fixtures, got %d passes and %d exclusions", eligible, run["PASS"], run["BUILD"])
 	}
 	for _, name := range baseline {
 		if !passed[name] {
@@ -2024,5 +2024,95 @@ func main() {
 	const want = "2 0 2\ntrue\n3\n<nil> empty\nmain.branch[int;main.leaf[int;int]·1]\n13 true\n3 true\n"
 	if got := output.String(); got != want {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestCompilePortablePackages(t *testing.T) {
+	for _, tc := range []struct{ name, src, want string }{
+		{"numbers", `package main
+import ("crypto/md5"; "encoding/hex"; "fmt"; "math/big")
+func main(){
+	v := new(big.Int).Lsh(big.NewInt(1),100)
+	d := big.NewRat(22,7)
+	f := new(big.Float).SetPrec(160).SetRat(d)
+	fmt.Println(v.String(),f.Text('f',5))
+	h:=md5.New()
+	h.Write([]byte("a"))
+	h.Write([]byte("bc"))
+	fmt.Println(hex.EncodeToString(h.Sum(nil)))
+}`, "1267650600228229401496703205376 3.14286\n900150983cd24fb0d6963f7d28e17f72\n"},
+		{"syntax", `package main
+import ("go/ast"; "go/scanner"; "go/token")
+func main(){
+	fs:=token.NewFileSet()
+	file:=fs.AddFile("x.go",-1,4)
+	var s scanner.Scanner
+	s.Init(file,[]byte("x+20"),nil,0)
+	pos,tok,name:=s.Scan()
+	if tok!=token.IDENT || file.Offset(pos)!=0 { panic("identifier") }
+	lhs:=ast.NewIdent(name)
+	lhs.NamePos=pos
+	opPos,op,_:=s.Scan()
+	numPos,kind,text:=s.Scan()
+	expr:=&ast.BinaryExpr{X:lhs, Op:op, OpPos:opPos, Y:&ast.BasicLit{ValuePos:numPos,Kind:kind,Value:text}}
+	n:=0
+	ast.Inspect(expr,func(node ast.Node)bool { if node!=nil {n++}; return true })
+	println(n,lhs.Name,op.String(),file.Offset(expr.End()))
+}`, "3 x + 4\n"},
+		{"filesystem", `package main
+import ("errors";"io";"io/ioutil";"os";"path/filepath";"syscall")
+func main(){
+	base,err:=ioutil.TempDir("","files-")
+	if err!=nil {panic(err)}
+	defer os.RemoveAll(base)
+	for _,s:=range []string{"z","a"} {
+		if err:=ioutil.WriteFile(filepath.Join(base,s),[]byte(s),0600);err!=nil{panic(err)}
+	}
+	list,err:=ioutil.ReadDir(base)
+	if err!=nil||len(list)!=2||list[0].Name()!="a"{panic("listing")}
+	f,err:=os.Open(base)
+	if err!=nil {panic(err)}
+	defer f.Close()
+	names,_:=f.Readdirnames(1)
+	files,_:=f.Readdir(1)
+	_,err=f.ReadDir(1)
+	if err!=io.EOF {panic("cursor")}
+	pattern:=filepath.Join(base,"[az]")
+	found,err:=filepath.Glob(pattern)
+	if err!=nil {panic(err)}
+	println(names[0],files[0].Name(),len(found),errors.Is(syscall.Kill(syscall.Getpid(),syscall.SIGINT),errors.ErrUnsupported))
+}`, "a z 2 true\n"},
+		{"testing", `package main
+import ("testing";"os")
+var saved *int
+func check(t *testing.T) {
+	order:=0
+	ok:=t.Run("nested",func(t *testing.T){
+		t.Cleanup(func(){order*=2})
+		t.Cleanup(func(){order++})
+		t.Setenv("NAME","child")
+		defer func(){order=4}()
+		t.SkipNow()
+		t.Error("unreachable")
+	})
+	if !ok||order!=10||os.Getenv("NAME")!="" { t.Fatal("nested cleanup",ok,order) }
+	n:=testing.AllocsPerRun(100,func(){saved=new(int)})
+	if n!=1 {t.Errorf("allocs: %v",n)}
+}
+func main(){testing.Main(nil,[]testing.InternalTest{{Name:"case",F:check}},nil,nil)}
+`, "PASS\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var output bytes.Buffer
+			e := go2wasm.New()
+			e.Output = &output
+			m, err := e.Compile("main.go", []byte(tc.src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = e.Call(t.Context(), m, "main"); err != nil || output.String() != tc.want {
+				t.Fatalf("got %q, want %q, error %v", output.String(), tc.want, err)
+			}
+		})
 	}
 }

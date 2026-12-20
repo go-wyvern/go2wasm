@@ -27,7 +27,7 @@ func (p *program) prepareTrace(funcs []*ssa.Function) []*ssa.Function {
 		return funcs
 	}
 	for _, f := range funcs {
-		if f.Pkg != nil && f.Pkg.Pkg.Path() == "runtime" && (f.Name() == "Caller" || f.Name() == "Callers" || f.Name() == "Stack" || f.Name() == "lookupPC") {
+		if f.Pkg != nil && f.Pkg.Pkg.Path() == "runtime" && (f.Name() == "MemProfile" || f.Name() == "Caller" || f.Name() == "Callers" || f.Name() == "Stack" || f.Name() == "lookupPC") {
 			// Wrap only the externally exported entry. Recursive calls,
 			// function values and goroutines still target the user's function.
 			if main := p.root.Func("main"); main != nil && p.exports[main] == "main" {
@@ -110,7 +110,7 @@ func makeTrace(funcs []*ssa.Function) *traceInfo {
 					continue
 				}
 				switch ins.(type) {
-				case *ssa.Call, *ssa.Send, *ssa.Panic, *ssa.Store, *ssa.FieldAddr, *ssa.Index, *ssa.IndexAddr, *ssa.Lookup, *ssa.MapUpdate, *ssa.SliceToArrayPointer, *ssa.UnOp, *ssa.BinOp, *ssa.Slice, *ssa.TypeAssert:
+				case *ssa.Alloc, *ssa.MakeSlice, *ssa.MakeMap, *ssa.MakeChan, *ssa.Call, *ssa.Send, *ssa.Panic, *ssa.Store, *ssa.FieldAddr, *ssa.Index, *ssa.IndexAddr, *ssa.Lookup, *ssa.MapUpdate, *ssa.SliceToArrayPointer, *ssa.UnOp, *ssa.BinOp, *ssa.Slice, *ssa.TypeAssert:
 					t.sites[ins] = add(ins.Pos())
 				}
 			}

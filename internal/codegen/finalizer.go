@@ -4,10 +4,61 @@ import (
 	"fmt"
 	"go/types"
 	"maps"
+	"slices"
 
+	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
 )
+
+// Go ignores a finalizer's results, but Wasm indirect calls require an
+// exact signature. Reserve one adapter per distinct return shape before
+// assigning indices to any user functions.
+func (p *program) reserveFinalizer(c *ssa.CallCommon) error {
+	f, ok := c.Args[1].(*ssa.MakeInterface)
+	if !ok {
+		return nil
+	}
+	sig, ok := f.X.Type().Underlying().(*types.Signature)
+	if !ok || sig.Results().Len() == 0 || sig.Params().Len() != 1 {
+		return nil
+	}
+	typ, err := signature(sig)
+	if err != nil {
+		return err
+	}
+	if p.finalizerShapes == nil {
+		p.finalizerShapes = make(map[string]wasm.Function)
+	}
+	p.finalizerShapes[reflectShape(typ)] = typ
+	return nil
+}
+
+func (p *program) prepareFinalizers() {
+	if len(p.finalizerShapes) == 0 {
+		return
+	}
+	p.finalizerAdapters = make(map[string]int)
+	for _, key := range slices.Sorted(maps.Keys(p.finalizerShapes)) {
+		typ := p.finalizerShapes[key]
+		e := emitter{program: p}
+		e.Params = []byte{wasm.I32}
+		e.local(wasm.LocalGet, 0)
+		// The environment captures the callback's interface, keeping a
+		// closure and any captures alive until its final invocation.
+		e.word(runtime.Environment)
+		e.Code.Mem(wasm.I32Load, 2, 8)
+		e.Code.Mem(wasm.I32Load, 2, 0)
+		e.Code.Mem(wasm.I32Load, 2, 0)
+		e.reflectIndirect(typ)
+		for range typ.Results {
+			e.Code.Op(wasm.Drop)
+		}
+		e.Code.Op(wasm.End)
+		p.finalizerAdapters[key] = len(p.module.Imports) + len(p.module.Functions)
+		p.module.Functions = append(p.module.Functions, e.Function)
+	}
+}
 
 // Both pointer and callback have i32 representation. Check their concrete
 // Go signatures before reusing the func(unsafe.Pointer) task trampoline.
@@ -32,7 +83,7 @@ func (e *emitter) bindFinalizer(c *ssa.CallCommon, fn *ssa.Function) error {
 			return fmt.Errorf("runtime.SetFinalizer requires a concrete function")
 		}
 		sig, ok := f.X.Type().Underlying().(*types.Signature)
-		if !ok || sig.Params().Len() != 1 || sig.Results().Len() != 0 || !types.Identical(sig.Params().At(0).Type(), x.X.Type()) {
+		if !ok || sig.Params().Len() != 1 || !types.Identical(sig.Params().At(0).Type(), x.X.Type()) {
 			return fmt.Errorf("runtime.SetFinalizer requires func(%s)", x.X.Type())
 		}
 		if err := e.load(c.Args[1]); err != nil {
@@ -40,6 +91,23 @@ func (e *emitter) bindFinalizer(c *ssa.CallCommon, fn *ssa.Function) error {
 		}
 		e.Code.Mem(wasm.I32Load, 2, 0)
 		e.Code.Mem(wasm.I32Load, 2, 0)
+		if sig.Results().Len() != 0 {
+			typ, err := signature(sig)
+			if err != nil {
+				return err
+			}
+			id, ok := e.finalizerAdapters[reflectShape(typ)]
+			if !ok {
+				return fmt.Errorf("missing finalizer adapter for %s", sig)
+			}
+			e.Code.Op(wasm.If, wasm.I32)
+			if err := e.environment(c.Args[1:], func() error { return e.tableHandle(id) }); err != nil {
+				return err
+			}
+			e.Code.Op(wasm.Else)
+			e.i32(0)
+			e.Code.Op(wasm.End)
+		}
 	}
 	e.Code.Op(wasm.Call)
 	e.Code.Index(e.indices[fn.Pkg.Func("bindFinalizer")])
@@ -48,11 +116,11 @@ func (e *emitter) bindFinalizer(c *ssa.CallCommon, fn *ssa.Function) error {
 
 // Normally the conservative stack keeps references until function return.
 // When heap lifetimes are observable, clear dead reference registers after
-// their last use. Include all Phi inputs at merge points, which keeps them
-// live across loop back edges. A recover block has implicit predecessors,
-// so conservatively retain roots for functions containing defer.
+// their last use. Phi inputs remain live until the parallel edge copies.
+// A recover block has implicit predecessors, so keep references used in
+// that block pinned even on instructions without explicit panic edges.
 func (e *emitter) deadRoots(fn *ssa.Function) map[ssa.Instruction][]int {
-	if (e.finalize == nil && !e.observeHeap) || fn.Recover != nil || len(e.roots) == 0 || fn.Pkg != nil && fn.Pkg.Pkg.Path() == "runtime" {
+	if (e.finalize == nil && !e.observeHeap) || len(e.roots) == 0 || fn.Pkg != nil && fn.Pkg.Pkg.Path() == "runtime" {
 		return nil
 	}
 	refs := map[ssa.Value][]int{}
@@ -68,12 +136,31 @@ func (e *emitter) deadRoots(fn *ssa.Function) map[ssa.Instruction][]int {
 			}
 		}
 	}
-	// Keep pointer operands of uintptr conversions pinned in this frame.
-	// They can represent the storage behind a later unsafe call argument.
+	if fn.Recover != nil {
+		for _, ins := range fn.Recover.Instrs {
+			for _, op := range ins.Operands(nil) {
+				if op != nil && *op != nil {
+					delete(refs, *op)
+				}
+			}
+		}
+	}
+	// A pointer converted to uintptr in a call expression must survive
+	// through the call. Other uses (pointer arithmetic, assembly helpers)
+	// still conservatively pin the operand for the whole frame.
+	pins := map[ssa.Instruction][]ssa.Value{}
 	for _, b := range fn.Blocks {
 		for _, ins := range b.Instrs {
-			if c, ok := ins.(*ssa.Convert); ok && c.Type().Underlying() == types.Typ[types.Uintptr] {
-				delete(refs, c.X)
+			c, ok := ins.(*ssa.Convert)
+			if !ok || c.Type().Underlying() != types.Typ[types.Uintptr] || len(refs[c.X]) == 0 {
+				continue
+			}
+			for _, use := range *c.Referrers() {
+				if _, ok := use.(*ssa.Call); !ok {
+					delete(refs, c.X)
+					break
+				}
+				pins[use] = append(pins[use], c.X)
 			}
 		}
 	}
@@ -96,6 +183,15 @@ func (e *emitter) deadRoots(fn *ssa.Function) map[ssa.Instruction][]int {
 					}
 					delete(live, v)
 				}
+				for _, ptr := range pins[ins] {
+					if len(refs[ptr]) == 0 || live[ptr] {
+						continue
+					}
+					if record {
+						dead[ins] = append(dead[ins], refs[ptr]...)
+					}
+					live[ptr] = true
+				}
 				var ops [6]*ssa.Value
 				for _, op := range ins.Operands(ops[:0]) {
 					// Omitted operands (for example, the high index of
@@ -107,8 +203,15 @@ func (e *emitter) deadRoots(fn *ssa.Function) map[ssa.Instruction][]int {
 					if len(refs[v]) == 0 || live[v] {
 						continue
 					}
-					if _, phi := ins.(*ssa.Phi); record && !phi {
-						dead[ins] = append(dead[ins], refs[v]...)
+					if record {
+						// Phi destinations are already assigned by edge() in
+						// parallel. A loop-carried source can itself be one of
+						// those destinations, so do not erase the new value.
+						_, phi := ins.(*ssa.Phi)
+						prev, carried := v.(*ssa.Phi)
+						if !phi || !carried || prev.Block() != b {
+							dead[ins] = append(dead[ins], refs[v]...)
+						}
 					}
 					live[v] = true
 				}
@@ -119,8 +222,46 @@ func (e *emitter) deadRoots(fn *ssa.Function) map[ssa.Instruction][]int {
 			}
 		}
 		if record {
+			// The last use of a value may occur on just one successor.
+			// Drop it on the other edge even though no instruction in that
+			// block explicitly consumes it.
+			e.edgeDrops = make(map[[2]int][]int)
+			for _, b := range fn.Blocks {
+				if len(b.Succs) != 2 {
+					continue
+				}
+				for k, succ := range b.Succs {
+					var drops []int
+					for v := range liveIn[b.Succs[1-k].Index] {
+						if !liveIn[succ.Index][v] {
+							drops = append(drops, refs[v]...)
+						}
+					}
+					if len(drops) > 0 {
+						slices.Sort(drops)
+						e.edgeDrops[[2]int{b.Index, succ.Index}] = drops
+					}
+				}
+			}
 			return dead
 		}
 		record = !changed
+	}
+}
+
+// A direct callee mirrors its parameters before its first allocation.
+// Release dead pointer arguments in the calling frame at that boundary,
+// so a callee dropping its last reference can collect the object. Keep
+// the Wasm locals intact until return because a suspension retries the call.
+func (e *emitter) transferRoots(call *ssa.Call) {
+	for _, id := range e.dead[call] {
+		for _, v := range call.Call.Args {
+			if x, ok := e.locals[v]; ok && x == id {
+				e.local(wasm.LocalGet, e.frame)
+				e.i32(0)
+				e.Code.Mem(wasm.I32Store, 2, e.roots[id])
+				break
+			}
+		}
 	}
 }

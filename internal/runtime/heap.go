@@ -11,10 +11,14 @@ func addCounter(addr, n uint32) {
 }
 
 func initHeap(staticEnd uint32) {
-	if staticEnd < heapStatic || staticEnd > heapMax-heapStack || staticEnd&7 != 0 {
+	initHeapLayout(staticEnd, staticEnd, heapStack)
+}
+
+func initHeapLayout(staticEnd, globalsEnd, stackSize uint32) {
+	if globalsEnd < heapStatic || globalsEnd > staticEnd || stackSize > heapMax || staticEnd > heapMax-stackSize || staticEnd&7 != 0 {
 		trap()
 	}
-	base := staticEnd + heapStack
+	base := staticEnd + stackSize
 	if !heapEnsure(base) {
 		trap()
 	}
@@ -23,9 +27,12 @@ func initHeap(staticEnd uint32) {
 	store(heapEnd, base)
 	store(heapBudget, heapPage)
 	store(heapGCPercent, 100)
+	store(profileRate, 512<<10)
 	store(heapLimit, 0xffffffff)
 	store(heapLimit+4, 0x7fffffff)
-	store(shadowLimit, heapStack)
+	store(shadowLimit, stackSize)
+	store(shadowCapacity, stackSize)
+	store(staticRoots, globalsEnd)
 }
 
 func heapEnsure(end uint32) bool {
@@ -37,15 +44,16 @@ func heapEnsure(end uint32) bool {
 	return need <= have || grow(need-have) >= 0
 }
 
-// Each block has an aligned byte size (including this header) plus two flag
+// Each block has an aligned byte size (including this header) plus three flag
 // bits at offset 0. Offset 4 is a link in the free list or the mark worklist.
 // A scratch index above heapEnd reserves one word per physical block. The
 // collector can always build its index, even when memory.grow has failed.
 func alloc(n uint32) uint32 {
-	if n > heapMax-heapHeader-7 {
+	extra := profileFooter()
+	if n > heapMax-heapHeader-7-extra {
 		trap()
 	}
-	size := (n + heapHeader + 7) &^ 7
+	size := (n + heapHeader + extra + 7) &^ 7
 	if size < heapMinBlock {
 		size = heapMinBlock
 	}
@@ -69,6 +77,9 @@ func alloc(n uint32) uint32 {
 			addCounter(heapMallocs, 1)
 			store(block, span|heapUsed)
 			zero(block+heapHeader, span-heapHeader)
+			if extra != 0 {
+				sampleAlloc(block+span-4, n)
+			}
 			return block + heapHeader
 		}
 		if collected {
@@ -79,29 +90,90 @@ func alloc(n uint32) uint32 {
 	}
 }
 
-// First fit. If a split would exhaust the scratch index, consume the full
+// Scalar backing arrays are never a source of Go pointers. Their
+// contents (for example Unicode ranges) can look like interior addresses.
+func allocRaw(n uint32) uint32 {
+	p := alloc(n)
+	store(p-heapHeader, load(p-heapHeader)|heapNoScan)
+	return p
+}
+
+// Keep one chain per small size, plus a final first-fit chain for large
+// spans. Only the first block in a chain has a link to the next size
+// class. It lives in the unused payload, not in the allocated header.
+// The number of classes is bounded independently of the number of holes.
+const largeSpan = 256
+
+func insertFree(block, size uint32) {
+	store(block, size)
+	link := uint32(heapFree)
+	for load(link) != 0 {
+		first := load(link)
+		n := load(first)
+		if n == size || n >= largeSpan && size >= largeSpan {
+			store(block+4, first)
+			store(block+8, load(first+8))
+			store(link, block)
+			return
+		}
+		if n > size {
+			break
+		}
+		link = first + 8
+	}
+	store(block+4, 0)
+	store(block+8, load(link))
+	store(link, block)
+}
+
+func takeFree(size uint32, split bool) uint32 {
+	class := uint32(heapFree)
+	for load(class) != 0 {
+		first := load(class)
+		if load(first) < size && load(first) < largeSpan {
+			class = first + 8
+			continue
+		}
+		link := class
+		for load(link) != 0 {
+			block := load(link)
+			span := load(block)
+			if span >= size {
+				next := load(block + 4)
+				if link == class {
+					if next != 0 {
+						store(next+8, load(first+8))
+					} else {
+						next = load(first + 8)
+					}
+				}
+				store(link, next)
+				if span-size >= heapMinBlock && split {
+					store(block, size)
+					insertFree(block+size, span-size)
+					store(heapCount, load(heapCount)+1)
+				}
+				return block
+			}
+			link = block + 4
+		}
+		class = first + 8
+	}
+	// Splitting and removing cannot grow any hole between sweeps.
+	store(heapFreeLimit, size-1)
+	return 0
+}
+
+// If a split would exhaust the scratch index, consume the full
 // free block. A failed bump allocation leaves all metadata untouched.
 func heapReserve(size uint32) uint32 {
 	end := load(heapEnd)
 	count := load(heapCount)
 	indexBytes := (count + 1) * 4
-	link := uint32(heapFree)
-	for load(link) != 0 {
-		block := load(link)
-		span := load(block)
-		if span >= size {
-			next := load(block + 4)
-			if span-size >= heapMinBlock && end+indexBytes <= pages()*heapPage {
-				store(block, size)
-				store(block+size, span-size)
-				store(block+size+4, next)
-				next = block + size
-				store(heapCount, count+1)
-			}
-			store(link, next)
+	if size <= load(heapFreeLimit) {
+		if block := takeFree(size, end+indexBytes <= pages()*heapPage); block != 0 {
 			return block
 		}
-		link = block + 4
 	}
 	if !heapEnsure(end + size + indexBytes) {
 		return 0
@@ -112,10 +184,25 @@ func heapReserve(size uint32) uint32 {
 	return end
 }
 
-// The index contains every block start in address order. Find the last
-// header at or below ptr so references to fields and subslices keep their
-// entire backing allocation alive.
+// Reuse the scratch area for a denser lookup table while marking heaps
+// of many small objects. Each entry points to the block containing the
+// start of a 128-byte interval. The low bit on the first entry tags the
+// format. Even the smallest blocks occupy 16 bytes, bounding the scan.
+const ownerSpan = 128
+
 func heapOwner(index, ptr uint32) uint32 {
+	if load(index)&1 != 0 {
+		slot := (ptr - load(heapBase)) / ownerSpan
+		p := load(index+slot*4) &^ 1
+		for {
+			next := p + (load(p) &^ 7)
+			if next > ptr {
+				return p
+			}
+			p = next
+		}
+	}
+	// Sparse heaps retain the per-block index for binary search.
 	lo := uint32(0)
 	hi := load(heapCount)
 	for lo < hi {
@@ -136,11 +223,17 @@ func heapScan(begin, end, pending uint32) uint32 {
 	top := load(heapEnd)
 	for p := begin; p < end; p += 4 {
 		ptr := load(p)
-		if ptr >= base+heapHeader && ptr < top {
+		// A self-reference cannot make a block reachable. In particular,
+		// makeSlice's header points into its own storage, which otherwise
+		// permanently pins an unreachable finalizer on SliceData/StringData.
+		if ptr >= base+heapHeader && ptr < top && (ptr < begin || ptr >= end) {
 			block := heapOwner(top, ptr)
 			header := load(block)
-			if ptr >= block+heapHeader && header&7 == heapUsed {
+			if ptr >= block+heapHeader && header&(heapUsed|heapMarked) == heapUsed {
 				store(block, header|heapMarked)
+				if header&heapNoScan != 0 {
+					continue
+				}
 				store(block+4, pending)
 				pending = block
 			}
@@ -156,12 +249,29 @@ func collect() {
 	if roots < heapStatic || roots > base {
 		trap()
 	}
-	index := top
-	for p := base; p < top; p += load(p) &^ 7 {
-		store(index, p)
-		index += 4
+	// Stay within the existing one-word-per-block scratch reservation.
+	count := load(heapCount)
+	dense := count >= 256 && (top-base+ownerSpan-1)/ownerSpan <= count
+	if dense {
+		index, boundary := top, base
+		for p := base; p < top; {
+			next := p + (load(p) &^ 7)
+			for boundary < next {
+				store(index, p)
+				index += 4
+				boundary += ownerSpan
+			}
+			p = next
+		}
+		store(top, base|1)
+	} else {
+		heapIndexBlocks(base, top)
 	}
-	pending := heapScan(heapStatic, roots, 0)
+	// The immutable zero/literal pool between globals and frames
+	// cannot point at heap storage. Incidental words in long literals
+	// can otherwise retain entire backing arrays.
+	pending := heapScan(heapStatic, load(staticRoots), 0)
+	pending = heapScan(base-load(shadowCapacity), roots, pending)
 	// Keep cleanup closures and arguments strong, even if they retain
 	// their subject. The subject itself is stored complemented.
 	pending = heapScan(cleanupHead, cleanupHead+4, pending)
@@ -179,26 +289,41 @@ func collect() {
 			store(f+4, 0)
 		}
 	}
+	if dense {
+		heapIndexBlocks(base, top)
+	}
 	heapSweep(top)
 }
 
+func heapIndexBlocks(base, top uint32) {
+	index := top
+	for p := base; p < top; p += load(p) &^ 7 {
+		store(index, p)
+		index += 4
+	}
+}
+
 // Sweep backwards using the scratch index. Trim a free suffix, coalesce
-// neighboring holes, and rebuild a free list in increasing address order.
+// neighboring holes, and rebuild the size classes in address order.
 func heapSweep(index uint32) {
 	end := index
 	freed := load(heapFreed)
-	var head, live, holes, bytes uint32
+	var head, live, holes, bytes, largest uint32
+	store(heapFree, 0)
 	for i := load(heapCount); i != 0; i-- {
 		block := load(index + (i-1)*4)
 		header := load(block)
 		size := header &^ 7
 		if header&heapMarked != 0 {
-			store(block, size|heapUsed)
+			store(block, header&^heapMarked)
 			live++
 			bytes += size
 			continue
 		}
 		if header&heapUsed != 0 {
+			if load(profileBase) != 0 {
+				sampleFree(block + size - 4)
+			}
 			freed++
 		}
 		if block+size == end {
@@ -207,16 +332,22 @@ func heapSweep(index uint32) {
 		}
 		if block+size == head {
 			size += load(head)
-			head = load(head + 4)
 			holes--
+		} else if head != 0 {
+			insertFree(head, load(head))
+		}
+		if size > largest {
+			largest = size
 		}
 		store(block, size)
-		store(block+4, head)
 		head = block
 		holes++
 	}
 	store(heapEnd, end)
-	store(heapFree, head)
+	if head != 0 {
+		insertFree(head, load(head))
+	}
+	store(heapFreeLimit, largest)
 	store(heapCount, live+holes)
 	store(heapCycles, load(heapCycles)+1)
 	store(heapLive, live)
@@ -255,13 +386,14 @@ func heapSweep(index uint32) {
 // finalizers, so A -> B finalizes A first and cycles remain conservative.
 // A queued subject stays alive even if another GC precedes dispatch.
 func heapFinalizers(top uint32) {
-	table := load(finalizerHead)
+	meta := load(finalizerHead)
+	table, count := load(meta), load(meta+4)
 	pending := heapScan(finalizerHead, finalizerHead+4, 0)
-	for i := uint32(0); i < finalizerBuckets; i++ {
+	for i := uint32(0); i < count; i++ {
 		for f := load(table + 4*i); f != 0; f = load(f) {
 			ptr := ^load(f + 4)
 			block := heapOwner(top, ptr)
-			if load(block)&heapMarked == 0 {
+			if load(block)&(heapMarked|heapNoScan) == 0 {
 				pending = heapScan(block+heapHeader, block+(load(block)&^7), pending)
 			}
 		}
@@ -270,7 +402,7 @@ func heapFinalizers(top uint32) {
 		block := pending
 		pending = heapScan(block+heapHeader, block+(load(block)&^7), load(block+4))
 	}
-	for i := uint32(0); i < finalizerBuckets; i++ {
+	for i := uint32(0); i < count; i++ {
 		for f := load(table + 4*i); f != 0; f = load(f) {
 			ptr := ^load(f + 4)
 			block := heapOwner(top, ptr)

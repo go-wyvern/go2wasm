@@ -41,6 +41,9 @@ func drainGoexit() {
 	}
 }
 
+// A standalone module has no installed toolchain or host source tree.
+func GOROOT() string { return "" }
+
 func Version() string { return "go2wasm go1.26" }
 
 // The portable heap has no spans, size classes, background GC or OS stacks.
@@ -74,8 +77,11 @@ func ReadMemStats(m *MemStats) {
 	m.HeapObjects = m.Mallocs - m.Frees
 	m.HeapSys = m.Sys - uint64(word(heapBase))
 	m.HeapIdle = m.HeapSys - m.HeapInuse
-	m.StackSys = heapStack
-	m.StackInuse = uint64(word(heapShadow)) - (uint64(word(heapBase)) - heapStack)
+	m.StackSys = uint64(word(shadowCapacity))
+	if m.StackSys == 0 {
+		m.StackSys = heapStack
+	} // Hosts built before variable shadow reservations.
+	m.StackInuse = uint64(word(heapShadow)) - (uint64(word(heapBase)) - m.StackSys)
 	m.OtherSys = m.Sys - m.HeapSys - m.StackSys
 	m.LastGC = uint64(word(heapLastGC)) | uint64(word(heapLastGC+4))<<32
 	m.NumGC = word(heapCycles)
@@ -235,7 +241,31 @@ type finalizer struct {
 	fn    func(unsafe.Pointer)
 }
 
-type finalizerTable [finalizerBuckets]*finalizer
+// Grow by load factor. The collector reads the slice's base and length
+// directly from the first two words during the weak-reference pass.
+type finalizerTable struct {
+	buckets []*finalizer
+	count   int
+}
+
+func finalizerIndex(obj uintptr, n int) int {
+	k := obj >> 3
+	return int((k ^ k>>8 ^ k>>16) & uintptr(n-1))
+}
+
+func (t *finalizerTable) grow() {
+	dst := make([]*finalizer, 2*len(t.buckets))
+	for _, f := range t.buckets {
+		for f != nil {
+			next := f.next
+			i := finalizerIndex(^f.weak, len(dst))
+			f.next = dst[i]
+			dst[i] = f
+			f = next
+		}
+	}
+	t.buckets = dst
+}
 
 func bindFinalizer(obj unsafe.Pointer, fn func(unsafe.Pointer)) {
 	if uintptr(obj) < uintptr(word(heapBase)+heapHeader) || uintptr(obj) >= uintptr(word(heapEnd)) {
@@ -248,10 +278,13 @@ func bindFinalizer(obj unsafe.Pointer, fn func(unsafe.Pointer)) {
 		if fn == nil {
 			return
 		}
-		*root = new(finalizerTable)
+		*root = &finalizerTable{buckets: make([]*finalizer, finalizerBuckets)}
 	}
-	key := uintptr(obj) >> 3
-	head := &(*root)[(key^key>>8^key>>16)&(finalizerBuckets-1)]
+	table := *root
+	if fn != nil && table.count >= len(table.buckets)*2 {
+		table.grow()
+	}
+	head := &table.buckets[finalizerIndex(uintptr(obj), len(table.buckets))]
 	link := head
 	for f := *head; f != nil; f = f.next {
 		if f.weak == ^uintptr(obj) && f.ready == nil {
@@ -259,6 +292,7 @@ func bindFinalizer(obj unsafe.Pointer, fn func(unsafe.Pointer)) {
 				panic("runtime.SetFinalizer: finalizer already set")
 			}
 			*link = f.next
+			table.count--
 			return
 		}
 		link = &f.next
@@ -266,6 +300,7 @@ func bindFinalizer(obj unsafe.Pointer, fn func(unsafe.Pointer)) {
 	if fn != nil {
 		f := &finalizer{next: *head, weak: ^uintptr(obj), fn: fn}
 		*head = f
+		table.count++
 	}
 }
 
@@ -277,9 +312,9 @@ func runFinalizers() {
 	if table == nil {
 		return
 	}
-	for i := 0; i < finalizerBuckets; i++ {
+	for i := 0; i < len(table.buckets); i++ {
 		for {
-			link := &table[i]
+			link := &table.buckets[i]
 			for *link != nil && (*link).ready == nil {
 				link = &(*link).next
 			}
@@ -288,6 +323,7 @@ func runFinalizers() {
 			}
 			f := *link
 			*link = f.next
+			table.count--
 			go f.fn(f.ready)
 			if word(104) == 0 {
 				Gosched()
@@ -366,4 +402,60 @@ func GC() {
 		Gosched()
 	}
 	forceCollect()
+}
+
+// The emitter maps this variable to the shared allocation interval.
+var MemProfileRate int
+
+type StackRecord struct{ Stack0 [32]uintptr }
+
+func (r *StackRecord) Stack() []uintptr {
+	n := 0
+	for n < len(r.Stack0) && r.Stack0[n] != 0 {
+		n++
+	}
+	return r.Stack0[:n]
+}
+
+// The scalar profiler updates these four counters directly. Keep the
+// wasm32 layout in sync with profile.go.
+type MemProfileRecord struct {
+	AllocBytes, FreeBytes, AllocObjects, FreeObjects int64
+	Stack0                                           [32]uintptr
+}
+
+func (r *MemProfileRecord) InUseBytes() int64   { return r.AllocBytes - r.FreeBytes }
+func (r *MemProfileRecord) InUseObjects() int64 { return r.AllocObjects - r.FreeObjects }
+func (r *MemProfileRecord) Stack() []uintptr {
+	return (*StackRecord)(unsafe.Pointer(&r.Stack0)).Stack()
+}
+
+func MemProfile(p []MemProfileRecord, inuseZero bool) (int, bool) {
+	base := uintptr(word(profileBase))
+	if base == 0 {
+		return 0, true
+	}
+	// A profile read must not sample its own result copies. No scheduling
+	// point occurs during the count and fill passes.
+	prev := MemProfileRate
+	MemProfileRate = 0
+	n := 0
+	for pass := 0; pass < 2; pass++ {
+		n = 0
+		for i := uintptr(0); i < profileSlots; i++ {
+			r := (*MemProfileRecord)(unsafe.Pointer(base + i*profileStride))
+			if r.AllocObjects == 0 || !inuseZero && r.AllocObjects == r.FreeObjects {
+				continue
+			}
+			if pass != 0 {
+				p[n] = *r
+			}
+			n++
+		}
+		if n > len(p) {
+			break
+		}
+	}
+	MemProfileRate = prev
+	return n, n <= len(p)
 }

@@ -7,6 +7,9 @@ import _ "embed"
 // Layout shared by the compiler and the embedded runtime. These offsets
 // are internal diagnostics, not a versioned application ABI.
 const (
+	ProfileBase      = profileBase
+	ProfileRate      = profileRate
+	ProfileBytes     = profileBytes
 	TraceHead        = traceHead
 	TraceFault       = 180
 	TraceFaultModule = 184
@@ -91,6 +94,9 @@ func PublicSources() map[string][]byte {
 	return files
 }
 
+//go:embed profile.go
+var profile []byte
+
 //go:embed heap.go
 var heap []byte
 
@@ -114,6 +120,7 @@ func trap()
 func Sources() map[string][]byte {
 	return map[string][]byte{
 		"heap.go":       heap,
+		"profile.go":    profile,
 		"layout.go":     layout,
 		"fault.go":      faults,
 		"slices.go":     slices,

@@ -4,6 +4,7 @@ package frontend
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -14,6 +15,7 @@ import (
 	"github.com/go-wyvern/go2wasm/internal/abi"
 	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/stdlib"
+	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ast/astutil"
 	"golang.org/x/tools/go/ssa"
 )
@@ -216,6 +218,18 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 	info := newInfo()
 	conf := types.Config{Sizes: abi.Sizes, Importer: i}
 	pkg, err := conf.Check(path, fset, files, info)
+	if err != nil && !runtime {
+		// Only the implementation-defined print builtins accept untyped
+		// integers wider than int. Do not relax assignment/argument rules.
+		info = newInfo()
+		probe := conf
+		probe.Error = func(error) {}
+		partial, _ := probe.Check(path, fset, files, info)
+		if widenPrint(fset, partial, files, info) {
+			info = newInfo()
+			pkg, err = conf.Check(path, fset, files, info)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -385,7 +399,7 @@ func (d declarations) expr(t types.Type) (string, error) {
 	if g, ok := t.(interface{ TypeParams() *types.TypeParamList }); ok && g.TypeParams().Len() > 0 {
 		return "", fmt.Errorf("unsupported generic host type %s", t)
 	}
-	if abi.Size(t) < 0 {
+	if n := abi.Size(t); n < 0 || n > wasm.LinkedMemoryPages*wasm.PageSize {
 		return "", fmt.Errorf("invalid or oversized wasm32 type %s", t)
 	}
 	switch u := t.(type) {
@@ -473,6 +487,54 @@ func (d declarations) expr(t types.Type) (string, error) {
 		return "func" + sig, err
 	}
 	return "", fmt.Errorf("unsupported host type %s", t)
+}
+
+// Resolve each constant in the lexical scope of its call, without the
+// implicit int conversion applied to a variadic builtin argument.
+func widenPrint(fset *token.FileSet, pkg *types.Package, files []*ast.File, info *types.Info) bool {
+	changed := false
+	for _, file := range files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			id, _ := ast.Unparen(call.Fun).(*ast.Ident)
+			b, ok := info.Uses[id].(*types.Builtin)
+			if !ok || b.Name() != "print" && b.Name() != "println" {
+				return true
+			}
+			for i, arg := range call.Args {
+				expr := &types.Info{Types: make(map[ast.Expr]types.TypeAndValue)}
+				if types.CheckExpr(fset, pkg, arg.Pos(), arg, expr) != nil {
+					continue
+				}
+				tv := expr.Types[arg]
+				if tv.Type != types.Typ[types.UntypedInt] || tv.Value == nil {
+					continue
+				}
+				name := "int64"
+				if x, ok := constant.Int64Val(tv.Value); ok {
+					if x == int64(int32(x)) {
+						continue
+					}
+				} else if _, ok := constant.Uint64Val(tv.Value); ok {
+					name = "uint64"
+				} else {
+					continue
+				}
+				if scope := pkg.Scope().Innermost(arg.Pos()); scope != nil {
+					if _, obj := scope.LookupParent(name, arg.Pos()); obj != types.Universe.Lookup(name) {
+						continue
+					}
+				}
+				call.Args[i] = &ast.CallExpr{Fun: &ast.Ident{Name: name, NamePos: arg.Pos()}, Lparen: arg.Pos(), Args: []ast.Expr{arg}, Rparen: arg.End() - 1}
+				changed = true
+			}
+			return true
+		})
+	}
+	return changed
 }
 
 // Lower only references resolved to the two universe builtins. Keep the

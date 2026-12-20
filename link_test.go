@@ -1440,3 +1440,62 @@ func TestLinkConsole(t *testing.T) {
 		t.Fatalf("got %q, want %q", out.String(), want)
 	}
 }
+
+// Repeated handoffs should reuse saved frames after a task resumes.
+// Recursion at alternating depths also exercises different spare lists.
+func TestLinkChannelFrameReuse(t *testing.T) {
+	e := New()
+	host, err := e.CompileHost(files(`package host
+func Identity(x int) int { return x }`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := e.CompileGuest(files(`package main
+import ("runtime";"host")
+func send(c chan int, n, depth int) {
+    if depth > 0 { send(c,n,depth-1); return }
+    c <- host.Identity(n)
+}
+func Check() bool {
+    ch := make(chan int)
+    go func(){
+        for i:=0; i<512; i++ { send(ch,i,i%3) }
+    }()
+    for i:=0;i<512;i++ {
+        if i%47==0 {runtime.GC()}
+        if <-ch!=i {return false}
+    }
+    return true
+}
+func Reuse() bool {
+    ch := make(chan int)
+    go func(){
+        for i:=0; i<512; i++ { send(ch,i,2) }
+    }()
+    var m runtime.MemStats
+    runtime.ReadMemStats(&m)
+    before := m.Mallocs
+    for i:=0; i<512; i++ {
+        if <-ch != i {return false}
+    }
+    runtime.ReadMemStats(&m)
+    // A stable call chain needs only the initial frames and wait record.
+    return m.Mallocs-before < 16
+}
+var words = []int{7}
+func change() int {words=[]int{9}; return 0}
+func get(i int) byte { var z [512]byte; return z[i] }
+func Values() bool {
+    var z [512]byte
+    z[33]=42
+    _ = new([512]byte)
+    return get(33)==0 && z[33]==42 && words[change()]==7 && words[0]==9
+}`), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := loadGuest(t, openHost(t, host), guest)
+	checkCall(t, g, "Check", 1)
+	checkCall(t, g, "Values", 1)
+	checkCall(t, g, "Reuse", 1)
+}

@@ -71,6 +71,10 @@ func Encode(m Module) []byte {
 	functions.Index(len(m.Functions))
 	bodies.Index(len(m.Functions))
 	guest := m.ImportFrom != ""
+	maximum := MaxMemoryPages
+	if len(m.Contract) != 0 {
+		maximum = LinkedMemoryPages
+	}
 	if guest {
 		count := len(m.Imports) + 1 // memory
 		if m.TableSize > 0 {
@@ -87,7 +91,7 @@ func Encode(m Module) []byte {
 		imports.vector([]byte(m.ImportFrom))
 		imports.vector([]byte(MemoryName))
 		imports.Op(2)
-		imports.limits(max(1, m.MemoryPages), MaxMemoryPages)
+		imports.limits(max(1, m.MemoryPages), maximum)
 		if m.TableSize > 0 {
 			imports.vector([]byte(m.ImportFrom))
 			imports.vector([]byte(TableName))
@@ -134,7 +138,7 @@ func Encode(m Module) []byte {
 	if guest || m.MemoryPages > 0 {
 		if !guest {
 			memory := Buf{1}
-			memory.limits(m.MemoryPages, MaxMemoryPages)
+			memory.limits(m.MemoryPages, maximum)
 			mod.section(5, memory)
 		}
 		names.vector([]byte(MemoryName))

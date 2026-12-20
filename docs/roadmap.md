@@ -80,7 +80,13 @@ The [compatibility report](compatibility.md) separates import coverage, exported
 
 ### Task exit, cancellation and reflected channels
 
-Added `log`, `context`, `runtime/debug`, `runtime.Goexit`, `reflect.MakeChan` and `reflect.Select`. Across 14 Go 1.26.0 test directories, 909 / 946 run fixtures and 453 / 476 compile-only fixtures passed. Library examples matched 537 / 558 expected outputs. Open work includes heap profiling, object lifetimes, finalizers, concurrency stress tests and missing imports.
+Added `log`, `context`, `runtime/debug`, `runtime.Goexit`, `reflect.MakeChan` and `reflect.Select`.
+
+### Recursion, memory management and concurrency stress tests
+
+The offline bundle adds 13 public packages. The runtime drops dead roots earlier, indexes dense heaps, groups free blocks by size and reuses saved frames. It supports deeper recursion, finalizer resurrection and bounded heap sampling.
+
+[Go 1.26.0 results](compatibility.md) include 944 / 946 run fixtures, 454 / 476 compile-only fixtures and 584 / 610 library examples passing. The remaining run fixtures need an explicitly supplied Go source tree or JavaScript host bridge.
 
 ### Future performance work
 

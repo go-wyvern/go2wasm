@@ -95,7 +95,7 @@ func SliceOf(t Type) Type {
 }
 func ArrayOf(n int, t Type) Type {
 	u := t.(*rtype)
-	if n < 0 || uint64(n)*uint64(u.size) > 256<<20 {
+	if n < 0 || uint64(n)*uint64(u.size) > 1<<30 {
 		panic("reflect: array exceeds wasm32 allocation limit")
 	}
 	return internType(&rtype{kind: Array, elem: u, n: n, text: "[" + strconv.Itoa(n) + "]" + u.text, size: uintptr(n) * u.size, align: u.align, flags: 1 | u.flags&2})
@@ -140,7 +140,7 @@ func StructOf(fields []StructField) Type {
 		t.align = max(t.align, u.align)
 		off := (t.size + uintptr(u.align) - 1) &^ uintptr(u.align-1)
 		t.size = off + u.size
-		if t.size > 256<<20 {
+		if t.size > 1<<30 {
 			panic("reflect: struct exceeds wasm32 allocation limit")
 		}
 		t.fields = append(t.fields, field{f.Name, u, f.Tag, f.PkgPath, off, f.Anonymous})

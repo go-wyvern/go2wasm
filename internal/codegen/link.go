@@ -130,6 +130,16 @@ const (
 	tableBase = 1
 )
 
+// Self-recursive entry packages can build up many live shadow frames.
+// Reserve extra room for these modules without inflating small scripts.
+// This does not change the Wasm engine's own call stack limit.
+func (p *program) shadowBytes() int {
+	if p.recursive && p.hostPath == "" {
+		return 4 * runtime.ShadowBytes
+	}
+	return runtime.ShadowBytes
+}
+
 // start installs callbacks before init can pass them across modules. The
 // host's attach operation publishes the static root before any guest code.
 func (p *program) start(m *wasm.Module, end int, memory bool) {
@@ -146,8 +156,15 @@ func (p *program) start(m *wasm.Module, end int, memory bool) {
 			e.helper("attach")
 			e.Code.Op(wasm.GlobalSet, tableBase, wasm.GlobalSet, dataBase)
 		} else {
-			m.MemoryPages = (end + runtime.ShadowBytes + wasm.PageSize - 1) / wasm.PageSize
-			e.helper("initHeap")
+			m.MemoryPages = (end + p.shadowBytes() + wasm.PageSize - 1) / wasm.PageSize
+			e.i32(p.globalsEnd)
+			e.i32(p.shadowBytes())
+			e.helper("initHeapLayout")
+			if p.profileAddr != 0 {
+				e.i32(runtime.ProfileBase)
+				e.i32(p.profileAddr)
+				e.Code.Mem(wasm.I32Store, 2, 0)
+			}
 		}
 	}
 	if p.consoleAddr != 0 && !p.guest && p.hostPath != "" {

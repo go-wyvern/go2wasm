@@ -27,8 +27,10 @@ type Module struct {
 
 const (
 	PageSize       = 64 << 10
-	MaxMemoryPages = 4096 // 256 MiB
-	MemoryName     = "memory"
-	TableName      = "__indirect_function_table"
-	ContractName   = "go2wasm.link"
+	MaxMemoryPages = 16384 // 1 GiB
+	// ABI v4 guests require hosts with a maximum of 256 MiB.
+	LinkedMemoryPages = 4096
+	MemoryName        = "memory"
+	TableName         = "__indirect_function_table"
+	ContractName      = "go2wasm.link"
 )

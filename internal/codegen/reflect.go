@@ -224,7 +224,7 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 	t = types.Unalias(t)
 	boxed = boxed || e.reflectedValues[t] && !types.IsInterface(t)
 	if ptr, ok := t.(*types.Pointer); ok && e.wantPointers {
-		if named, ok := types.Unalias(ptr.Elem()).(*types.Named); ok && named.Obj().Pkg() == e.root.Pkg && e.reflectedValues[named] && !types.IsInterface(named) {
+		if named, ok := types.Unalias(ptr.Elem()).(*types.Named); ok && e.reflectedValues[named] && !types.IsInterface(named) {
 			boxed = true
 		}
 	}
@@ -445,23 +445,36 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 // become interface receivers through reflect.Value.Interface, even when
 // there is no direct SSA MakeInterface for the element itself.
 func (p *program) retainReflected(t types.Type, add func(*ssa.Function)) {
-	t = types.Unalias(t)
-	if p.reflectedValues[t] || types.IsInterface(t) {
-		return
-	}
-	// Do not pull an entire dependency graph into the callback table.
-	// Direct boxes of library values are handled at the MakeInterface site.
-	receiver := t
-	if ptr, ok := t.(*types.Pointer); ok {
+	// Restrict roots, not their exported children. Direct boxes of library
+	// values already emit descriptors at the MakeInterface site.
+	receiver := types.Unalias(t)
+	if ptr, ok := receiver.(*types.Pointer); ok {
 		receiver = types.Unalias(ptr.Elem())
 	}
 	if n, ok := receiver.(*types.Named); ok && n.Obj().Pkg() != p.root.Pkg {
 		return
 	}
+	p.retainReflectedChild(t, add)
+}
+
+func (p *program) retainReflectedChild(t types.Type, add func(*ssa.Function)) {
+	t = types.Unalias(t)
+	if p.reflectedValues[t] || types.IsInterface(t) {
+		return
+	}
+	if p.guest {
+		receiver := t
+		if ptr, ok := t.(*types.Pointer); ok {
+			receiver = types.Unalias(ptr.Elem())
+		}
+		if n, ok := receiver.(*types.Named); ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == p.hostPath {
+			return
+		}
+	}
 	p.reflectedValues[t] = true
 	// A pointer produced by reflect.New or Addr can invoke both value
 	// and pointer methods, including synthetic receiver wrappers.
-	if n, ok := t.(*types.Named); ok && n.Obj().Pkg() == p.root.Pkg {
+	if n, ok := t.(*types.Named); ok {
 		for _, sel := range p.interfaceMethods(types.NewPointer(n)) {
 			add(p.root.Prog.MethodValue(sel))
 		}
@@ -475,17 +488,17 @@ func (p *program) retainReflected(t types.Type, add func(*ssa.Function)) {
 	case *types.Struct:
 		for i := range u.NumFields() {
 			if u.Field(i).Exported() {
-				p.retainReflected(u.Field(i).Type(), add)
+				p.retainReflectedChild(u.Field(i).Type(), add)
 			}
 		}
 	case *types.Pointer:
-		p.retainReflected(u.Elem(), add)
+		p.retainReflectedChild(u.Elem(), add)
 	case *types.Array:
-		p.retainReflected(u.Elem(), add)
+		p.retainReflectedChild(u.Elem(), add)
 	case *types.Slice:
-		p.retainReflected(u.Elem(), add)
+		p.retainReflectedChild(u.Elem(), add)
 	case *types.Map:
-		p.retainReflected(u.Key(), add)
-		p.retainReflected(u.Elem(), add)
+		p.retainReflectedChild(u.Key(), add)
+		p.retainReflectedChild(u.Elem(), add)
 	}
 }

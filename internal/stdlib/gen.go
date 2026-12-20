@@ -22,58 +22,71 @@ import (
 // Explicit lists keep architecture-specific files and the system runtime
 // out of the bundle. The originals remain available in the pinned GOROOT.
 var packages = map[string]string{
-	"runtime/debug":        "mod",
-	"encoding/csv":         "reader writer",
-	"encoding/pem":         "pem",
-	"go/version":           "version",
-	"hash":                 "hash",
-	"hash/adler32":         "adler32",
-	"hash/crc64":           "crc64",
-	"hash/fnv":             "fnv",
-	"internal/gover":       "gover",
-	"regexp":               "backtrack exec onepass regexp",
-	"regexp/syntax":        "compile op_string parse perl_groups prog regexp simplify",
-	"text/scanner":         "scanner",
-	"text/tabwriter":       "tabwriter",
-	"time":                 "time format format_rfc3339 zoneinfo zoneinfo_read tzdata/tzdata tzdata/zzipdata",
-	"internal/oserror":     "errors",
-	"io/fs":                "fs stat readdir readfile walk sub glob format readlink",
-	"os":                   "types env",
-	"cmp":                  "cmp",
-	"container/list":       "list",
-	"container/ring":       "ring",
-	"container/heap":       "heap",
-	"context":              "context",
-	"log":                  "log",
-	"runtime/trace":        "annotation",
-	"math/rand":            "rand rng normal exp zipf",
-	"flag":                 "flag",
-	"encoding":             "encoding",
-	"encoding/base32":      "base32",
-	"encoding/base64":      "base64",
-	"encoding/ascii85":     "ascii85",
-	"encoding/binary":      "binary native_endian_little varint",
-	"encoding/hex":         "hex",
-	"errors":               "errors join wrap",
-	"internal/bytealg":     "bytealg compare_generic count_generic equal_generic indexbyte_generic lastindexbyte_generic",
-	"internal/byteorder":   "byteorder",
-	"internal/stringslite": "strings",
-	"internal/strconv":     "atob atoc atof atofeisel atoi ctoa decimal deps ftoa ftoadbox ftoafixed itoa math pow10tab",
-	"io":                   "io multi pipe",
-	"maps":                 "iter maps",
-	"math/cmplx":           "abs asin conj exp isinf isnan log phase polar pow rect sin sqrt tan",
-	"path":                 "match path",
-	"slices":               "iter slices sort zsortanyfunc zsortordered",
-	"sort":                 "search sort slice zsortinterface zsortfunc",
-	"strconv":              "bytealg isprint number quote",
-	"strings":              "builder clone compare iter reader replace search strings",
-	"bytes":                "buffer bytes iter reader",
-	"bufio":                "bufio scan",
-	"sync":                 "oncefunc",
-	"sync/atomic":          "type",
-	"unicode":              "casetables digit graphic letter tables",
-	"unicode/utf16":        "utf16",
-	"unicode/utf8":         "utf8",
+	"encoding/json":            "decode encode fold indent scanner stream tables tags",
+	"encoding/xml":             "marshal read typeinfo xml",
+	"runtime/debug":            "mod",
+	"encoding/csv":             "reader writer",
+	"encoding/pem":             "pem",
+	"go/version":               "version",
+	"hash":                     "hash",
+	"hash/adler32":             "adler32",
+	"hash/crc64":               "crc64",
+	"hash/fnv":                 "fnv",
+	"internal/gover":           "gover",
+	"regexp":                   "backtrack exec onepass regexp",
+	"regexp/syntax":            "compile op_string parse perl_groups prog regexp simplify",
+	"text/scanner":             "scanner",
+	"text/tabwriter":           "tabwriter",
+	"time":                     "time format format_rfc3339 zoneinfo zoneinfo_read tzdata/tzdata tzdata/zzipdata",
+	"internal/oserror":         "errors",
+	"io/fs":                    "fs stat readdir readfile walk sub glob format readlink",
+	"os":                       "types env",
+	"cmp":                      "cmp",
+	"container/list":           "list",
+	"container/ring":           "ring",
+	"container/heap":           "heap",
+	"context":                  "context",
+	"log":                      "log",
+	"runtime/trace":            "annotation",
+	"math/rand":                "rand rng normal exp zipf",
+	"flag":                     "flag",
+	"encoding":                 "encoding",
+	"encoding/base32":          "base32",
+	"encoding/base64":          "base64",
+	"encoding/ascii85":         "ascii85",
+	"encoding/binary":          "binary native_endian_little varint",
+	"encoding/hex":             "hex",
+	"errors":                   "errors join wrap",
+	"internal/bytealg":         "bytealg compare_generic count_generic equal_generic indexbyte_generic lastindexbyte_generic",
+	"internal/byteorder":       "byteorder",
+	"internal/stringslite":     "strings",
+	"internal/strconv":         "atob atoc atof atofeisel atoi ctoa decimal deps ftoa ftoadbox ftoafixed itoa math pow10tab",
+	"io":                       "io multi pipe",
+	"maps":                     "iter maps",
+	"math/cmplx":               "abs asin conj exp isinf isnan log phase polar pow rect sin sqrt tan",
+	"path":                     "match path",
+	"slices":                   "iter slices sort zsortanyfunc zsortordered",
+	"sort":                     "search sort slice zsortinterface zsortfunc",
+	"strconv":                  "bytealg isprint number quote",
+	"strings":                  "builder clone compare iter reader replace search strings",
+	"bytes":                    "buffer bytes iter reader",
+	"bufio":                    "bufio scan",
+	"sync":                     "oncefunc",
+	"sync/atomic":              "type",
+	"unicode":                  "casetables digit graphic letter tables",
+	"unicode/utf16":            "utf16",
+	"crypto/md5":               "md5 md5block md5block_generic",
+	"go/ast":                   "ast commentmap directive filter import print resolve scope walk",
+	"go/internal/scannerhooks": "hooks",
+	"go/scanner":               "errors scanner",
+	"go/token":                 "position serialize token tree",
+	"internal/filepathlite":    "path path_nonwindows path_unix",
+	"io/ioutil":                "ioutil tempfile",
+	"math/big":                 "accuracy_string arith arith_decl_pure decimal float floatconv floatmarsh ftoa int intconv intmarsh nat natconv natdiv natmul prime rat ratconv ratmarsh roundingmode_string sqrt",
+	"path/filepath":            "match path path_unix symlink symlink_unix",
+	"syscall":                  "syscall_js tables_js",
+	"testing":                  "allocs",
+	"unicode/utf8":             "utf8",
 }
 
 func must(err error) {
@@ -105,6 +118,24 @@ func adapt(path, src string) string {
 		src = src[:i] + src[j:]
 	}
 	switch path {
+	case "crypto/md5/md5":
+		// Independent checksum package without the system crypto registry.
+		patch(`"crypto"`, "")
+		patch(`"crypto/internal/fips140only"`, "")
+		patch("fips140only.Enforced()", "fipsRequired()")
+		cut("func init() {", "const Size =")
+	case "syscall/syscall_js":
+		// Use the actual js/wasm errno and signal implementations. A
+		// standalone guest has no Node.js process or kernel dirent ABI.
+		patch(`errorspkg "errors"`, `"errors"`)
+		patch("errorspkg.", "errors.")
+		patch(`"internal/strconv"`, `"strconv"`)
+		patch(`"unsafe"`, "")
+		cut("func direntIno(", "const PathMax")
+		cut("const ImplementsGetwd", "func Gettimeofday(")
+	case "testing/allocs":
+		// The portable test runner only schedules sequential tests.
+		cut("if parallelStart.Load()", "defer runtime.GOMAXPROCS")
 	case "runtime/debug/mod":
 		// The offline compiler has no Go linker module record.
 		patch("func modinfo() string", `func modinfo() string { return "" }`)

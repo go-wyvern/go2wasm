@@ -21,8 +21,8 @@ func SetGCPercent(percent int) int {
 		percent = -1
 	}
 	*p = percent
-	if percent < 0 && *(*int64)(unsafe.Pointer(uintptr(208))) >= 256<<20 {
-		*gcBudget() = 256 << 20
+	if percent < 0 && *(*int64)(unsafe.Pointer(uintptr(208))) >= 1<<30 {
+		*gcBudget() = 1 << 30
 	} else if old != percent {
 		// Use the next allocation as a safe point for recalculating the budget.
 		*gcBudget() = 0
@@ -45,8 +45,12 @@ func SetMemoryLimit(limit int64) int64 {
 func SetMaxStack(bytes int) int {
 	p := (*int)(unsafe.Pointer(uintptr(216)))
 	old := *p
-	if bytes > 256<<10 {
-		bytes = 256 << 10
+	capacity := *(*int)(unsafe.Pointer(uintptr(60)))
+	if capacity == 0 {
+		capacity = 256 << 10
+	}
+	if bytes > capacity {
+		bytes = capacity
 	}
 	if bytes < 0 {
 		bytes = 0

@@ -79,7 +79,14 @@ func beginComm(n uint32) uint32 {
 // The caller sets the owner of each queue node after promotion.
 func saveComm(task, op uint32) uint32 {
 	if op < load(heapBase) {
-		op = snapshot(op, CommHeader+load(op+CommCount)*CaseBytes)
+		size := CommHeader + load(op+CommCount)*CaseBytes
+		buf := load(task + taskBuffer)
+		store(task+taskBuffer, 0)
+		if buf == 0 || load(buf-heapHeader)&^7 < size+heapHeader+profileFooter() {
+			buf = alloc(size)
+		}
+		move(buf, op, size)
+		op = buf
 	}
 	store(op+commTask, task)
 	store(task+taskComm, op)
@@ -319,6 +326,17 @@ func communicate(op, blocking uint32) uint32 {
 		task := load(ActiveTask)
 		op = load(task + taskComm)
 		store(task+taskComm, 0)
+		// The emitter consumes this temporary result before the next call.
+		// Copy small operations to the same shadow scratch space used for
+		// immediate handoffs, then release all channel and element roots.
+		size := CommHeader + load(op+CommCount)*CaseBytes
+		base, limit := load(heapShadow), shadowEnd()
+		if size <= 1024 && base <= limit && size <= limit-base {
+			move(base, op, size)
+			zero(op, size)
+			store(task+taskBuffer, op)
+			op = base
+		}
 		counter := load(task+taskOwner) + channelWaits
 		store(counter, load(counter)-1)
 		store(Phase, 0)

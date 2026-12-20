@@ -139,6 +139,14 @@ func (e *emitter) restore() {
 		e.Code.Mem(op, align, 8+i*8)
 		e.set(i)
 	}
+	// The runtime may cache this frame for the next suspension. Clear
+	// its old roots once copied. The first word now links the spare list.
+	e.local(wasm.LocalGet, ptr)
+	e.i32(4)
+	e.Code.Op(wasm.I32Add)
+	e.i32(0)
+	e.i32(4 + 8*len(e.live))
+	e.Code.Fill()
 	e.Code.Op(wasm.End)
 }
 

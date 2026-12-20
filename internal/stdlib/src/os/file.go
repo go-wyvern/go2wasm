@@ -529,6 +529,40 @@ func (f *File) ReadDir(n int) ([]DirEntry, error) {
 	return list, nil
 }
 
+// All three directory reads advance the same cursor on an open file.
+func (f *File) Readdir(n int) ([]FileInfo, error) {
+	entries, err := f.ReadDir(n)
+	out := make([]FileInfo, 0, len(entries))
+	for _, d := range entries {
+		info, statErr := d.Info()
+		if statErr != nil {
+			return out, statErr
+		}
+		out = append(out, info)
+	}
+	return out, err
+}
+
+func (f *File) Readdirnames(n int) ([]string, error) {
+	entries, err := f.ReadDir(n)
+	names := make([]string, len(entries))
+	for i, d := range entries {
+		names[i] = d.Name()
+	}
+	return names, err
+}
+
+// The module filesystem stores ordinary files and directories only.
+func Readlink(name string) (string, error) {
+	if _, err := Lstat(name); err != nil {
+		if e, ok := err.(*PathError); ok {
+			err = e.Err
+		}
+		return "", &PathError{"readlink", name, err}
+	}
+	return "", &PathError{"readlink", name, ErrInvalid}
+}
+
 type dirFS string
 
 func DirFS(dir string) fs.FS { return dirFS(dir) }

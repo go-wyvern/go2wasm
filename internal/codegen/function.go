@@ -11,10 +11,13 @@ import (
 )
 
 type emitter struct {
+	dead      map[ssa.Instruction][]int
+	edgeDrops map[[2]int][]int
 	wasm.Function
 	unwindState
 	*program
 	tables            map[*ssa.Alloc]tableInit
+	borrowed          map[*ssa.UnOp]bool
 	locals            map[ssa.Value]int
 	tuples            map[ssa.Value][]int
 	roots             map[int]int // Wasm local index → byte offset in this shadow frame
@@ -61,6 +64,12 @@ func (e *emitter) function(fn *ssa.Function) error {
 	for _, block := range fn.Blocks {
 		for i := 0; i < len(block.Instrs); i++ {
 			inst := block.Instrs[i]
+			if x, ok := inst.(*ssa.UnOp); ok && i+1 < len(block.Instrs) && borrowHeader(x, block.Instrs[i+1]) {
+				if e.borrowed == nil {
+					e.borrowed = make(map[*ssa.UnOp]bool)
+				}
+				e.borrowed[x] = true
+			}
 			if alloc, ok := inst.(*ssa.Alloc); ok {
 				i += e.matchTable(alloc, block.Instrs[i+1:])
 			}
@@ -291,6 +300,9 @@ func (e *emitter) value(v ssa.Value) error {
 			if err := e.checkedPointer(x.X); err != nil {
 				return err
 			}
+			if e.borrowed[x] {
+				return nil
+			}
 			return e.read(x.Type())
 		}
 		if isComplex(x.X.Type()) {
@@ -310,13 +322,23 @@ func (e *emitter) value(v ssa.Value) error {
 		if err != nil {
 			return err
 		}
-		if sz == 0 {
-			e.zeroSize = max(1, e.zeroSize)
+		if len(*x.Referrers()) == 0 {
+			// SSA can conservatively mark even a discarded address as heap.
+			// The local is never read, so its address is unobservable.
+			e.i32(0)
+			return nil
+		}
+		if sz == 0 || (sz <= runtime.ShadowBytes && readOnlyLocal(x)) {
+			e.zeroSize = max(1, e.zeroSize, sz)
 			e.address(e.zeroBase)
 			return nil
 		}
 		e.i32(sz)
-		e.helper("alloc")
+		if !e.guest && pointerFree(x.Type().Underlying().(*types.Pointer).Elem()) {
+			e.helper("allocRaw")
+		} else {
+			e.helper("alloc")
+		}
 	case *ssa.FieldAddr:
 		return e.field(x.X, x.Field, true)
 	case *ssa.Field:
@@ -335,4 +357,51 @@ func (e *emitter) value(v ssa.Value) error {
 		return fmt.Errorf("unsupported SSA instruction %T", v)
 	}
 	return nil
+}
+
+// An aggregate load normally takes a snapshot. The immediately following
+// consumer can read a slice or string header in place if the header itself
+// cannot escape or be mutated before the consumer has read its fields.
+func borrowHeader(x *ssa.UnOp, next ssa.Instruction) bool {
+	if x.Op != token.MUL || len(*x.Referrers()) != 1 || (*x.Referrers())[0] != next {
+		return false
+	}
+	if _, slice := x.Type().Underlying().(*types.Slice); !slice && !isString(x.Type()) {
+		return false
+	}
+	switch n := next.(type) {
+	case *ssa.Index:
+		return n.X == x
+	case *ssa.IndexAddr:
+		return n.X == x
+	case *ssa.Call:
+		b, ok := n.Call.Value.(*ssa.Builtin)
+		return ok && (b.Name() == "len" || b.Name() == "cap")
+	}
+	return false
+}
+
+// A zero local whose address is only used to read fields or array
+// elements can share the immutable zero region. Keep the normal index
+// computation so dynamic out-of-range accesses still panic.
+func readOnlyLocal(v ssa.Value) bool {
+	for _, ref := range *v.Referrers() {
+		switch x := ref.(type) {
+		case *ssa.IndexAddr:
+			if !readOnlyLocal(x) {
+				return false
+			}
+		case *ssa.FieldAddr:
+			if !readOnlyLocal(x) {
+				return false
+			}
+		case *ssa.UnOp:
+			if x.Op != token.MUL {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }

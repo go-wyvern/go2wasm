@@ -77,16 +77,20 @@ const (
 	channelQuantum = 64
 	dispatchBudget = 1024
 
-	taskRun   = 8
-	taskOwner = 16
-	taskFunc  = 20
-	taskEvent = 24
-	taskMode  = modeOffset
-	taskFrame = 32
-	taskWait  = 36
-	taskComm  = 40
-	taskTicks = 44
-	taskBytes = 48
+	taskRun         = 8
+	taskOwner       = 16
+	taskFunc        = 20
+	taskEvent       = 24
+	taskMode        = modeOffset
+	taskFrame       = 32
+	taskWait        = 36
+	taskComm        = 40
+	taskTicks       = 44
+	taskSpare       = 48 // continuation records released during the last resume
+	taskBuffer      = 52 // reusable channel operation
+	taskCacheBytes  = 56
+	taskBytes       = 60
+	frameCacheLimit = 16 << 10
 )
 
 func ownerQueue() uint32 {
@@ -148,6 +152,13 @@ func runTask(task uint32) {
 	store(Handlers, handlers)
 	store(Recovering, permission)
 	store(Owner, owner)
+	// Earlier v4 guests restore locals without clearing the saved slots.
+	// Reuse frames within the turn, but never retain an unused guest
+	// frame (and potentially its object graph) until the next event.
+	if queue != heapStatic {
+		store(task+taskSpare, 0)
+		store(task+taskCacheBytes, 0)
+	}
 	if load(task+taskMode)&^spawnedTask == Once {
 		unlinkNode(queue, task)
 	}
@@ -224,16 +235,42 @@ func waitEvent(id uint32) float64 {
 // Unwind inner-to-outer. On resume each caller re-enters only the call
 // instruction that yielded. Saved references are ordinary traced heap data.
 func pushFrame(size, pc uint32) uint32 {
-	head := load(ActiveTask) + taskFrame
-	frame := alloc(size)
+	task := load(ActiveTask)
+	head := task + taskFrame
+	// Resume pops outside-in; suspending again saves inside-out. Reuse
+	// matching records in that order without allocating on every yield.
+	frame := load(task + taskSpare)
+	if frame != 0 {
+		store(task+taskSpare, load(frame))
+		span := load(frame-heapHeader) &^ 7
+		store(task+taskCacheBytes, load(task+taskCacheBytes)-span)
+		need := size + heapHeader + profileFooter()
+		if span < need {
+			frame = 0
+		} else if span > need && load(task+taskOwner) != heapStatic {
+			// A shallower legacy frame may leave old roots in the tail.
+			zero(frame+size, span-need)
+		}
+	}
+	if frame == 0 {
+		frame = alloc(size)
+	}
 	store(frame, load(head))
 	store(frame+4, pc)
 	store(head, frame)
 	return frame
 }
 func popFrame() uint32 {
-	head := load(ActiveTask) + taskFrame
+	task := load(ActiveTask)
+	head := task + taskFrame
 	frame := nonnull(load(head))
 	store(head, load(frame))
+	// A transiently deep call must not pin unbounded scratch memory.
+	used := load(task+taskCacheBytes) + (load(frame-heapHeader) &^ 7)
+	if used <= frameCacheLimit {
+		store(task+taskCacheBytes, used)
+		store(frame, load(task+taskSpare))
+		store(task+taskSpare, frame)
+	}
 	return frame
 }
