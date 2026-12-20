@@ -48,7 +48,7 @@ In `examples/link` the host owns a shared counter. Each guest tracks its own cal
 
 ## 4. Scriptable games and interactive editors
 
-[Play Star Catch and Cloud Gates](showcase.html). Both games use a single Go host. Switch the guest while playing and watch the session score carry over. The browser loads the compiled modules, forwards input and draws the scene on a canvas.
+[Play one of the 54 Favorite games](showcase.html). Select **Precompiled** to load the game’s `game.wasm` directly. Switch to **Compile live** to build the same game in a Web Worker and see how long XGo → Go and Go → Wasm take in your browser.
 
 A game editor has stable rendering, input, audio and scheduling services. Designers frequently change the scripts that call them.
 
@@ -61,7 +61,7 @@ A game editor has stable rendering, input, audio and scheduling services. Design
 
 In `examples/events` the host defines `Stage.WaitNextFrame()` as a call to `event.Wait(1)`. The script pauses there. On the next frame the application calls `guest.Dispatch(ctx, 1, seconds)` and the method returns the elapsed seconds. Other IDs could represent input or timers. See the [architecture guide](architecture.md) for a runnable example.
 
-An SPX integration could use `ispx.wasm` as the host and `game.wasm` as the guest. XGo conversion, project archives, assets and frame monitoring belong in the adapter or editor. Existing host binaries need a compatibility check before they can participate.
+Both modes use the same SPX host, `ispx.wasm`. Each game runs as a guest that shares the host’s memory and function table. The player loads assets and displays the frame rate during play.
 
 ## How to choose
 

@@ -28,7 +28,8 @@ a:focus-visible,button:focus-visible {outline:3px solid #437bff;outline-offset:4
 .bar {height:78px;justify-content:space-between;gap:30px}
 .brand {gap:8px;font-weight:750;font-size:25px;letter-spacing:-.9px}
 .brand:hover {color:inherit}
-.bar nav {gap:32px;height:100%}
+.bar nav {gap:28px;height:100%}
+#benchmark .icon {margin-left:5px;vertical-align:middle}
 .bar nav a,.tools a {font-weight:550;font-size:15px}
 .bar nav a {height:100%;position:relative;color:var(--text)}
 .bar nav a:hover,.bar nav a[aria-current] {color:var(--blue)}
