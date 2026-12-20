@@ -636,6 +636,75 @@ func Step() int32 {
 	checkCall(t, other, "Step", 2*n+2)
 }
 
+func TestLinkedMemoryLimits(t *testing.T) {
+	check := func(host, guest []byte, pages uint32) {
+		t.Helper()
+		h := openHost(t, host)
+		if max, ok := h.mod.Memory().Definition().Max(); !ok || max != pages {
+			t.Fatalf("host maximum = %d, %v, want %d", max, ok, pages)
+		}
+		if h.mod.Memory().Size() >= wasm.LinkedMemoryPages*wasm.PageSize {
+			t.Fatal("expanded memory maximum should not increase initial memory")
+		}
+		g := loadGuest(t, h, guest)
+		if max, ok := g.compiled.ImportedMemories()[0].Max(); !ok || max != pages {
+			t.Fatalf("guest import maximum = %d, %v, want %d", max, ok, pages)
+		}
+	}
+	legacy, script := buildPair(t)
+	check(legacy, script, 4096)
+
+	const path = "example.org/service"
+	builder := New()
+	builder.Packages = map[string]map[string][]byte{path: files("package service; func Add(x int) int { return x+1 }")}
+	app := files(`package main; import _ "example.org/service";func main(){}`)
+	host, err := builder.CompileHostPackages(app, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := files(`package main; import "example.org/service";func Step() int{return service.Add(1)}`)
+	guest, err := New().CompileGuest(entry, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(host, guest, 16384)
+
+	// A new compiler must still accept package bundles published without
+	// a memory maximum and produce guests for their original 256 MiB ABI.
+	c, err := linker.Read(host, linker.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encode := func(c linker.Contract) []byte {
+		raw, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wasm.Encode(wasm.Module{Contract: raw})
+	}
+	c.MaxMemoryPages = 0
+	if _, err := New().CompileGuest(entry, encode(c)); err == nil || !strings.Contains(err.Error(), "fingerprint") {
+		t.Fatalf("changed memory limit accepted with stale fingerprint: %v", err)
+	}
+	old := linker.NewHost(path, c.API).WithReflection(c.ReflectFlags)
+	oldGuest, err := New().CompileGuest(entry, encode(old))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, host)
+	if _, err := h.Load(t.Context(), oldGuest); err == nil {
+		t.Fatal("guest with a smaller memory import attached to new host")
+	}
+	module, err := h.rt.CompileModule(t.Context(), oldGuest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer module.Close(t.Context())
+	if max, ok := module.ImportedMemories()[0].Max(); !ok || max != 4096 {
+		t.Fatalf("old guest import maximum = %d, %v", max, ok)
+	}
+}
+
 func TestLinkGroupSizeContract(t *testing.T) {
 	host, guest := buildPair(t)
 	h := openHost(t, host)

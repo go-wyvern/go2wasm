@@ -113,7 +113,9 @@ func emitHost(root, public *ssa.Package, path string) ([]byte, error) {
 
 // CompileHostPackages exposes imported packages using Go export data.
 // The first path is the primary host import. Select the defining packages
-// of methods needed through embedded types and aliases as well.
+// of methods needed through embedded types and aliases as well. This format
+// lets shared memory grow to 1 GiB without increasing the initial allocation.
+// CompileHost and CompileHostPackage retain their 256 MiB maximum.
 func (e *Engine) CompileHostPackages(files map[string][]byte, paths ...string) ([]byte, error) {
 
 	if len(paths) == 0 {
@@ -144,7 +146,7 @@ func (e *Engine) CompileHostPackages(files map[string][]byte, paths ...string) (
 	if err != nil {
 		return nil, err
 	}
-	return emit(root, root.Prog.ImportedPackage(paths[0]), linker.NewHost(paths[0], api), false)
+	return emit(root, root.Prog.ImportedPackage(paths[0]), linker.NewHost(paths[0], api).WithMemoryLimit(wasm.MaxMemoryPages), false)
 
 }
 

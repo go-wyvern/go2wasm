@@ -14,17 +14,18 @@ type Function struct {
 // type index is the same as its absolute function index. A guest imports and
 // re-exports its host's memory and table. Other modules define their own.
 type Module struct {
-	ImportFrom  string // host module name for a guest, otherwise empty
-	Imports     []Function
-	Functions   []Function
-	Types       []Function // extra signatures for call_indirect, after all function types
-	MemoryPages int        // initial memory pages, zero for memory-free modules
-	TableSize   int        // fixed funcref table capacity, zero to omit the table
-	Globals     int        // private mutable i32 globals initialized to zero
-	Start       *int       // absolute function index to call at instantiation
-	Declared    []int      // absolute function indices used by ref.func
-	Data        []byte     // passive literals relocated when attaching a module
-	Contract    []byte
+	ImportFrom     string // host module name for a guest, otherwise empty
+	Imports        []Function
+	Functions      []Function
+	Types          []Function // extra signatures for call_indirect, after all function types
+	MemoryPages    int        // initial memory pages, zero for memory-free modules
+	MaxMemoryPages int        // optional linked memory maximum in the host contract
+	TableSize      int        // fixed funcref table capacity, zero to omit the table
+	Globals        int        // private mutable i32 globals initialized to zero
+	Start          *int       // absolute function index to call at instantiation
+	Declared       []int      // absolute function indices used by ref.func
+	Data           []byte     // passive literals relocated when attaching a module
+	Contract       []byte
 }
 
 // Optional standalone host services use function imports only. They
@@ -41,7 +42,7 @@ const (
 const (
 	PageSize       = 64 << 10
 	MaxMemoryPages = 16384 // 1 GiB
-	// ABI v4 guests require hosts with a maximum of 256 MiB.
+	// Legacy v4 guests require hosts with a maximum of 256 MiB.
 	LinkedMemoryPages = 4096
 	MemoryName        = "memory"
 	TableName         = "__indirect_function_table"

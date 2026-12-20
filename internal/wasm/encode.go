@@ -69,6 +69,15 @@ func (b *Buf) limits(minimum, maximum int) {
 	b.Index(maximum)
 }
 
+// MemoryLimit returns the page maximum for definitions and imports. A module
+// without a contract uses the standalone limit.
+func (m *Module) MemoryLimit() int {
+	if len(m.Contract) == 0 {
+		return MaxMemoryPages
+	}
+	return cmp.Or(m.MaxMemoryPages, LinkedMemoryPages)
+}
+
 // Encode emits imports and definitions in the same index order used by
 // callers, table entries, exports and the optional start function.
 func Encode(m Module) []byte {
@@ -76,10 +85,7 @@ func Encode(m Module) []byte {
 	types.Index(len(m.Imports) + len(m.Functions) + len(m.Types))
 	functions.Index(len(m.Functions))
 	guest := m.ImportFrom != ""
-	maximum := MaxMemoryPages
-	if len(m.Contract) != 0 {
-		maximum = LinkedMemoryPages
-	}
+	maximum := m.MemoryLimit()
 	count := len(m.Imports)
 	if guest {
 		count++ // memory

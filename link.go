@@ -142,7 +142,7 @@ func (h *Host) instantiate(ctx context.Context, module []byte) (instance, error)
 	if err != nil {
 		return instance{}, err
 	}
-	if c.ID != h.contract.ID || c.Path != h.contract.Path {
+	if c.ID != h.contract.ID || c.Path != h.contract.Path || c.MaxMemoryPages != h.contract.MaxMemoryPages {
 		return instance{}, fmt.Errorf("guest ABI mismatch: rebuild against this host")
 	}
 	deferred, err := wasm.DeferStart(module)

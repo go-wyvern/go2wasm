@@ -26,13 +26,14 @@ const (
 // Contract is the go2wasm.link custom section. Only hosts carry Go source
 // declarations. Guests need only the version and a fingerprint of the ABI.
 type Contract struct {
-	Version      int    `json:"version"`
-	Path         string `json:"path"`
-	Kind         string `json:"kind"`
-	ID           string `json:"id"`
-	API          string `json:"api,omitempty"`
-	GroupSize    int    `json:"groupSize,omitempty"`
-	ReflectFlags uint8  `json:"reflectFlags,omitempty"`
+	Version        int    `json:"version"`
+	Path           string `json:"path"`
+	Kind           string `json:"kind"`
+	ID             string `json:"id"`
+	API            string `json:"api,omitempty"`
+	GroupSize      int    `json:"groupSize,omitempty"`
+	ReflectFlags   uint8  `json:"reflectFlags,omitempty"`
+	MaxMemoryPages int    `json:"maxMemoryPages,omitempty"`
 }
 
 // Zero denotes the original v4 layout. Keep its section and import names
@@ -54,6 +55,17 @@ func NewHost(path, api string) Contract {
 	return Contract{Version: Version, Kind: Host, Path: path, ID: fmt.Sprintf("%x", id), API: api, GroupSize: width}
 }
 
+// WithMemoryLimit binds the declared memory maximum into the attach symbol.
+// A zero value preserves existing v4 modules with a 256 MiB maximum. Apply
+// this before WithReflection so both options contribute in a stable order.
+func (h Contract) WithMemoryLimit(pages int) Contract {
+	if pages != 0 {
+		h.MaxMemoryPages = pages
+		h.ID = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s/memory=%d", h.ID, pages))))
+	}
+	return h
+}
+
 // WithReflection preserves the v4 fingerprint for hosts without reflection.
 // Hosts that inspect guest values require corresponding metadata and call
 // adapters even when the guest itself never imports reflect.
@@ -66,12 +78,11 @@ func (h Contract) WithReflection(flags uint8) Contract {
 }
 
 func (h Contract) Guest() Contract {
-	var api string
-	if len(h.API) > 0 && h.API[0] == '{' {
-		api = h.API
+	h.Kind = Guest
+	if len(h.API) == 0 || h.API[0] != '{' {
+		h.API = ""
 	}
-	return Contract{Version: h.Version, API: api, Kind: Guest, Path: h.Path, ID: h.ID, GroupSize: h.GroupSize, ReflectFlags: h.ReflectFlags}
-
+	return h
 }
 
 // Naming an actual Wasm import after the contract also enforces compatibility
@@ -98,7 +109,10 @@ func Read(module []byte, kind string) (Contract, error) {
 	if c.GroupSize != contractGroupSize() {
 		return Contract{}, fmt.Errorf("incompatible %s callback group size: rebuild both modules with matching go2wasm_wide settings", kind)
 	}
-	if kind == Host && (c.API == "" || c.ID != NewHost(c.Path, c.API).WithReflection(c.ReflectFlags).ID) {
+	if c.MaxMemoryPages != 0 && c.MaxMemoryPages != wasm.MaxMemoryPages {
+		return Contract{}, fmt.Errorf("unsupported %s memory maximum %d pages", kind, c.MaxMemoryPages)
+	}
+	if kind == Host && (c.API == "" || c.ID != NewHost(c.Path, c.API).WithMemoryLimit(c.MaxMemoryPages).WithReflection(c.ReflectFlags).ID) {
 		return Contract{}, fmt.Errorf("invalid host API fingerprint")
 	}
 	return c, nil

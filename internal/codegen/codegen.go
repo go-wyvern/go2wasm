@@ -143,6 +143,7 @@ func Lower(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool) 
 	}
 	if contract.Kind != "" {
 		m.TableSize = runtime.TableSize
+		m.MaxMemoryPages = contract.MaxMemoryPages
 		p.reflectFlags = contract.ReflectFlags
 		p.wantPointers = p.reflectFlags&reflectPointers != 0
 		p.wantMethods = p.reflectFlags&reflectMethods != 0
@@ -182,7 +183,7 @@ func Lower(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool) 
 	end := runtime.StaticBase
 	maxBytes := abi.MaxBytes
 	if contract.Kind != "" {
-		maxBytes = wasm.LinkedMemoryPages * wasm.PageSize
+		maxBytes = m.MemoryLimit() * wasm.PageSize
 	}
 	if p.table {
 		if contract.Kind == "" {
