@@ -61,7 +61,9 @@ A game editor has stable rendering, input, audio and scheduling services. Design
 
 In `examples/events` the host defines `Stage.WaitNextFrame()` as a call to `event.Wait(1)`. The script pauses there. On the next frame the application calls `guest.Dispatch(ctx, 1, seconds)` and the method returns the elapsed seconds. Other IDs could represent input or timers. See the [architecture guide](architecture.md) for a runnable example.
 
-Both modes use the same SPX host, `ispx.wasm`. Each game runs as a guest that shares the host’s memory and function table. The player loads assets and displays the frame rate during play.
+The [SPX player](https://github.com/go-wyvern/go2wasm-bench/tree/main/games) preloads the game and its selected runtime. **Precompiled** uses `ispx-lite.wasm`, built with the `ispx_lite` tag. **Compile live** downloads one `ispx.wasm` containing the compiler and host. The Worker and player instantiate that module separately so compilation and SPX initialization can run in parallel. Only the guest shares the host’s memory and function table.
+
+Switch games within the same mode to reuse the engine. In live mode the Worker also reuses packages prepared by `Engine.PrepareGuests`. The player caches shared binaries by version when browser storage is available. [Benchmark runs](https://go-wyvern.github.io/go2wasm-bench/games.html) use fresh Workers and measure compilation separately from startup.
 
 ## How to choose
 
