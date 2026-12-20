@@ -1,4 +1,4 @@
-// The catalog comes from Pages. Games only open on loopback after a user click.
+// Only catalog IDs can open the hosted player or the optional loopback server.
 const $ = id => document.getElementById('spx-'+id)
 const text = (id,value) => {document.getElementById(id).textContent = value}
 const lang = document.documentElement.lang
@@ -90,6 +90,8 @@ function select(id) {
     else a.removeAttribute('aria-current')
   }
   $('id').textContent = '#'+id
+  $('online').href = '/go2wasm-bench/play/?game='+encodeURIComponent(id)
+  $('online').setAttribute('aria-label',t('Play online','在线试玩')+' · #'+id)
   $('notice').hidden = true
   $('help').textContent = normalHelp
   $('go2wasm').disabled = $('ixgo').disabled = false

@@ -70,7 +70,7 @@
   .total strong {font-size:25px}
 }
 
-/* Local SPX releases */
+/* SPX Favorite games */
 #spx {padding-bottom:38px}
 .spx-layout {display:grid;grid-template-columns:minmax(235px,26%) minmax(0,1fr);gap:24px}
 .spx-picker,.spx-card,#spx-setup {border-radius:18px;border:1px solid var(--line);padding:24px;min-width:0}
@@ -105,7 +105,12 @@
 #spx-issues {margin-top:9px}
 #spx-issues ul {padding-left:21px;margin:8px 0;overflow-wrap:anywhere}
 .spx-local {margin-top:22px;padding-top:20px;border-top:1px solid var(--line)}
-.spx-local h3 {font-size:19px}
+.spx-play {display:flex;align-items:center;justify-content:space-between;gap:18px;padding:18px 20px;background:linear-gradient(105deg,#edf3ff,#f7faff);border:1px solid #dbe6ff;border-radius:13px;margin-top:18px}
+.spx-play strong {font-size:16px;color:var(--ink)}
+.spx-play p {margin-top:3px}
+#spx-online {flex:none;gap:8px;min-height:46px}
+.spx-local .spx-row {margin-top:16px}
+.spx-local h3 {font-size:16px}
 .spx-local label {font:14px var(--mono);color:var(--text)}
 #spx-port {width:95px}
 .spx-launch {margin-top:16px;justify-content:flex-start}
@@ -131,6 +136,8 @@
   .spx-picker {gap:9px}
   #spx-list {grid-template-columns:repeat(2,minmax(0,1fr))}
   .spx-card h2 {font-size:20px}
+  .spx-play {align-items:stretch;flex-direction:column;gap:12px;padding:14px}
+  #spx-online {font-size:15px}
   #spx table,#spx thead th,.spx-card .next {font-size:13px}
   #spx th,#spx td {padding:10px 4px;overflow-wrap:anywhere}
   #spx th:first-child {width:29%}
