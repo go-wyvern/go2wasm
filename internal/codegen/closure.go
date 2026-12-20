@@ -35,7 +35,7 @@ func slotOps(kind byte) (load, store byte, align int) {
 // live in the high word of the eight-byte capture slot. The low word
 // still points at the cell, preserving the normal closure ABI. Only
 // accept whole-word values and a callee that never observes the address.
-func inlineCapture(a *ssa.Alloc, after []ssa.Instruction) bool {
+func (p *program) inlineCapture(a *ssa.Alloc, after []ssa.Instruction) bool {
 	if len(*a.Referrers()) != 2 {
 		return false
 	}
@@ -56,7 +56,7 @@ func inlineCapture(a *ssa.Alloc, after []ssa.Instruction) bool {
 	if aggregate(t) || narrow(t) {
 		return false
 	}
-	if k, err := representation(t); err != nil || k != wasm.I32 {
+	if k, err := p.representation(t); err != nil || k != wasm.I32 {
 		return false
 	}
 	fn, ok := cl.Fn.(*ssa.Function)

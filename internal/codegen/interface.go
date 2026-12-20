@@ -212,7 +212,7 @@ func (e *emitter) makeInterface(x *ssa.MakeInterface) error {
 		return e.load(x.X)
 	}
 
-	kind, err := representation(t)
+	kind, err := e.representation(t)
 	if err != nil {
 		return err
 	}
@@ -595,7 +595,7 @@ func (e *emitter) typeAssert(x *ssa.TypeAssert) error {
 			return err
 		}
 	}
-	kind, err := representation(t)
+	kind, err := e.representation(t)
 	if err != nil {
 		return err
 	}
@@ -672,7 +672,7 @@ func (e *emitter) assertionZero(t types.Type, kind byte) error {
 // Select the right Wasm receiver type before the checked indirect call. The
 // remaining arguments and results are fixed by the interface method.
 func (e *emitter) invoke(c *ssa.CallCommon) error {
-	sig, err := signature(c.Signature())
+	sig, err := e.signature(c.Signature())
 	if err != nil {
 		return err
 	}

@@ -55,8 +55,8 @@ func (p *program) prepareReflectCalls(funcs []*ssa.Function) error {
 				sig := sel.Type().(*types.Signature)
 				visit(sig)
 				if !types.IsInterface(t) {
-					if f, err := signature(sig); err == nil {
-						if receiver, err := representation(t); err == nil {
+					if f, err := p.signature(sig); err == nil {
+						if receiver, err := p.representation(t); err == nil {
 							f.Params = append([]byte{receiver}, f.Params...)
 							shapes[reflectShape(f)] = f
 						}
@@ -66,7 +66,7 @@ func (p *program) prepareReflectCalls(funcs []*ssa.Function) error {
 		}
 		switch u := t.Underlying().(type) {
 		case *types.Signature:
-			if f, err := signature(u); err == nil {
+			if f, err := p.signature(u); err == nil {
 				shapes[reflectShape(f)] = f
 			}
 			for _, tup := range []*types.Tuple{u.Params(), u.Results()} {
@@ -129,7 +129,7 @@ func (e *emitter) bindReflectCall(base int, sig *types.Signature) error {
 	if e.reflectCalls == nil {
 		return nil
 	}
-	f, err := signature(sig)
+	f, err := e.signature(sig)
 	if err != nil {
 		return err
 	}

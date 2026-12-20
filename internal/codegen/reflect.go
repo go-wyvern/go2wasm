@@ -77,14 +77,14 @@ func (e *emitter) metaDescriptor(t types.Type, r *typeRecord, boxed bool) error 
 	// a value. Keep the ordinary storage checks on actual value operations.
 	var k byte
 	if elem, size := largeHeapArray(t); elem != nil {
-		if _, err := storageSize(elem); err != nil {
+		if _, err := e.storageSize(elem); err != nil {
 			return err
 		}
 		k = wasm.I32
 		e.metaWord(r.info-4, size)
 	} else {
 		var err error
-		k, err = representation(t)
+		k, err = e.representation(t)
 		if err != nil {
 			return err
 		}

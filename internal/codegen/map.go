@@ -112,7 +112,7 @@ func keyLayout(t types.Type) (int, []byte, error) {
 // The runtime compares the key by address. Put the SSA slot in a temporary
 // shadow frame so insertion and growth can collect without losing the key.
 func (e *emitter) mapSlot(m, key ssa.Value, op int) error {
-	kind, err := representation(key.Type())
+	kind, err := e.representation(key.Type())
 	if err != nil {
 		return err
 	}
@@ -148,7 +148,7 @@ func (e *emitter) mapUpdate(x *ssa.MapUpdate) error {
 	if err := e.load(x.Value); err != nil {
 		return err
 	}
-	kind, err := representation(x.Value.Type())
+	kind, err := e.representation(x.Value.Type())
 	if err != nil {
 		return err
 	}
@@ -158,7 +158,7 @@ func (e *emitter) mapUpdate(x *ssa.MapUpdate) error {
 }
 
 func (e *emitter) mapRead(entry, offset int, t types.Type) error {
-	kind, err := representation(t)
+	kind, err := e.representation(t)
 	if err != nil {
 		return err
 	}

@@ -59,7 +59,7 @@ func (e *emitter) communicate(states []*ssa.SelectState, blocking bool) (int, er
 			e.local(wasm.LocalGet, op)
 			e.i32(1)
 			e.Code.Mem(wasm.I32Store, 2, base+runtime.CaseSend)
-			kind, err := representation(s.Send.Type())
+			kind, err := e.representation(s.Send.Type())
 			if err != nil {
 				return 0, err
 			}
@@ -98,7 +98,7 @@ func (e *emitter) received(op int) {
 
 func (e *emitter) receivedValue(op, index int, ch ssa.Value) error {
 	t := ch.Type().Underlying().(*types.Chan).Elem()
-	kind, err := representation(t)
+	kind, err := e.representation(t)
 	if err != nil {
 		return err
 	}

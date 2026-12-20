@@ -23,7 +23,7 @@ func (p *program) reserveFinalizer(c *ssa.CallCommon) error {
 	if !ok || sig.Results().Len() == 0 || sig.Params().Len() != 1 {
 		return nil
 	}
-	typ, err := signature(sig)
+	typ, err := p.signature(sig)
 	if err != nil {
 		return err
 	}
@@ -92,7 +92,7 @@ func (e *emitter) bindFinalizer(c *ssa.CallCommon, fn *ssa.Function) error {
 		e.Code.Mem(wasm.I32Load, 2, 0)
 		e.Code.Mem(wasm.I32Load, 2, 0)
 		if sig.Results().Len() != 0 {
-			typ, err := signature(sig)
+			typ, err := e.signature(sig)
 			if err != nil {
 				return err
 			}

@@ -227,7 +227,7 @@ func (e *emitter) shift(x *ssa.BinOp, t byte, u bool) error {
 // must only read each operand, never call the original expressions again.
 func (e *emitter) minMax(name string, args []ssa.Value) error {
 	t := args[0].Type()
-	k, err := representation(t)
+	k, err := e.representation(t)
 	if err != nil {
 		return err
 	}

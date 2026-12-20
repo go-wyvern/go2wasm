@@ -207,7 +207,7 @@ func Lower(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool) 
 			if !ok {
 				continue
 			}
-			size, err := storageSize(v.Type().Underlying().(*types.Pointer).Elem())
+			size, err := p.storageSize(v.Type().Underlying().(*types.Pointer).Elem())
 			if err != nil {
 				return m, fmt.Errorf("%s: %s: %w", pkg.Prog.Fset.Position(v.Pos()), name, err)
 			}
@@ -338,7 +338,7 @@ func (p *program) services(m *wasm.Module, funcs []*ssa.Function) ([]*ssa.Functi
 		if p.hostPath != "" && module == wasm.FSModule {
 			return nil, fmt.Errorf("%s requires a standalone module", fn.Pkg.Pkg.Path())
 		}
-		f, err := signature(fn.Signature)
+		f, err := p.signature(fn.Signature)
 		if err != nil {
 			return nil, err
 		}

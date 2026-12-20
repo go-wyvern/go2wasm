@@ -71,7 +71,7 @@ func (e *emitter) compareParts(x *ssa.BinOp, t types.Type, off int, offsets []in
 		e.i32(size)
 		e.Code.Op(wasm.I32LtU, wasm.BrIf, 0, wasm.End)
 	default:
-		kind, err := representation(t)
+		kind, err := e.representation(t)
 		if err != nil {
 			return err
 		}

@@ -120,7 +120,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 					e.locals[alloc] = id
 					continue
 				}
-				if inlineCapture(alloc, block.Instrs[i+1:]) {
+				if e.inlineCapture(alloc, block.Instrs[i+1:]) {
 					if e.inlineCells == nil {
 						e.inlineCells = make(map[*ssa.Alloc]bool)
 					}

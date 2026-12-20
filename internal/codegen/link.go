@@ -103,12 +103,12 @@ func (p *program) importFunctions(m *wasm.Module, module string) error {
 	used := p.extern
 	for _, name := range slices.Sorted(maps.Keys(used)) {
 		fn := used[name]
-		f, err := signature(fn.Signature)
+		f, err := p.signature(fn.Signature)
 		if err != nil {
 			return fmt.Errorf("import %s.%s: %w", module, name, err)
 		}
 		if r := fn.Signature.Recv(); r != nil {
-			k, err := representation(r.Type())
+			k, err := p.representation(r.Type())
 			if err != nil {
 				return err
 			}
@@ -121,7 +121,7 @@ func (p *program) importFunctions(m *wasm.Module, module string) error {
 	return nil
 }
 
-func signature(sig *types.Signature) (wasm.Function, error) {
+func (p *program) signature(sig *types.Signature) (wasm.Function, error) {
 	var fn wasm.Function
 	for i, t := range []*types.Tuple{sig.Params(), sig.Results()} {
 		out := &fn.Params
@@ -129,7 +129,7 @@ func signature(sig *types.Signature) (wasm.Function, error) {
 			out = &fn.Results
 		}
 		for j := range t.Len() {
-			kind, err := representation(t.At(j).Type())
+			kind, err := p.representation(t.At(j).Type())
 			if err != nil {
 				return fn, err
 			}
@@ -392,7 +392,7 @@ func (e *emitter) indirect(c *ssa.CallCommon) error {
 	if c.IsInvoke() || e.module.TableSize == 0 {
 		return fmt.Errorf("unsupported indirect call")
 	}
-	typ, err := signature(c.Signature())
+	typ, err := e.signature(c.Signature())
 	if err != nil {
 		return err
 	}

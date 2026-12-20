@@ -108,9 +108,9 @@ func (p *program) validateStorage(t types.Type) error {
 	return nil
 }
 
-func representation(t types.Type) (byte, error) {
+func (p *program) representation(t types.Type) (byte, error) {
 	if reference(t) || isFunc(t) {
-		_, err := storageSize(t)
+		_, err := p.storageSize(t)
 		return wasm.I32, err
 	}
 	return scalar(t)
@@ -118,12 +118,11 @@ func representation(t types.Type) (byte, error) {
 
 // Reject unsupported element types even in an otherwise unused zero value.
 // Recursive types are valid through pointers, slices, maps and channels.
-func storageSize(t types.Type) (int, error) {
-	seen := make(map[types.Type]int)
-	if err := checkStorage(t, seen); err != nil {
+func (p *program) storageSize(t types.Type) (int, error) {
+	if err := p.validateStorage(t); err != nil {
 		return 0, err
 	}
-	return seen[t], nil
+	return p.validatedStorage[t], nil
 }
 
 // A heap array may have a valid wasm32 length and byte count but exceed

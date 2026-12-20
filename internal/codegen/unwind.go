@@ -195,7 +195,7 @@ func (e *emitter) pushDefer(x *ssa.Defer) error {
 	e.i32(index)
 	e.Code.Mem(wasm.I32Store, 2, 4)
 	for i, v := range args {
-		k, err := representation(v.Type())
+		k, err := e.representation(v.Type())
 		if err != nil {
 			return err
 		}
@@ -469,7 +469,7 @@ func (e *emitter) deferredCall(site *ssa.Defer) error {
 	saved := e.locals
 	e.locals = make(map[ssa.Value]int)
 	for i, v := range callArgs(&site.Call) {
-		kind, err := representation(v.Type())
+		kind, err := e.representation(v.Type())
 		if err != nil {
 			return err
 		}

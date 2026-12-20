@@ -76,7 +76,7 @@ func (e *emitter) load(v ssa.Value) error {
 	// SSA represents zero structs and arrays as constants without a
 	// go/constant value. Stores always copy their bytes out of this region.
 	if c.Value == nil && aggregate(c.Type()) {
-		size, err := storageSize(c.Type())
+		size, err := e.storageSize(c.Type())
 		if err != nil {
 			return err
 		}

@@ -187,7 +187,7 @@ func (e *emitter) builtin(name string, args []ssa.Value) error {
 // pointer. Field indices include the path through promoted fields.
 func (e *emitter) unsafeLayout(name string, args []ssa.Value) error {
 	t := args[0].Type().Underlying().(*types.Pointer).Elem()
-	n, err := storageSize(t)
+	n, err := e.storageSize(t)
 	if err != nil {
 		return err
 	}
