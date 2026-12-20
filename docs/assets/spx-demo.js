@@ -90,7 +90,7 @@ function select(id) {
     else a.removeAttribute('aria-current')
   }
   $('id').textContent = '#'+id
-  $('online').href = '/go2wasm-bench/play/?game='+encodeURIComponent(id)
+  $('online').href = '/go2wasm-bench/play/?game='+encodeURIComponent(id)+'&lang='+t('en','zh')
   $('online').setAttribute('aria-label',t('Play online','在线试玩')+' · #'+id)
   $('notice').hidden = true
   $('help').textContent = normalHelp
