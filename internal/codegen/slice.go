@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"go/token"
 	"go/types"
 
 	"github.com/go-wyvern/go2wasm/internal/abi"
@@ -32,6 +33,18 @@ func (e *emitter) makeSlice(x *ssa.MakeSlice) error {
 }
 
 func (e *emitter) slice(x *ssa.Slice) error {
+	if e.appendTemps[x] {
+		e.local(wasm.LocalGet, e.frame)
+		e.local(wasm.LocalGet, e.locals[x.X])
+		e.Code.Mem(wasm.I32Store, 2, e.appendOffset)
+		for _, offset := range []int{4, 8} {
+			e.local(wasm.LocalGet, e.frame)
+			e.i32(1)
+			e.Code.Mem(wasm.I32Store, 2, e.appendOffset+offset)
+		}
+		e.appendAddress(0)
+		return nil
+	}
 	if isString(x.X.Type()) {
 		return e.subString(x)
 	}
@@ -165,6 +178,13 @@ func (e *emitter) builtin(name string, args []ssa.Value) error {
 		}
 		e.i32(abi.Size(t.Elem()))
 		e.helper(name + "Slice")
+		if name == "append" && len(args) == 2 && e.appendTemps[args[1]] {
+			// Do not keep copied pointers alive past the append.
+			e.appendAddress(12)
+			e.i32(0)
+			e.i32(abi.Size(t.Elem()))
+			e.Code.Fill()
+		}
 		return nil
 	}
 	return fmt.Errorf("unsupported builtin %s", name)
@@ -356,4 +376,97 @@ func (e *emitter) boundsFault(v ssa.Value, indices ...ssa.Value) error {
 	e.acceptPanic(1)
 	e.Code.Op(wasm.End)
 	return nil
+}
+
+// Truncating a slice in its own variable only changes the length word.
+// Require adjacent operands so no side effect can replace the header.
+// Preserve both pointer checks, including the field address computation.
+func truncateInPlace(s *ssa.Slice, ins []ssa.Instruction) bool {
+	if len(ins) < 3 {
+		return false
+	}
+	load, ok := ins[0].(*ssa.UnOp)
+	if !ok || load.Op != token.MUL || len(*load.Referrers()) != 1 {
+		return false
+	}
+
+	if _, ok := s.Type().Underlying().(*types.Slice); !ok {
+		return false
+	}
+	if s.X != load || s.Low != nil || s.Max != nil || len(*s.Referrers()) != 1 {
+		return false
+	}
+	high, ok := s.High.(*ssa.Const)
+	if !ok || high.Uint64() != 0 {
+		return false
+	}
+	addr := load.X
+	if field, ok := ins[2].(*ssa.FieldAddr); ok && len(ins) > 3 {
+		original, ok := addr.(*ssa.FieldAddr)
+		if !ok || field.Field != original.Field || field.X != original.X {
+			return false
+		}
+		addr = field
+		ins = ins[1:]
+	}
+	dst, ok := ins[2].(*ssa.Store)
+	if !ok || dst.Val != s || dst.Addr != addr {
+		return false
+	}
+	return true
+}
+
+// A single variadic append may use a scratch slice in the scanned shadow
+// frame. Require a complete initializer and immediate consumption with no
+// intervening calls, side exits or other uses of either address.
+func (e *emitter) matchAppend(a *ssa.Alloc, rest []ssa.Instruction) {
+	if len(rest) < 4 || len(*a.Referrers()) != 2 {
+		return
+	}
+	arr, ok := a.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Array)
+	if !ok || arr.Len() != 1 {
+		return
+	}
+	index, ok := rest[0].(*ssa.IndexAddr)
+	if !ok || index.X != a || len(*index.Referrers()) != 1 {
+		return
+	}
+	n, ok := index.Index.(*ssa.Const)
+	if !ok || n.Uint64() != 0 {
+		return
+	}
+	store, ok := rest[1].(*ssa.Store)
+	if !ok || store.Addr != index {
+		return
+	}
+	s, ok := rest[2].(*ssa.Slice)
+	if !ok || s.X != a || s.Low != nil || s.High != nil || s.Max != nil || len(*s.Referrers()) != 1 {
+		return
+	}
+	call, ok := rest[3].(*ssa.Call)
+	if !ok || len(call.Call.Args) != 2 || call.Call.Args[1] != s {
+		return
+	}
+	b, ok := call.Call.Value.(*ssa.Builtin)
+	if !ok || b.Name() != "append" {
+		return
+	}
+	// Share one aligned slot across appends, bounding the extra stack
+	// space for recursive functions, even for large element types.
+	size := abi.Size(arr)
+	if size <= 0 || size > 32 {
+		return
+	}
+	if e.appendTemps == nil {
+		e.appendTemps = make(map[ssa.Value]bool)
+	}
+	e.appendTemps[a] = true
+	e.appendTemps[s] = true
+	e.appendSize = max(e.appendSize, 12+(size+3)&^3)
+}
+
+func (e *emitter) appendAddress(off int) {
+	e.local(wasm.LocalGet, e.frame)
+	e.i32(e.appendOffset + off)
+	e.Code.Op(wasm.I32Add)
 }

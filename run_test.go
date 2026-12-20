@@ -2595,3 +2595,112 @@ func main(){}`))
 		}
 	}
 }
+
+func TestBorrowedHeaders(t *testing.T) {
+	m := gcModule(t, `package test
+
+type buffer struct { data []int; elem any }
+func reset(b *buffer) { b.data = b.data[:0] }
+func resetAddr(p *[]int) { *p = (*p)[:0] }
+func selectValue(b *buffer) int {
+    switch x:=b.elem.(type){
+    case string: return len(x)
+    case int: return x
+    }
+    return -1
+}
+func replace(b *buffer) { b.elem = "replacement" }
+func Check() bool {
+    b:=buffer{[]int{1,2,3},7}
+    initial:=b.data
+    reset(&b)
+    if len(b.data)!=0 || cap(b.data)!=3 || len(initial)!=3 {return false}
+    b.data=append(b.data,8)
+    if initial[0]!=8 {return false}
+    resetAddr(&b.data)
+    if len(b.data)!=0 || cap(b.data)!=3 {return false}
+    b.data=nil
+    reset(&b)
+    if b.data!=nil || selectValue(&b)!=7 {return false}
+    before:=b.elem
+    replace(&b)
+    return before.(int)==7 && selectValue(&b)==11
+}
+func Panic() (ok bool) {
+    defer func(){ok=recover()!=nil}()
+    reset(nil)
+    return false
+}`)
+	gcCheck(t, m, "Check", 1)
+	gcCheck(t, m, "Panic", 1)
+}
+
+func TestStructSnapshots(t *testing.T) {
+	m := gcModule(t, `package example
+import "runtime"
+type box struct { data any }
+type pair struct { a, b int32 }
+func wrap(v any) box { return box{v} }
+func (b box) read() any { return b.data }
+func (b box) write(v int32) box { b.data=v; return b }
+func addr(b box) *any { return &b.data }
+func initPair(i int32) pair { return pair{i,i+1} }
+func snapshots(p *pair) pair {
+    old := *p
+    p.b = 7
+    return old
+}
+func Check() bool {
+    v:=int32(42)
+    b:=wrap(&v)
+    p:=addr(b)
+    *p=nil
+    next:=b.write(9)
+    a:=initPair(2)
+    first:=snapshots(&a)
+    runtime.GC()
+    return *b.read().(*int32)==42 && next.read().(int32)==9 && *p==nil &&
+            wrap(nil).read()==nil && a.b==7 && first.a==2 && first.b==3
+}`)
+	gcCheck(t, m, "Check", 1)
+}
+
+func TestSingleAppend(t *testing.T) {
+	m := gcModule(t, `package test
+import "runtime"
+
+type pair struct { a, b *int }
+var list []int
+var edits int
+func destination() []int {return list}
+func replace() int {
+    edits++
+    list=[]int{12}
+    runtime.GC()
+    return 7
+}
+func Check() bool {
+    list=make([]int,1,2)
+    list[0]=5
+    saved:=list[:2]
+    list=append(destination(),replace())
+    if edits!=1 || len(list)!=2 || list[0]!=5 || list[1]!=7 || saved[1]!=7{return false}
+    list=append(list[:1],list[1])
+    if list[1]!=7{return false}
+    var p []pair
+    var boxed []any
+    for i:=0;i<1024;i++{
+        a:=new(int)
+        *a=i
+        p=append(p,pair{a,a})
+        boxed=append(boxed,a)
+    }
+    runtime.GC()
+    for i,x:=range p {
+        if *x.a!=i || x.a!=x.b || x.a!=boxed[i].(*int){return false}
+    }
+    return true
+}
+`)
+	gcCheck(t, m, "Check", 1)
+}

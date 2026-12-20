@@ -264,3 +264,48 @@ func TestGuestContinuationLifetime(t *testing.T) {
 		t.Fatal("completed guest handler retained an old continuation")
 	}
 }
+
+func TestLargeFreeRemainder(t *testing.T) {
+	testHeap(t, 8)
+	// A split at the head of the large class, then another at a
+	// non-head block. Both remainders must stay reachable.
+	first := alloc(640)
+	store(heapStatic, alloc(8))
+	second := alloc(1536)
+	store(heapStatic+4, alloc(8))
+	store(heapShadow, heapStatic+8)
+	collect()
+	if alloc(256) != first || alloc(768) != second ||
+		alloc(256) != first+264 || alloc(640) != second+776 {
+		t.Fatal("split lost a large free span or changed class order")
+	}
+}
+
+func TestSmallObjectGrowth(t *testing.T) {
+	testHeap(t, 64)
+	const count = 4096
+	for i := range uint32(count) {
+		store(heapStatic+4*i, alloc(8))
+	}
+	store(heapShadow, heapStatic+4*count)
+	check := func(percent int32, want uint32) {
+		t.Helper()
+		store(heapGCPercent, uint32(percent))
+		collect()
+		if got := load(heapBudget); got != want {
+			t.Fatalf("GOGC %d, budget %d, want %d", percent, got, want)
+		}
+	}
+	check(100, 16*heapPage)
+	check(10, 16*heapPage/10)
+	check(0, heapPage)
+	check(-1, heapMax)
+	store(heapLimit+4, 0)
+	store(heapLimit, load(heapBase)+load(heapAllocated)+2*heapPage)
+	check(100, 2*heapPage)
+	check(-1, 2*heapPage)
+	store(heapLimit+4, 1)
+	store(heapStatic+4*count, alloc(17*heapPage))
+	store(heapShadow, heapStatic+4*(count+1))
+	check(100, 18*heapPage+heapHeader)
+}

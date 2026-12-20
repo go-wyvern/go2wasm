@@ -139,6 +139,20 @@ func takeFree(size uint32, split bool) uint32 {
 			block := load(link)
 			span := load(block)
 			if span >= size {
+				// A large remainder stays in the same size class. Relink
+				// it in place instead of looking up that class again.
+				if span-size >= largeSpan && split {
+					rest := block + size
+					store(rest, span-size)
+					store(rest+4, load(block+4))
+					if link == class {
+						store(rest+8, load(block+8))
+					}
+					store(link, rest)
+					store(block, size)
+					store(heapCount, load(heapCount)+1)
+					return block
+				}
 				next := load(block + 4)
 				if link == class {
 					if next != 0 {
@@ -362,7 +376,18 @@ func heapSweep(index uint32) {
 	// Negative GOGC disables growth-based collection, not the soft limit.
 	budget := uint32(heapMax)
 	if percent := int32(load(heapGCPercent)); percent >= 0 {
-		growth := uint64(bytes) * uint64(percent) / 100
+		// Many small, long-lived objects take more time to trace per
+		// byte than a few buffers. Amortize that cost by allowing up
+		// to one small size class range per live object, capped at
+		// one MiB. Keep GOGC scaling and the soft limit intact.
+		allowance := uint32(16 * heapPage)
+		if live < allowance/largeSpan {
+			allowance = live * largeSpan
+		}
+		if bytes > allowance {
+			allowance = bytes
+		}
+		growth := uint64(allowance) * uint64(percent) / 100
 		if growth < heapMax {
 			budget = uint32(growth)
 		}

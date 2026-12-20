@@ -18,6 +18,11 @@ type emitter struct {
 	*program
 	tables            map[*ssa.Alloc]tableInit
 	borrowed          map[*ssa.UnOp]bool
+	truncations       map[*ssa.Slice]bool
+	paramInits        map[*ssa.Alloc]*ssa.Store
+	appendTemps       map[ssa.Value]bool
+	appendOffset      int
+	appendSize        int
 	locals            map[ssa.Value]int
 	tuples            map[ssa.Value][]int
 	roots             map[int]int // Wasm local index → byte offset in this shadow frame
@@ -70,8 +75,27 @@ func (e *emitter) function(fn *ssa.Function) error {
 				}
 				e.borrowed[x] = true
 			}
+			if x, ok := inst.(*ssa.Slice); ok && i > 0 && truncateInPlace(x, block.Instrs[i-1:]) {
+				if e.truncations == nil {
+					e.truncations = make(map[*ssa.Slice]bool)
+				}
+				e.truncations[x] = true
+			}
 			if alloc, ok := inst.(*ssa.Alloc); ok {
-				i += e.matchTable(alloc, block.Instrs[i+1:])
+				if store := readOnlyParam(alloc, block.Instrs[i+1:]); store != nil {
+					if e.paramInits == nil {
+						e.paramInits = make(map[*ssa.Alloc]*ssa.Store)
+					}
+					e.paramInits[alloc] = store
+				} else if load := initializedStruct(alloc, block.Instrs[i+1:]); load != nil {
+					if e.borrowed == nil {
+						e.borrowed = make(map[*ssa.UnOp]bool)
+					}
+					e.borrowed[load] = true
+				} else {
+					e.matchAppend(alloc, block.Instrs[i+1:])
+					i += e.matchTable(alloc, block.Instrs[i+1:])
+				}
 			}
 			v, ok := inst.(ssa.Value)
 			if !ok {
@@ -125,6 +149,8 @@ func (e *emitter) function(fn *ssa.Function) error {
 		}
 		e.traced = true
 	}
+	e.appendOffset = size
+	size += e.appendSize
 	if size > 0 {
 		e.frame = len(e.Params) + len(e.Locals)
 		e.Locals = append(e.Locals, wasm.I32)
@@ -227,6 +253,17 @@ func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error
 	case *ssa.MapUpdate:
 		return e.mapUpdate(x)
 	case *ssa.Store:
+		if a, ok := x.Addr.(*ssa.Alloc); ok && e.paramInits[a] == x {
+			return nil
+		}
+		if v, ok := x.Val.(*ssa.Slice); ok && e.truncations[v] {
+			if err := e.checkedPointer(x.Addr); err != nil {
+				return err
+			}
+			e.i32(0)
+			e.Code.Mem(wasm.I32Store, 2, 4)
+			return nil
+		}
 		return e.store(x)
 	}
 	v, ok := inst.(ssa.Value)
@@ -318,6 +355,13 @@ func (e *emitter) value(v ssa.Value) error {
 	case *ssa.Extract:
 		e.local(wasm.LocalGet, e.tuples[x.Tuple][x.Index])
 	case *ssa.Alloc:
+		if e.appendTemps[x] {
+			e.appendAddress(12)
+			return nil
+		}
+		if init := e.paramInits[x]; init != nil {
+			return e.load(init.Val)
+		}
 		sz, err := e.allocationSize(x.Type().Underlying().(*types.Pointer).Elem())
 		if err != nil {
 			return err
@@ -328,7 +372,7 @@ func (e *emitter) value(v ssa.Value) error {
 			e.i32(0)
 			return nil
 		}
-		if sz == 0 || (sz <= runtime.ShadowBytes && readOnlyLocal(x)) {
+		if sz == 0 || (sz <= runtime.ShadowBytes && readOnlyAfter(x, nil)) {
 			e.zeroSize = max(1, e.zeroSize, sz)
 			e.address(e.zeroBase)
 			return nil
@@ -350,6 +394,9 @@ func (e *emitter) value(v ssa.Value) error {
 	case *ssa.MakeSlice:
 		return e.makeSlice(x)
 	case *ssa.Slice:
+		if e.truncations[x] {
+			return e.load(x.X)
+		}
 		return e.slice(x)
 	case *ssa.SliceToArrayPointer:
 		return e.sliceToArray(x)
@@ -363,6 +410,11 @@ func (e *emitter) value(v ssa.Value) error {
 // consumer can read a slice or string header in place if the header itself
 // cannot escape or be mutated before the consumer has read its fields.
 func borrowHeader(x *ssa.UnOp, next ssa.Instruction) bool {
+	if x.Op == token.MUL {
+		if _, ok := x.Type().Underlying().(*types.Interface); ok {
+			return directAssertions(x)
+		}
+	}
 	if x.Op != token.MUL || len(*x.Referrers()) != 1 || (*x.Referrers())[0] != next {
 		return false
 	}
@@ -370,6 +422,8 @@ func borrowHeader(x *ssa.UnOp, next ssa.Instruction) bool {
 		return false
 	}
 	switch n := next.(type) {
+	case *ssa.Slice:
+		return n.X == x && !isString(x.Type())
 	case *ssa.Index:
 		return n.X == x
 	case *ssa.IndexAddr:
@@ -381,18 +435,20 @@ func borrowHeader(x *ssa.UnOp, next ssa.Instruction) bool {
 	return false
 }
 
-// A zero local whose address is only used to read fields or array
-// elements can share the immutable zero region. Keep the normal index
-// computation so dynamic out-of-range accesses still panic.
-func readOnlyLocal(v ssa.Value) bool {
+// Only allow field/element reads after the optional initialization.
+// Keep index checks, including for reads from the shared zero region.
+func readOnlyAfter(v ssa.Value, init *ssa.Store) bool {
 	for _, ref := range *v.Referrers() {
+		if ref == init {
+			continue
+		}
 		switch x := ref.(type) {
 		case *ssa.IndexAddr:
-			if !readOnlyLocal(x) {
+			if !readOnlyAfter(x, nil) {
 				return false
 			}
 		case *ssa.FieldAddr:
-			if !readOnlyLocal(x) {
+			if !readOnlyAfter(x, nil) {
 				return false
 			}
 		case *ssa.UnOp:
@@ -404,4 +460,98 @@ func readOnlyLocal(v ssa.Value) bool {
 		}
 	}
 	return true
+}
+
+// For concrete assertions the result comes from the boxed payload, so
+// there is no need to copy the interface header itself. Only borrow across
+// other pure tests on a single-predecessor path, never stores or calls.
+func directAssertions(x *ssa.UnOp) bool {
+	for _, use := range *x.Referrers() {
+		test, ok := use.(*ssa.TypeAssert)
+		if !ok {
+			return false
+		}
+		if _, iface := test.AssertedType.Underlying().(*types.Interface); iface {
+			return false
+		}
+		if !testPath(x, test) {
+			return false
+		}
+	}
+	return true
+}
+
+func testPath(x *ssa.UnOp, test *ssa.TypeAssert) bool {
+	block := test.Block()
+	// Cap the work on long switch chains.
+	for range 8 {
+		before := block != test.Block()
+		for i := len(block.Instrs) - 1; i >= 0; i-- {
+			inst := block.Instrs[i]
+			if !before {
+				before = inst == test
+				continue
+			}
+			if inst == x {
+				return true
+			}
+			switch inst.(type) {
+			case *ssa.If, *ssa.Extract, *ssa.TypeAssert:
+			default:
+				return false
+			}
+		}
+		if len(block.Preds) != 1 {
+			return false
+		}
+		block = block.Preds[0]
+	}
+	return false
+}
+
+// An SSA struct parameter is already an immutable snapshot. A value
+// receiver often gets a local address just to read its fields. Forward
+// the snapshot when neither the address nor a subaddress can escape.
+func readOnlyParam(a *ssa.Alloc, after []ssa.Instruction) *ssa.Store {
+	if a.Heap || len(after) == 0 {
+		return nil
+	}
+	s, ok := after[0].(*ssa.Store)
+	if !ok || s.Addr != a {
+		return nil
+	}
+	if _, ok := s.Val.(*ssa.Parameter); !ok {
+		return nil
+	}
+	if _, ok := s.Val.Type().Underlying().(*types.Struct); !ok || !readOnlyAfter(a, s) {
+		return nil
+	}
+	return s
+}
+
+// A freshly constructed struct can itself serve as the immutable SSA
+// result. Require a straight sequence of field initializers and one final
+// load. Reject any other use of the allocation or of a field address.
+func initializedStruct(a *ssa.Alloc, after []ssa.Instruction) *ssa.UnOp {
+	if a.Heap || len(*a.Referrers()) < 2 {
+		return nil
+	}
+	n := len(*a.Referrers()) - 1
+	if len(after) < 2*n+1 {
+		return nil
+	}
+	for i := range n {
+		f, ok := after[i*2].(*ssa.FieldAddr)
+		if !ok || f.X != a || len(*f.Referrers()) != 1 {
+			return nil
+		}
+		s, ok := after[i*2+1].(*ssa.Store)
+		if !ok || s.Addr != f {
+			return nil
+		}
+	}
+	if x, ok := after[n*2].(*ssa.UnOp); ok && x.Op == token.MUL && x.X == a {
+		return x
+	}
+	return nil
 }
