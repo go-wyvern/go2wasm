@@ -1,7 +1,7 @@
 //go:build ignore
 
 // Package js implements the synchronous syscall/js API for standalone
-// and host modules. Handles belong to one JS realm for the life of an instance.
+// and host modules. Handles belong to one JS realm and are traced by the Go heap.
 package js
 
 import (
@@ -41,7 +41,8 @@ func request(op, a, b, c, d uint32) uint32 {
 	r := hostCall(op, a, b, c, d)
 	const thrown = 1 << 31
 	if r&thrown != 0 {
-		panic(Error{Value{ref: r &^ thrown}})
+		ref := reference(r &^ thrown)
+		panic(Error{Value{ref: ref}})
 	}
 	return r
 }
@@ -83,8 +84,25 @@ func (t Type) String() string {
 
 type Value struct {
 	_   [0]func()
-	ref uint32
+	ref unsafe.Pointer
 }
+
+// Encode a realm-local ID as a non-dereferenceable pointer outside linear
+// memory. The ordinary pointer rules now cover shadow slots, static roots,
+// slices and suspended tasks, without allocating a finalizer per value.
+// Match JSHandleTag in internal/runtime/source.go. The extra bit preserves
+// the borrowed argument vector (1<<20) across nested callbacks.
+const handleTag = 0x6a400000
+
+func reference(id uint32) unsafe.Pointer {
+	if id == 0 {
+		return nil
+	}
+	return unsafe.Pointer(uintptr(handleTag | id))
+}
+
+func raw(p unsafe.Pointer) uint32 { return uint32(uintptr(p)) &^ handleTag }
+
 type Error struct{ Value }
 
 func (e Error) Error() string {
@@ -103,24 +121,26 @@ func (e *ValueError) Error() string {
 	return "syscall/js: call of " + e.Method + " on " + e.Type.String()
 }
 
-func Undefined() Value                  { return Value{} }
-func Null() Value                       { return Value{ref: 1} }
-func Global() Value                     { return Value{ref: 2} }
-func (v Value) IsUndefined() bool       { return v.ref == 0 }
-func (v Value) IsNull() bool            { return v.ref == 1 }
-func (v Value) IsNaN() bool             { return v.Type() == TypeNumber && !v.Equal(v) }
-func (v Value) Type() Type              { return Type(request(opType, v.ref, 0, 0, 0)) }
-func (v Value) Equal(w Value) bool      { return request(opEqual, v.ref, w.ref, 0, 0) != 0 }
-func (v Value) Truthy() bool            { return request(opTruthy, v.ref, 0, 0, 0) != 0 }
-func (v Value) InstanceOf(t Value) bool { return request(opInstanceOf, v.ref, t.ref, 0, 0) != 0 }
+func Undefined() Value             { return Value{} }
+func Null() Value                  { return Value{ref: reference(1)} }
+func Global() Value                { return Value{ref: reference(2)} }
+func (v Value) IsUndefined() bool  { return raw(v.ref) == 0 }
+func (v Value) IsNull() bool       { return raw(v.ref) == 1 }
+func (v Value) IsNaN() bool        { return v.Type() == TypeNumber && !v.Equal(v) }
+func (v Value) Type() Type         { return Type(request(opType, raw(v.ref), 0, 0, 0)) }
+func (v Value) Equal(w Value) bool { return request(opEqual, raw(v.ref), raw(w.ref), 0, 0) != 0 }
+func (v Value) Truthy() bool       { return request(opTruthy, raw(v.ref), 0, 0, 0) != 0 }
+func (v Value) InstanceOf(t Value) bool {
+	return request(opInstanceOf, raw(v.ref), raw(t.ref), 0, 0) != 0
+}
 
 func number(f float64) Value {
-	id := request(opNumber, uint32(uintptr(unsafe.Pointer(&f))), 0, 0, 0)
+	id := reference(request(opNumber, uint32(uintptr(unsafe.Pointer(&f))), 0, 0, 0))
 	runtime.KeepAlive(&f)
 	return Value{ref: id}
 }
 func text(s string) Value {
-	id := request(opString, uint32(uintptr(unsafe.Pointer(unsafe.StringData(s)))), uint32(len(s)), 0, 0)
+	id := reference(request(opString, uint32(uintptr(unsafe.Pointer(unsafe.StringData(s)))), uint32(len(s)), 0, 0))
 	runtime.KeepAlive(s)
 	return Value{ref: id}
 }
@@ -134,9 +154,9 @@ func ValueOf(x any) Value {
 		return x.Value
 	case bool:
 		if x {
-			return Value{ref: 3}
+			return Value{ref: reference(3)}
 		}
-		return Value{ref: 4}
+		return Value{ref: reference(4)}
 	case string:
 		return text(x)
 	case int:
@@ -190,51 +210,59 @@ func (v Value) require(method string, kind Type) {
 }
 func (v Value) Get(key string) Value {
 	v.require("Get", TypeObject)
-	return Value{ref: request(opGet, v.ref, text(key).ref, 0, 0)}
+	k := text(key).ref
+	return Value{ref: reference(request(opGet, raw(v.ref), raw(k), 0, 0))}
 }
 func (v Value) Set(key string, x any) {
 	v.require("Set", TypeObject)
-	request(opSet, v.ref, text(key).ref, ValueOf(x).ref, 0)
+	k := text(key).ref
+	val := ValueOf(x).ref
+	request(opSet, raw(v.ref), raw(k), raw(val), 0)
 }
 func (v Value) Delete(key string) {
 	v.require("Delete", TypeObject)
-	request(opDelete, v.ref, text(key).ref, 0, 0)
+	k := text(key).ref
+	request(opDelete, raw(v.ref), raw(k), 0, 0)
 }
 func (v Value) Index(i int) Value {
 	v.require("Index", TypeObject)
-	return Value{ref: request(opGet, v.ref, number(float64(i)).ref, 0, 0)}
+	k := number(float64(i)).ref
+	return Value{ref: reference(request(opGet, raw(v.ref), raw(k), 0, 0))}
 }
 func (v Value) SetIndex(i int, x any) {
 	v.require("SetIndex", TypeObject)
-	request(opSet, v.ref, number(float64(i)).ref, ValueOf(x).ref, 0)
+	k := number(float64(i)).ref
+	val := ValueOf(x).ref
+	request(opSet, raw(v.ref), raw(k), raw(val), 0)
 }
 func (v Value) Length() int {
 	v.require("Length", TypeObject)
 	return v.Get("length").Int()
 }
 
-func (v Value) invoke(op, key uint32, args []any) Value {
-	refs := make([]uint32, len(args))
+func (v Value) invoke(op uint32, key unsafe.Pointer, args []any) Value {
+	// Keep converted values rooted while later arguments are converted.
+	refs := make([]unsafe.Pointer, len(args))
 	for i, x := range args {
 		refs[i] = ValueOf(x).ref
 	}
 	ptr, n := uint32(uintptr(unsafe.Pointer(unsafe.SliceData(refs)))), uint32(len(refs))
-	var id uint32
+	var id unsafe.Pointer
 	if op == opCall {
-		id = request(op, v.ref, key, ptr, n)
+		id = reference(request(op, raw(v.ref), raw(key), ptr, n))
 	} else {
-		id = request(op, v.ref, ptr, n, 0)
+		id = reference(request(op, raw(v.ref), ptr, n, 0))
 	}
 	runtime.KeepAlive(refs)
 	return Value{ref: id}
 }
 func (v Value) Invoke(args ...any) Value {
 	v.require("Invoke", TypeFunction)
-	return v.invoke(opInvoke, 0, args)
+	return v.invoke(opInvoke, nil, args)
 }
 func (v Value) New(args ...any) Value {
 	v.require("New", TypeFunction)
-	return v.invoke(opNew, 0, args)
+	return v.invoke(opNew, nil, args)
 }
 func (v Value) Call(method string, args ...any) Value {
 	v.require("Call", TypeObject)
@@ -244,17 +272,17 @@ func (v Value) Call(method string, args ...any) Value {
 func (v Value) float(method string) float64 {
 	v.require(method, TypeNumber)
 	var f float64
-	request(opFloat, v.ref, uint32(uintptr(unsafe.Pointer(&f))), 0, 0)
+	request(opFloat, raw(v.ref), uint32(uintptr(unsafe.Pointer(&f))), 0, 0)
 	return f
 }
 func (v Value) Float() float64 { return v.float("Float") }
 func (v Value) Int() int       { return int(v.float("Int")) }
-func (v Value) Bool() bool     { v.require("Bool", TypeBoolean); return v.ref == 3 }
+func (v Value) Bool() bool     { v.require("Bool", TypeBoolean); return raw(v.ref) == 3 }
 
-func utf8String(id uint32) string {
-	n := request(opUTF8, id, 0, 0, 0)
+func utf8String(ref unsafe.Pointer) string {
+	n := request(opUTF8, raw(ref), 0, 0, 0)
 	buf := make([]byte, n)
-	request(opUTF8, id, uint32(uintptr(unsafe.Pointer(unsafe.SliceData(buf)))), n, 0)
+	request(opUTF8, raw(ref), uint32(uintptr(unsafe.Pointer(unsafe.SliceData(buf)))), n, 0)
 	return string(buf)
 }
 func (v Value) String() string {
@@ -263,17 +291,17 @@ func (v Value) String() string {
 	case TypeString:
 		return utf8String(v.ref)
 	case TypeNumber, TypeBoolean:
-		return "<" + t.String() + ": " + utf8String(request(opStringify, v.ref, 0, 0, 0)) + ">"
+		return "<" + t.String() + ": " + utf8String(reference(request(opStringify, raw(v.ref), 0, 0, 0))) + ">"
 	}
 	return "<" + t.String() + ">"
 }
 func CopyBytesToGo(dst []byte, src Value) int {
-	n := request(opCopyToGo, uint32(uintptr(unsafe.Pointer(unsafe.SliceData(dst)))), uint32(len(dst)), src.ref, 0)
+	n := request(opCopyToGo, uint32(uintptr(unsafe.Pointer(unsafe.SliceData(dst)))), uint32(len(dst)), raw(src.ref), 0)
 	runtime.KeepAlive(dst)
 	return int(n)
 }
 func CopyBytesToJS(dst Value, src []byte) int {
-	n := request(opCopyToJS, dst.ref, uint32(uintptr(unsafe.Pointer(unsafe.SliceData(src)))), uint32(len(src)), 0)
+	n := request(opCopyToJS, raw(dst.ref), uint32(uintptr(unsafe.Pointer(unsafe.SliceData(src)))), uint32(len(src)), 0)
 	runtime.KeepAlive(src)
 	return int(n)
 }
@@ -292,7 +320,7 @@ func FuncOf(fn func(this Value, args []Value) any) Func {
 	}
 	nextID++
 	id := nextID
-	v := Value{ref: request(opCallback, id, 0, 0, 0)}
+	v := Value{ref: reference(request(opCallback, id, 0, 0, 0))}
 	callbacks[id] = fn
 	return Func{v, id}
 }
@@ -306,14 +334,15 @@ func (f Func) Release() {
 // Exported only when FuncOf is reachable. Re-entry runs on the active
 // Wasm task and uses the original Go heap, channels and closure environment.
 func dispatch(id, this, array uint32) uint32 {
+	receiver := reference(this)
 	fn := callbacks[id]
 	if fn == nil {
 		panic("syscall/js: released function")
 	}
-	values := Value{ref: array}
+	values := Value{ref: reference(array)}
 	args := make([]Value, values.Length())
 	for i := range args {
 		args[i] = values.Index(i)
 	}
-	return ValueOf(fn(Value{ref: this}, args)).ref
+	return raw(ValueOf(fn(Value{ref: receiver}, args)).ref)
 }

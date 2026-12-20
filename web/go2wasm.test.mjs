@@ -248,6 +248,7 @@ func Check() bool { return host.Check() }` } })
 
 import (
     "os"
+    "runtime"
     "syscall/js"
 )
 
@@ -256,6 +257,7 @@ var apply = js.Global().Get("Function").New("cb", "x", "return cb.call({n:6}, x,
 func RoundTrip(x int) int {
     result := make(chan int, 1)
     cb := js.FuncOf(func(this js.Value, args []js.Value) any {
+        runtime.GC()
         if len(args) != 2 || args[1].String() != "水" { panic("invalid callback arguments") }
         n := this.Get("n").Int() * args[0].Int()
         result <- n
@@ -265,16 +267,28 @@ func RoundTrip(x int) int {
     return apply.Invoke(cb, x).Int() + <-result
 }
 
+// Exceed the handle table capacity with short-lived distinct values.
+// The callback and retained object must still work after slot reuse.
+func Churn() int {
+    obj := js.Global().Get("Object").New()
+    obj.Set("n", 17)
+    for i := 0; i < (1<<20)+32; i++ {
+        if js.ValueOf(i).Int() != i { panic("stale handle") }
+        if i%8192 == 0 { runtime.GC() }
+    }
+    return obj.Get("n").Int()
+}
+
 func Exit() {
     cb := js.FuncOf(func(js.Value, []js.Value) any { os.Exit(7); return nil })
     js.Global().Get("Function").New("cb", "try { cb() } catch {}").Invoke(cb)
 }` }
     })
-    const values = [session.result, await session.call('RoundTrip', 4)]
+    const values = [session.result, await session.call('Churn'), await session.call('RoundTrip', 4)]
     session.stop()
     return { values, bytes: Array.from(session.wasm) }
   })
-  assert.deepEqual(javascript.values, [37, 49])
+  assert.deepEqual(javascript.values, [37, 17, 49])
   savedJS = Uint8Array.from(javascript.bytes)
   await workers(page)
 

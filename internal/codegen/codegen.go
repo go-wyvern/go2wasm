@@ -30,6 +30,7 @@ type program struct {
 	finalizerShapes           map[string]wasm.Function
 	finalizerAdapters         map[string]int
 	profileAddr               int
+	jsSweep                   int // import index plus one, zero for programs without syscall/js
 	recursive                 bool
 	globalsEnd                int
 	reflectList               int
@@ -88,22 +89,23 @@ var (
 	standaloneTableLibrary = runtimeCache(func() map[string][]byte { return runtime.HostSources(runtime.DefaultGroupSize) })
 )
 
-func runtimeCache(sources func() map[string][]byte) func(int) (*library, error) {
+func runtimeCache(sources func() map[string][]byte) func(int, int) (*library, error) {
 	var byOffset sync.Map
-	return func(offset int) (*library, error) {
-		load, _ := byOffset.LoadOrStore(offset, sync.OnceValues(func() (*library, error) {
-			return buildRuntime(sources(), offset)
+	return func(offset, jsSweep int) (*library, error) {
+		// Modules with the same import count can use different services.
+		load, _ := byOffset.LoadOrStore([2]int{offset, jsSweep}, sync.OnceValues(func() (*library, error) {
+			return buildRuntime(sources(), offset, jsSweep)
 		}))
 		return load.(func() (*library, error))()
 	}
 }
 
-func buildRuntime(sources map[string][]byte, offset int) (*library, error) {
+func buildRuntime(sources map[string][]byte, offset, jsSweep int) (*library, error) {
 	pkg, err := frontend.BuildRuntime(sources)
 	if err != nil {
 		return nil, err
 	}
-	p := program{intrinsics: true, root: pkg}
+	p := program{intrinsics: true, root: pkg, jsSweep: jsSweep}
 	var funcs []*ssa.Function
 	names := make(map[string]int)
 	for _, name := range slices.Sorted(maps.Keys(pkg.Members)) {
@@ -232,7 +234,7 @@ func Lower(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool) 
 			if p.values {
 				library = valueLibrary
 			}
-			lib, err := library(len(m.Imports))
+			lib, err := library(len(m.Imports), p.jsSweep)
 			if err != nil {
 				return m, fmt.Errorf("compile standalone runtime: %w", err)
 			}
@@ -242,6 +244,9 @@ func Lower(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool) 
 		// Partition globals by pointer content so bulk static data does
 		// not conservatively pin allocations or dominate scan time.
 		p.globalsEnd = end
+		if p.jsSweep != 0 {
+			end += runtime.JSMarkBytes
+		}
 		// Sample records contain encoded PCs and counters, never GC roots.
 		if p.profile {
 			p.profileAddr = end
@@ -315,6 +320,10 @@ func (p *program) services(m *wasm.Module, funcs []*ssa.Function) ([]*ssa.Functi
 		f.Module, f.Export = module, name
 		p.indices[fn] = len(m.Imports)
 		m.Imports = append(m.Imports, f)
+		if module == wasm.JSModule {
+			m.Imports = append(m.Imports, wasm.Function{Module: module, Export: "sweep", Params: []byte{wasm.I32}})
+			p.jsSweep = len(m.Imports)
+		}
 	}
 	return defined, nil
 }

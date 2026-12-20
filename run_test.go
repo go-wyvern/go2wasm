@@ -2468,6 +2468,29 @@ func Nested() int{
 	if !throws(func(){outer.Invoke(7)}){return -2}
 	return x+<-out
 }
+var saved [2]js.Value
+func Retain() bool {
+	obj:=js.Global().Get("Object")
+	saved[0]=obj.New()
+	saved[0].Set("n",33)
+	values:=[]js.Value{obj.New(),js.ValueOf("saved")}
+	values[0].Set("other",saved[0])
+	gc:=js.FuncOf(func(js.Value,[]js.Value)any{runtime.GC();return nil})
+	defer gc.Release()
+	getter:=function.New("gc","return {get f(){gc();return function(x){return x.n}}}").Invoke(gc)
+	if getter.Call("f",map[string]any{"n":42}).Int()!=42{return false}
+	var caught js.Error
+	func(){
+		defer func(){caught=recover().(js.Error)}()
+		function.New("throw new Error('kept')").Invoke()
+	}()
+	for n:=0;n<8;n++ {
+		for i:=0;i<128;i++ { saved[1]=js.ValueOf(i+128*n) }
+		runtime.GC()
+	}
+	return values[0].Get("other").Equal(saved[0]) && saved[0].Get("n").Int()==33 &&
+		values[1].String()=="saved" && saved[1].Int()==1023 && caught.Get("message").String()=="kept"
+}
 func Values() bool{
 	echo:=function.New("x","return x")
 	v:=echo.Invoke(map[string]any{"s":"\ufeffhello 水","b":true})
@@ -2502,7 +2525,7 @@ func main(){}`
 	for _, test := range []struct {
 		name string
 		want uint64
-	}{{"Nested", 42}, {"Nested", 42}, {"Values", 1}} {
+	}{{"Nested", 42}, {"Nested", 42}, {"Values", 1}, {"Retain", 1}} {
 		v, err := e.Call(t.Context(), code, test.name)
 		if err != nil || len(v) != 1 || v[0] != test.want {
 			t.Fatalf("%s: got %v, %v", test.name, v, err)

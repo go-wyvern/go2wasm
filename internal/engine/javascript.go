@@ -41,7 +41,10 @@ func InstallJS(ctx context.Context, rt wazero.Runtime) (func(context.Context) fu
 	js.ref(vm.GlobalObject())
 	js.ref(vm.ToValue(true))
 	js.ref(vm.ToValue(false))
-	_, err := rt.NewHostModuleBuilder(wasm.JSModule).NewFunctionBuilder().WithFunc(js.call).Export("call").Instantiate(ctx)
+	_, err := rt.NewHostModuleBuilder(wasm.JSModule).
+		NewFunctionBuilder().WithFunc(js.call).Export("call").
+		NewFunctionBuilder().WithFunc(js.sweep).Export("sweep").
+		Instantiate(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -78,16 +81,12 @@ type jsRealm struct {
 	stringify     goja.Callable
 	get, set, del goja.Callable
 	refs          []goja.Value
+	free          []uint32
 	ids           map[any]uint32
 	callbacks     map[uint32]*goja.Object
 }
 
-// Go and JS references can be retained across reentrant calls. Keep stable
-// handles for the lifetime of the module, with a finite per-call budget.
-func (j *jsRealm) ref(v goja.Value) uint32 {
-	if v == nil {
-		return 0
-	}
+func jsKey(v goja.Value) any {
 	// goja Unicode strings may contain slices. Keep them out of map keys.
 	// Number bits distinguish signed zeros and allow NaNs as keys.
 	var key any = v
@@ -97,7 +96,24 @@ func (j *jsRealm) ref(v goja.Value) uint32 {
 	case goja.IsNumber(v):
 		key = math.Float64bits(v.ToFloat())
 	}
+	return key
+}
+
+// Intern until the Wasm collector has traced all Go references, including
+// the suspended frames of nested callbacks.
+func (j *jsRealm) ref(v goja.Value) uint32 {
+	if v == nil {
+		return 0
+	}
+	key := jsKey(v)
 	if id, ok := j.ids[key]; ok && j.refs[id].SameAs(v) {
+		return id
+	}
+	if n := len(j.free); n != 0 {
+		id := j.free[n-1]
+		j.free = j.free[:n-1]
+		j.refs[id] = v
+		j.ids[key] = id
 		return id
 	}
 	if len(j.refs) >= jsHandleLimit {
@@ -109,11 +125,27 @@ func (j *jsRealm) ref(v goja.Value) uint32 {
 	return id
 }
 
+func (j *jsRealm) sweep(_ context.Context, m api.Module, ptr uint32) {
+	marks := jsBytes(m, ptr, jsHandleLimit/8)
+	for id := 5; id < len(j.refs); id++ {
+		v := j.refs[id]
+		if v == nil || marks[id>>3]&(1<<(id&7)) != 0 {
+			continue
+		}
+		// Two distinct JS strings can have the same Go representation.
+		if key := jsKey(v); j.ids[key] == uint32(id) {
+			delete(j.ids, key)
+		}
+		j.refs[id] = nil
+		j.free = append(j.free, uint32(id))
+	}
+}
+
 func (j *jsRealm) value(id uint32) goja.Value {
 	if id == jsHandleLimit && j.callbackArgs != nil {
 		return j.callbackArgs
 	}
-	if id >= uint32(len(j.refs)) {
+	if id >= uint32(len(j.refs)) || j.refs[id] == nil {
 		panic("syscall/js: invalid reference")
 	}
 	return j.refs[id]
@@ -142,7 +174,7 @@ func (j *jsRealm) args(m api.Module, ptr, n uint32) []goja.Value {
 	src := jsBytes(m, ptr, 4*n)
 	args := make([]goja.Value, n)
 	for i := range args {
-		args[i] = j.value(binary.LittleEndian.Uint32(src[4*i:]))
+		args[i] = j.value(binary.LittleEndian.Uint32(src[4*i:]) &^ 0x6a400000)
 	}
 	return args
 }
@@ -289,8 +321,9 @@ func (j *jsRealm) dispatch(m api.Module, op, a, b, c, d uint32) uint32 {
 		return j.ref(obj)
 	case 11: // Call
 		this := j.value(a)
+		args := j.args(m, c, d) // A getter may re-enter Go and run GC.
 		fn := jsApply(j.get, goja.Undefined(), this, j.value(b))
-		return j.invoke(fn, this, j.args(m, c, d))
+		return j.invoke(fn, this, args)
 	case 12: // FuncOf
 		return j.callback(m, a)
 	case 13: // Release

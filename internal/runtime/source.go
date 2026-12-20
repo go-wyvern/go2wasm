@@ -10,6 +10,9 @@ import (
 // Layout shared by the compiler and the embedded runtime. These offsets
 // are internal diagnostics, not a versioned application ABI.
 const (
+	JSMarkBytes      = (1 << 20) / 8
+	JSHandleTag      = 0x6a400000
+	StaticRoots      = staticRoots
 	ProfileBase      = profileBase
 	ProfileRate      = profileRate
 	ProfileBytes     = profileBytes
@@ -112,6 +115,9 @@ var slices []byte
 // These private declarations become Wasm instructions, never host imports.
 // Only the compiler's own runtime package may use them.
 const intrinsics = `package runtime
+func markJS(ptr uint32)
+func clearJS()
+func sweepJS()
 func loadByte(p uint32) uint32
 func storeByte(p, value uint32)
 func load(p uint32) uint32

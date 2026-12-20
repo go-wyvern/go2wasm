@@ -123,13 +123,13 @@ Compile / CompileFiles → Wasm 字节 → 保存到文件
 
 ### 可选宿主服务
 
-编译器根据可达代码生成导入，同一程序可以组合使用多项服务。编译器按导入函数数量缓存运行时代码，避免复用偏移量不同的函数索引。v4 宿主可以使用 JavaScript，客体通过宿主 API 调用。随机字节和 GOROOT 挂载仅支持独立模块。
+编译器根据可达代码生成导入，同一程序可以组合使用多项服务。编译器按导入函数数量和 JavaScript 回收函数索引缓存运行时代码，避免复用偏移量不同的函数索引。v4 宿主可以使用 JavaScript，客体通过宿主 API 调用。随机字节和 GOROOT 挂载仅支持独立模块。
 
 **随机字节**由宿主通过 `go2wasm.random.fill(ptr, size)` 提供。原生端调用 Go 的 `crypto/rand.Read`。浏览器 Worker 使用 Web Crypto 的 `getRandomValues`，每次最多填充 65,536 字节，无需开启 `javascript: true`。SDK 在实例化后调用 `__go2wasm_start`，因此包初始化时也能请求随机数。随机源不可用或读取失败时，程序停止执行。自定义宿主必须填满实例导出内存中的整个请求范围，否则必须触发陷阱。
 
 **只读 Go 源码树**。原生 CLI 用 `-goroot` 指定目录，Go SDK 在编译和运行前设置 `engine.GOROOT`。默认值为空。开启后，程序用 `runtime.GOROOT()` 取得虚拟路径 `/goroot`。`go2wasm.fs.read` 接收相对路径，通过 `os.OpenRoot` 限制访问范围，按需读取文件内容、元数据和目录项。单次目录列表最多 16 MiB，读取起始偏移量最大为 2³¹−1。文件和宿主路径都不写入 Wasm。保存后再运行时可指定另一棵源码树，未提供必要挂载时加载失败。浏览器不能挂载本机 GOROOT。
 
-**同步 JavaScript 调用**。`go2wasm.js.call` 以句柄传递值。SDK 实例化模块后调用 `__go2wasm_start`，让包初始化代码也可以访问实例内存，并通过 `__go2wasm_js_callback` 同步回调 Go。用完 `js.Func` 后应调用 `Release`。值句柄随实例销毁，每个实例最多 2²⁰ 个。当前不提供 Node.js 事件循环。
+**同步 JavaScript 调用**。`go2wasm.js.call` 以句柄传递值。SDK 实例化模块后调用 `__go2wasm_start`，让包初始化代码也可以访问实例内存，并通过 `__go2wasm_js_callback` 同步回调 Go。用完 `js.Func` 后应调用 `Release`。Go GC 标记仍被 Go 对象引用的 JavaScript 值，通过 `go2wasm.js.sweep` 释放其余槽位供后续复用。每个实例有 2²⁰ 个槽位，包含保留值。新编译的模块需要配套发布新版 `javascript.js`，新版桥接也能运行旧模块。当前不提供 Node.js 事件循环。
 
 原生 CLI 和 Go SDK 使用独立的纯 Go goja 环境，未注入文件、进程或网络 API。浏览器 Web SDK 默认关闭 JavaScript 访问。**只对可信代码设置 `javascript: true`**。`js.Global()` 指向执行 Worker 的全局对象，能访问网络 API，不能直接操作页面 DOM。站点的内容安全策略可能禁止 `Function` 动态构造。
 

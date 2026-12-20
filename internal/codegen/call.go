@@ -178,6 +178,10 @@ func (e *emitter) call(x *ssa.Call) error {
 
 // Only declarations in the private embedded runtime are lowered here.
 func (e *emitter) intrinsic(name string, args []ssa.Value) error {
+	// Avoid even a branch in the per-word scan for non-JS programs.
+	if e.jsSweep == 0 && (name == "markJS" || name == "clearJS" || name == "sweepJS") {
+		return nil
+	}
 	for i, v := range args {
 		if name == "zero" && i == 1 {
 			e.i32(0)
@@ -187,6 +191,39 @@ func (e *emitter) intrinsic(name string, args []ssa.Value) error {
 		}
 	}
 	switch name {
+	case "clearJS":
+		e.word(runtime.StaticRoots)
+		e.i32(0)
+		e.i32(runtime.JSMarkBytes)
+		e.Code.Fill()
+	case "markJS":
+		// Match the opaque, out-of-heap pointer tag in syscall/js. As
+		// with Go pointers, false positives can only delay reclamation.
+		// The bitmap lives directly after the static roots, so the
+		// collector itself never traces these bits as pointers.
+		id, addr := e.scratch(), e.scratch()
+		e.i32(runtime.JSHandleTag)
+		e.Code.Op(wasm.I32Sub)
+		e.local(wasm.LocalTee, id)
+		e.i32(runtime.JSMarkBytes * 8)
+		e.Code.Op(wasm.I32LtU, wasm.If, wasm.Empty)
+		e.word(runtime.StaticRoots)
+		e.local(wasm.LocalGet, id)
+		e.i32(3)
+		e.Code.Op(wasm.I32ShrU, wasm.I32Add)
+		e.local(wasm.LocalTee, addr)
+		e.local(wasm.LocalGet, addr)
+		e.Code.Mem(wasm.I32Load8U, 0, 0)
+		e.i32(1)
+		e.local(wasm.LocalGet, id)
+		e.i32(7)
+		e.Code.Op(wasm.I32And, wasm.I32Shl, wasm.I32Or)
+		e.Code.Mem(wasm.I32Store8, 0, 0)
+		e.Code.Op(wasm.End)
+	case "sweepJS":
+		e.word(runtime.StaticRoots)
+		e.Code.Op(wasm.Call)
+		e.Code.Index(e.jsSweep - 1)
 	case "loadFloat":
 		e.Code.Mem(wasm.F64Load, 3, 0)
 	case "invokeEvent":

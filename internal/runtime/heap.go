@@ -240,6 +240,7 @@ func heapScan(begin, end, pending uint32) uint32 {
 		// A self-reference cannot make a block reachable. In particular,
 		// makeSlice's header points into its own storage, which otherwise
 		// permanently pins an unreachable finalizer on SliceData/StringData.
+		markJS(ptr)
 		if ptr >= base+heapHeader && ptr < top && (ptr < begin || ptr >= end) {
 			block := heapOwner(top, ptr)
 			header := load(block)
@@ -284,6 +285,7 @@ func collect() {
 	// The immutable zero/literal pool between globals and frames
 	// cannot point at heap storage. Incidental words in long literals
 	// can otherwise retain entire backing arrays.
+	clearJS()
 	pending := heapScan(heapStatic, load(staticRoots), 0)
 	pending = heapScan(base-load(shadowCapacity), roots, pending)
 	// Keep cleanup closures and arguments strong, even if they retain
@@ -296,6 +298,8 @@ func collect() {
 	if load(finalizerHead) != 0 {
 		heapFinalizers(top)
 	}
+	// Include references held by resurrectable objects.
+	sweepJS()
 	// Run after finalizer marking. Cleanups never resurrect the subject,
 	// so all registrations on unreachable cycles are eligible together.
 	for f := load(cleanupHead); f != 0; f = load(f) {

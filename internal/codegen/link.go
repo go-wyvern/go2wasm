@@ -45,7 +45,7 @@ func (p *program) link(m *wasm.Module, c linker.Contract) error {
 		if p.hostPath == "" && runtime.GroupSize != runtime.DefaultGroupSize {
 			library = standaloneTableLibrary
 		}
-		lib, err := library(len(m.Imports))
+		lib, err := library(len(m.Imports), p.jsSweep)
 		if err != nil {
 			return fmt.Errorf("compile host runtime: %w", err)
 		}

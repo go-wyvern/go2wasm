@@ -39,11 +39,12 @@ export function randomImports(instance) {
 }
 
 // syscall/js bridge for one standalone or host instance.
-// Handles stay valid for its lifetime. Interning also preserves the
-// identity of objects and functions across nested Go ↔ JavaScript calls.
+// Intern references until the shared Go collector reports them unreachable.
+// Old modules without the sweep import retain the original lifetime policy.
 export function javascriptImports(instance) {
   const values = [undefined, null, globalThis, true, false]
   const handles = new Map(values.map((value, id) => [value, id]))
+  const free = []
   const callbacks = new Map()
   let trap, callbackArgs
   const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
@@ -51,19 +52,22 @@ export function javascriptImports(instance) {
   const negativeZero = Symbol()
   const limit = 1 << 20
 
+  // Map treats +0 and -0 as the same key, but Float must preserve the sign.
+  const keyFor = value => Object.is(value, -0) ? negativeZero : value
   function save(value) {
-    // Map treats +0 and -0 as the same key, but Float must preserve the sign.
-    const key = Object.is(value, -0) ? negativeZero : value
+    const key = keyFor(value)
     const id = handles.get(key)
     if (id !== undefined) return id
-    if (values.length >= limit) throw new RangeError('syscall/js handle limit exceeded')
-    handles.set(key, values.length)
-    return values.push(value) - 1
+    const slot = free.length ? free.pop() : values.length
+    if (slot >= limit) throw new RangeError('syscall/js handle limit exceeded')
+    values[slot] = value
+    handles.set(key, slot)
+    return slot
   }
 
   function load(id) {
     if (id === limit && callbackArgs) return callbackArgs
-    if (id >= values.length) throw new RangeError('Invalid syscall/js handle')
+    if (id >= values.length || (id !== 0 && values[id] === undefined)) throw new RangeError('Invalid syscall/js handle')
     return values[id]
   }
 
@@ -111,7 +115,9 @@ export function javascriptImports(instance) {
   function argumentsAt(ptr, n) {
     if (n > limit) throw new RangeError('Too many syscall/js arguments')
     const data = new DataView(memory(), ptr, 4 * n)
-    return Array.from({ length: n }, (_, i) => load(data.getUint32(4 * i, true)))
+    // New argument vectors contain traced Go pointers. Untagged vectors
+    // from previously compiled modules use the same low 20 bits.
+    return Array.from({ length: n }, (_, i) => load(data.getUint32(4 * i, true) & ~0x6a400000))
   }
 
   function copy(toGo, ptr, n, value) {
@@ -150,7 +156,9 @@ export function javascriptImports(instance) {
       case 10: return save(Reflect.construct(load(a), argumentsAt(b, c)))
       case 11: {
         const receiver = load(a)
-        return save(Reflect.apply(Reflect.get(receiver, load(b)), receiver, argumentsAt(c, d)))
+        // A getter can re-enter Go and run GC. Resolve the vector first.
+        const args = argumentsAt(c, d)
+        return save(Reflect.apply(Reflect.get(receiver, load(b)), receiver, args))
       }
       case 12: return save(callback(a))
       case 13:
@@ -167,6 +175,19 @@ export function javascriptImports(instance) {
   }
 
   return {
+    // The collector calls once after marking, including for explicit GC.
+    // Never invoke application code during sweep. Reserved slots 0–4 and
+    // the separate callback registry have independent lifetimes.
+    sweep(ptr) {
+      const marks = new Uint8Array(memory(), ptr >>> 0, limit / 8)
+      for (let id = 5; id < values.length; id++) {
+        const value = values[id]
+        if (value === undefined || (marks[id >> 3] & (1 << (id & 7)))) continue
+        handles.delete(keyFor(value))
+        values[id] = undefined
+        free.push(id)
+      }
+    },
     call(op, a, b, c, d) {
       let result
       try {
