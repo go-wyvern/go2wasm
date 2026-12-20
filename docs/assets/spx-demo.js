@@ -5,6 +5,7 @@ const lang = document.documentElement.lang
 const t = (en,zh) => lang === 'zh-CN' ? zh : en
 const search = $('search'), list = $('list'), port = $('port')
 const normalHelp = $('help').textContent
+const gamesPage = $('report').href
 const language = document.querySelector('a.language')
 const validID = id => /^\d{1,16}$/.test(id)
 const measured = n => Number.isFinite(n) && n > 0
@@ -13,6 +14,10 @@ const fpsFilter = $('fps-filter')
 function rate(run) {
   return run?.status==='ok' && size(run.frames) && measured(run.elapsedMs) && measured(run.fps) ? run.fps : null
 }
+function formatFPS(n) {
+  const rounded = n.toFixed(2)
+  return (n < 60 && rounded === '60.00' ? '<60' : rounded) + ' FPS'
+}
 const target = run => rate(run)==null ? 'missing' : run.fps>=60 ? 'met' : 'below'
 const labels = {
   met:t('Met','达标'), below:t('Below','未达标'), missing:t('Unmeasured or failed','未测或失败')
@@ -20,7 +25,7 @@ const labels = {
 let games = new Map(), hosts, selected
 
 function setupFilters() {
-  fpsFilter.replaceChildren(new Option(t('All FPS results','全部帧率结果'),''))
+  fpsFilter.replaceChildren(new Option(t('All average FPS results','全部平均帧率结果'),''))
   for (const name of ['go2wasm','ixgo']) {
     const counts = {met:0,below:0,missing:0}
     for (const game of games.values()) counts[target(game.runtime?.[name])]++
@@ -63,8 +68,9 @@ function showResults(game) {
     const run = game.runtime?.[engine]
     bytes(key+'-host',engine+' ispx.wasm',host,host?.bytes)
     metric(key+'-time',engine+t(' build',' 编译'),build,game[field+'Ms'],n=>n.toFixed(2)+' ms')
-    metric(key+'-fps',engine+' FPS',run,rate(run),n=>
-      (n<60 && n.toFixed(2)==='60.00' ? '<60' : n.toFixed(2))+' FPS')
+    const average = rate(run)
+    metric(key+'-fps',engine+t(' average FPS',' 平均帧率'),run,average,formatFPS)
+    metric(key+'-p90',engine+t(' P90 FPS',' 瞬时帧率 P90'),run,average == null ? null : run.p90Fps,formatFPS)
     const goal = document.getElementById(key+'-goal')
     goal.dataset.result = target(run)
     goal.textContent = labels[goal.dataset.result]
@@ -92,9 +98,14 @@ function select(id) {
   url.searchParams.set('game',id)
   history.replaceState(null,'',url)
   updateLanguage()
-  const report = new URL($('report').href)
+  const report = new URL(gamesPage)
   report.searchParams.set('id',id)
   $('report').href = report.href
+  const timeline = new URL(gamesPage)
+  timeline.searchParams.set('game',id)
+  timeline.hash = 'game-history'
+  $('history').href = timeline.href
+  $('history').hidden = false
 }
 
 function filter() {

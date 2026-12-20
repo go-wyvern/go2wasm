@@ -15,7 +15,7 @@
       <input id="spx-search" type="search" inputmode="numeric" maxlength="16" disabled
         placeholder="{% if zh %}搜索游戏编号{% else %}Find game ID{% endif %}"
         aria-label="{% if zh %}搜索游戏编号{% else %}Find game ID{% endif %}" aria-controls="spx-list">
-      <select id="spx-fps-filter" aria-controls="spx-list" aria-label="{% if zh %}按帧率筛选{% else %}Filter by FPS{% endif %}" disabled></select>
+      <select id="spx-fps-filter" aria-controls="spx-list" aria-label="{% if zh %}按平均帧率筛选{% else %}Filter by average FPS{% endif %}" disabled></select>
       <div id="spx-list"></div>
       <p id="spx-empty" role="status">{% if zh %}读取游戏清单中…{% else %}Loading games…{% endif %}</p>
       <button id="spx-retry" hidden>{% if zh %}重试{% else %}Retry{% endif %}</button>
@@ -24,7 +24,10 @@
     <div class="spx-card">
       <div class="spx-row">
         <h2 id="spx-id">SPX 4.0.4</h2>
-        <a class="next" id="spx-report" href="/go2wasm-bench/games.html?lang={% if zh %}zh{% else %}en{% endif %}">{% if zh %}对比基准结果{% else %}Compare results{% endif %}<svg class="icon ext" aria-hidden="true"><use href="#external"/></svg></a>
+        <div class="spx-row">
+          <a class="next" id="spx-history" hidden>{% if zh %}历史记录{% else %}Game history{% endif %}<svg class="icon ext" aria-hidden="true"><use href="#external"/></svg></a>
+          <a class="next" id="spx-report" href="/go2wasm-bench/games.html?lang={% if zh %}zh{% else %}en{% endif %}">{% if zh %}对比基准结果{% else %}Compare results{% endif %}<svg class="icon ext" aria-hidden="true"><use href="#external"/></svg></a>
+        </div>
       </div>
       <p id="spx-notice" role="status" hidden></p>
       <div id="spx-results" hidden>
@@ -35,10 +38,12 @@
             <tr><th scope="row">{% if zh %}编译耗时{% else %}Build time{% endif %}</th><td id="ix-time"></td><td id="go-time"></td></tr>
             <tr><th scope="row">game.wasm</th><td>{% if zh %}不适用{% else %}N/A{% endif %}</td><td id="go-guest"></td></tr>
             <tr><th scope="row">{% if zh %}平均帧率{% else %}Average FPS{% endif %}</th><td id="ix-fps"></td><td id="go-fps"></td></tr>
-            <tr><th scope="row">≥ 60 FPS</th><td id="ix-goal"></td><td id="go-goal"></td></tr>
+            <tr><th scope="row" aria-describedby="spx-p90-note">{% if zh %}瞬时帧率 P90{% else %}P90 FPS{% endif %}</th><td id="ix-p90"></td><td id="go-p90"></td></tr>
+            <tr><th scope="row">{% if zh %}平均{% else %}Avg.{% endif %} ≥ 60 FPS</th><td id="ix-goal"></td><td id="go-goal"></td></tr>
           </tbody>
         </table>
         <p>{% if zh %}ixgo 从 Go 生成 interp，go2wasm 从 Go 生成游戏 Guest。maxFPS 设为 90，预热 1 秒后在无输入场景下采集 3 秒。横线表示没有有效测量。{% else %}ixgo builds an interpreter from Go. go2wasm builds a Guest module. With maxFPS set to 90, FPS is measured for 3 seconds without input after a 1-second warm-up. A dash means no valid sample.{% endif %}</p>
+        <p id="spx-p90-note">{% if zh %}用 1000 除以相邻两次有效绘制的间隔（毫秒），得到瞬时帧率。P90 取这些帧率的第 90 百分位。筛选和达标判断只看平均帧率。两项指标都不能证明帧率稳定在 60 FPS 以上。{% else %}Instantaneous FPS is 1,000 divided by the milliseconds between consecutive valid draws. P90 is the 90th percentile of those rates. Filters and the 60 FPS target use the average. Neither metric establishes sustained 60 FPS.{% endif %}</p>
         <details id="spx-issues" hidden>
           <summary>{% if zh %}查看缺失项原因{% else %}Missing measurements{% endif %}</summary>
           <ul></ul>
