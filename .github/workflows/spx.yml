@@ -1,0 +1,43 @@
+name: SPX browser benchmarks
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  commits:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      revisions: ${{ steps.list.outputs.revisions }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: list
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # Include intermediate main commits when a push advances several revisions.
+          if [[ -n "$BEFORE" ]] && git merge-base --is-ancestor "$BEFORE" "$GITHUB_SHA" 2>/dev/null; then
+            git rev-list --first-parent --reverse "$BEFORE..$GITHUB_SHA" > commits.txt
+          else
+            echo "$GITHUB_SHA" > commits.txt
+          fi
+          echo "revisions=$(jq -Rsc 'split("\n") | map(select(length > 0))' commits.txt)" >> "$GITHUB_OUTPUT"
+
+  games:
+    needs: commits
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: ${{ fromJSON(needs.commits.outputs.revisions) }}
+    uses: go-wyvern/go2wasm-bench/.github/workflows/spx.yml@8f67e6b3f18d9a827b1c9662b09b27cce0973463
+    with:
+      compiler: ${{ matrix.compiler }}
+      revision: 8f67e6b3f18d9a827b1c9662b09b27cce0973463
