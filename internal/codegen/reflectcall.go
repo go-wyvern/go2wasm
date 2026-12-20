@@ -20,7 +20,7 @@ func reflectShape(f wasm.Function) string {
 
 // Reserve function indices before emitting any indirect call sites.
 func (p *program) prepareReflectCalls(funcs []*ssa.Function) error {
-	var call, makeFunc bool
+	call, makeFunc := p.reflectFlags&reflectInvoke != 0, p.reflectFlags&reflectMake != 0
 	for _, fn := range funcs {
 		if fn.Pkg != nil && fn.Pkg.Pkg.Path() == "reflect" {
 			switch fn.Name() {
@@ -42,9 +42,6 @@ func (p *program) prepareReflectCalls(funcs []*ssa.Function) error {
 			return
 		}
 		seen[t] = true
-		if n, ok := t.(*types.Named); ok && p.wantMethods && p.wantPointers && n.Obj().Pkg() == p.root.Pkg {
-			visit(types.NewPointer(n))
-		}
 		if p.wantMethods {
 			if n, ok := t.(*types.Named); ok && p.wantPointers && n.Obj().Pkg() == p.root.Pkg {
 				visit(types.NewPointer(n))

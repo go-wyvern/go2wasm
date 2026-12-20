@@ -67,6 +67,9 @@ func (p *program) link(m *wasm.Module, c linker.Contract) error {
 	if !p.guest || p.values {
 		helpers = slices.Concat(sharedHelpers, valueHelpers)
 	}
+	if p.reflectFlags != 0 {
+		helpers = slices.Concat(helpers, []runtimeHelper{{"bindTypes", 3, 0}})
+	}
 	for _, helper := range helpers {
 		name := helper.name
 		f := wasm.Function{Export: c.Symbol(name), Params: words(helper.params), Results: words(helper.results)}
@@ -210,6 +213,21 @@ func (p *program) start(m *wasm.Module, end int, memory bool) {
 	}
 	e.linkTrace()
 	e.Code = append(e.Code, p.typeInit...)
+	if p.typeDirectory != 0 {
+		if p.guest {
+			// All type IDs (including the instance generation) are installed.
+			// Patch guest metadata before init can pass a value to the host.
+			e.Code.Op(wasm.GlobalGet)
+			e.Code.Index(p.literalGlobal)
+			e.address(p.typeDirectory)
+			e.i32(len(p.reflectEdges))
+			e.helper("bindTypes")
+		} else {
+			e.i32(runtime.TypeDirectory)
+			e.address(p.typeDirectory)
+			e.Code.Mem(wasm.I32Store, 2, 0)
+		}
+	}
 	// Keep the original table encoding for guests. Reserve any extra
 	// groups occupied by host callbacks before running package initializers.
 	if p.hostPath != "" && !p.guest {

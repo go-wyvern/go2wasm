@@ -26,12 +26,13 @@ const (
 // Contract is the go2wasm.link custom section. Only hosts carry Go source
 // declarations. Guests need only the version and a fingerprint of the ABI.
 type Contract struct {
-	Version   int    `json:"version"`
-	Path      string `json:"path"`
-	Kind      string `json:"kind"`
-	ID        string `json:"id"`
-	API       string `json:"api,omitempty"`
-	GroupSize int    `json:"groupSize,omitempty"`
+	Version      int    `json:"version"`
+	Path         string `json:"path"`
+	Kind         string `json:"kind"`
+	ID           string `json:"id"`
+	API          string `json:"api,omitempty"`
+	GroupSize    int    `json:"groupSize,omitempty"`
+	ReflectFlags uint8  `json:"reflectFlags,omitempty"`
 }
 
 // Zero denotes the original v4 layout. Keep its section and import names
@@ -53,12 +54,24 @@ func NewHost(path, api string) Contract {
 	return Contract{Version: Version, Kind: Host, Path: path, ID: fmt.Sprintf("%x", id), API: api, GroupSize: width}
 }
 
+// WithReflection preserves the v4 fingerprint for hosts without reflection.
+// Hosts that inspect guest values require corresponding metadata and call
+// adapters even when the guest itself never imports reflect.
+func (h Contract) WithReflection(flags uint8) Contract {
+	if flags != 0 {
+		h.ReflectFlags = flags
+		h.ID = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s/reflect=%d", h.ID, flags))))
+	}
+	return h
+}
+
 func (h Contract) Guest() Contract {
 	var api string
 	if len(h.API) > 0 && h.API[0] == '{' {
 		api = h.API
 	}
-	return Contract{Version: h.Version, API: api, Kind: Guest, Path: h.Path, ID: h.ID, GroupSize: h.GroupSize}
+	return Contract{Version: h.Version, API: api, Kind: Guest, Path: h.Path, ID: h.ID, GroupSize: h.GroupSize, ReflectFlags: h.ReflectFlags}
+
 }
 
 // Naming an actual Wasm import after the contract also enforces compatibility
@@ -85,7 +98,7 @@ func Read(module []byte, kind string) (Contract, error) {
 	if c.GroupSize != contractGroupSize() {
 		return Contract{}, fmt.Errorf("incompatible %s callback group size: rebuild both modules with matching go2wasm_wide settings", kind)
 	}
-	if kind == Host && (c.API == "" || c.ID != NewHost(c.Path, c.API).ID) {
+	if kind == Host && (c.API == "" || c.ID != NewHost(c.Path, c.API).WithReflection(c.ReflectFlags).ID) {
 		return Contract{}, fmt.Errorf("invalid host API fingerprint")
 	}
 	return c, nil

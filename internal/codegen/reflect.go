@@ -1,9 +1,12 @@
 package codegen
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
 	"go/types"
+	"maps"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -97,7 +100,7 @@ func (e *emitter) metaDescriptor(t types.Type, r *typeRecord, boxed bool) error 
 	r.desc = prefix - 8
 	r.boxed = boxed
 	e.metaWord(prefix, 0x52545950)
-	e.metaRef(prefix-4, r.info)
+	e.rtypeRef(prefix-4, r.info)
 	e.metaRef(r.info, r.desc)
 	init := emitter{program: e.program}
 	if err := init.writeDescriptor(t, k, methods, func() { init.address(r.desc) }); err != nil {
@@ -304,7 +307,7 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 		var c *typeRecord
 		c, err = e.reflectType(t, false)
 		if err == nil {
-			e.metaRef(at, c.info)
+			e.rtypeRef(at, c.info)
 		}
 	}
 	e.metaWord(base-8, int(abi.Sizes.Alignof(t)))
@@ -425,7 +428,7 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 		if err != nil {
 			return nil, err
 		}
-		e.metaRef(el.info-112, base)
+		e.rtypeRef(el.info-112, base)
 	} else if e.wantPointers {
 		child(base-112, types.NewPointer(t))
 	}
@@ -508,5 +511,87 @@ func (p *program) retainReflected(t types.Type, add func(*ssa.Function)) {
 	case *types.Map:
 		p.retainReflected(u.Key(), add)
 		p.retainReflected(u.Elem(), add)
+	}
+}
+
+// The host can reflect on types only the guest knows about. Propagate
+// the host's actual requirements independently of guest code reachability.
+const (
+	reflectShared uint8 = 1 << iota
+	reflectPointers
+	reflectMethods
+	reflectInvoke
+	reflectMake
+)
+
+func (p *program) hostReflection(funcs []*ssa.Function) uint8 {
+	var flags uint8
+	for _, fn := range funcs {
+		if fn.Pkg == nil || fn.Pkg.Pkg.Path() != "reflect" {
+			continue
+		}
+		flags |= reflectShared
+		switch fn.Name() {
+		case "callReflect":
+			flags |= reflectInvoke
+		case "MakeFunc":
+			flags |= reflectMake
+		}
+	}
+	if flags != 0 {
+		if p.wantPointers {
+			flags |= reflectPointers
+		}
+		if p.wantMethods {
+			flags |= reflectMethods
+		}
+	}
+	return flags
+}
+
+// Track only *rtype references. Each module owns its descriptors, method
+// handles and static type list for its lifetime.
+func (e *emitter) rtypeRef(off, target int) {
+	e.metaRef(off, target)
+	if e.guest && e.reflectFlags != 0 {
+		e.reflectEdges = append(e.reflectEdges, ^off)
+	}
+}
+
+// reflect.Type equality requires the same *rtype address. Store the host's
+// immutable type nodes in an open-addressed table keyed by descriptor ID.
+// Guest links carry only the relocations to resolve on every attach, never
+// host addresses, so recompiling the host cannot invalidate their offsets.
+func (p *program) prepareTypeDirectory() {
+	if p.reflectFlags == 0 || len(p.reflection) == 0 {
+		return
+	}
+	e := emitter{program: p}
+	if p.guest {
+		if len(p.reflectEdges) == 0 {
+			return
+		}
+		p.typeDirectory = e.typeStorage(4 * len(p.reflectEdges))
+		for i, off := range p.reflectEdges {
+			e.metaWord(p.typeDirectory-4*i, off)
+		}
+		return
+	}
+	size := 1
+	for size < 2*len(p.reflection) {
+		size *= 2
+	}
+	mask := size - 1
+	slots := make([]bool, size)
+	p.typeDirectory = e.typeStorage(4 + 4*size)
+	e.metaWord(p.typeDirectory, mask)
+	for _, key := range slices.Sorted(maps.Keys(p.reflection)) {
+		hash := sha256.Sum256([]byte(key))
+		i := int(binary.LittleEndian.Uint32(hash[:4])) & mask
+		for slots[i] {
+			i = (i + 1) & mask
+		}
+		slots[i] = true
+		e.metaRef(p.typeDirectory-4-4*i, p.reflection[key].info)
 	}
 }

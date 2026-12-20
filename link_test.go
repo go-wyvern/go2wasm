@@ -2052,3 +2052,102 @@ func Step() int32{return first.Read(&Box{second.Create()})}`))
 		}
 	}
 }
+
+// The guest does not import reflect. The host constructs a new value of
+// its previously unknown type, populates an embedded host object, invokes
+// a guest-defined method and calls back through an ordinary Go interface.
+func TestLinkReflectedGuest(t *testing.T) {
+	const path = "example.org/service"
+	const service = `package service
+import ("reflect"; "runtime")
+type Base struct { Count int32 }
+func (b *Base) Add(v int32) int32 {b.Count+=v; return b.Count}
+type Worker interface { Run() int32; Add(int32) int32 }
+var previous reflect.Type
+func Check(w Worker) int32 {
+ t:=reflect.TypeOf(w).Elem()
+ if t==previous{return -1}
+ previous=t
+ field:=t.Field(0)
+ if !field.Anonymous || field.Type!=reflect.TypeFor[Base]() ||
+    !field.Type.AssignableTo(reflect.TypeOf(Base{})) {return -2}
+ clone:=reflect.New(t)
+ base:=clone.Elem().Field(0).Addr()
+ b,ok:=base.Interface().(*Base)
+ if !ok{return -3}
+ b.Count=10
+ base.MethodByName("Add").Call([]reflect.Value{reflect.ValueOf(int32(2))})
+ state:=clone.Elem().Field(1).Addr()
+ m,ok:=state.Type().MethodByName("InitFrom")
+ if !ok || m.Type==nil || !m.Func.IsValid() || m.Type.NumIn()!=2 ||
+    m.Type.In(1)!=state.Type() {return -4}
+ src:=reflect.ValueOf(w).Elem().Field(1).Addr()
+ state.Method(m.Index).Call([]reflect.Value{src})
+ runtime.GC()
+ out:=clone.Interface().(Worker)
+ return out.Run()
+}
+`
+	const script = `package main
+import "example.org/service"
+type State struct { N int32 }
+func (s *State) InitFrom(src *State) {s.N=src.N+1}
+type Item struct {service.Base; State}
+func (i *Item) Run() int32 { return i.Add(i.N) }
+func CheckGuest() int32 {return service.Check(&Item{State:State{N:29}})}
+`
+	e := New()
+	e.Packages = map[string]map[string][]byte{path: files(service)}
+	host, err := e.CompileHostPackage(files(`package main
+import _ "example.org/service"`), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := New().CompileGuest(files(script), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, host)
+	for range 2 {
+		g := loadGuest(t, h, guest)
+		checkCall(t, g, "CheckGuest", 42)
+		if err := g.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The signature is only present in the guest. Both the typed call and
+// the adapter returned by MakeFunc must use the shared function table.
+func TestLinkReflectFunction(t *testing.T) {
+	const service = `package service
+import "reflect"
+func Wrap(f any)any{
+ v:=reflect.ValueOf(f)
+ return reflect.MakeFunc(v.Type(),func(args []reflect.Value) []reflect.Value{return v.Call(args)}).Interface()
+}`
+	const guest = `package main
+import "host"
+func Run()int32{
+ factor:=int32(6)
+ f:=host.Wrap(func(n float64,k int32)int32{return int32(n)*k*factor}).(func(float64,int32)int32)
+ return f(7,1)
+}`
+	e := New()
+	host, err := e.CompileHost(files(service))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := e.CompileGuest(files(guest), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkCall(t, loadGuest(t, openHost(t, host), g), "Run", 42)
+	basic, err := e.CompileHost(files("package service\nfunc Wrap(f any)any{return f}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openHost(t, basic).Load(t.Context(), g); err == nil {
+		t.Fatal("loaded a guest into a host with a different reflection contract")
+	}
+}

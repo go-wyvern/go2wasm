@@ -20,6 +20,9 @@ import (
 
 type program struct {
 	promoted                  map[promotedKey]*ssa.Function
+	reflectFlags              uint8
+	reflectEdges              []int
+	typeDirectory             int
 	smallFrames               int // first fixed-size shadow frame helper in a linked host
 	smallBoxes                map[*types.Basic]int
 	constantBoxes             map[boxKey]int
@@ -139,12 +142,10 @@ func Lower(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool) 
 		}
 	}
 	if contract.Kind != "" {
-		var err error
-		m.Contract, err = json.Marshal(contract)
-		if err != nil {
-			return m, err
-		}
 		m.TableSize = runtime.TableSize
+		p.reflectFlags = contract.ReflectFlags
+		p.wantPointers = p.reflectFlags&reflectPointers != 0
+		p.wantMethods = p.reflectFlags&reflectMethods != 0
 	}
 	packages := p.packages()
 	// Host and guest may pass interface values to a module using reflect.
@@ -155,6 +156,16 @@ func Lower(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool) 
 	funcs, err := p.functions(packages)
 	if err != nil {
 		return m, err
+	}
+	if contract.Kind == linker.Host {
+		p.reflectFlags = p.hostReflection(funcs)
+		contract = contract.WithReflection(p.reflectFlags)
+	}
+	if contract.Kind != "" {
+		m.Contract, err = json.Marshal(contract)
+		if err != nil {
+			return m, err
+		}
 	}
 	if len(p.exports) == 0 && contract.Kind != linker.Host {
 		return m, fmt.Errorf("package has no exported function or main entry point")
@@ -284,6 +295,7 @@ func Lower(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool) 
 	if err := p.emit(&m, funcs); err != nil {
 		return wasm.Module{}, err
 	}
+	p.prepareTypeDirectory()
 	if memory || len(p.inits) > 0 {
 		end += (p.zeroSize + 7) &^ 7
 		end += len(m.Data)
