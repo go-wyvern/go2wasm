@@ -72,6 +72,8 @@ The frontend uses `go/parser`, `go/types` and `golang.org/x/tools/go/ssa` in mem
 
 For compile-only applications, use `github.com/go-wyvern/go2wasm/compiler`. Its `New` constructor provides the same build methods without importing wazero. `compiler.HostInterface` extracts the Go API and link metadata for a compiler in another process or Worker. Loading a guest still requires the executable host.
 
+For `//go:embed`, the CLI collects assets inside the package directory. SDK callers add a separate input for each asset, e.g. `files[compiler.EmbedPrefix+"templates/index.html"] = data`. Paths use slashes and are relative to the package. Use the same convention inside `Engine.Packages`.
+
 ## 3. From SSA to bytes
 
 The backend visits dependencies before their importers, gathers functions and globals, then assigns stable function indices. A diamond dependency gets one set of globals and one initializer per module. Each build compiles all reachable source packages. A guest links against the compiled host through its contract.

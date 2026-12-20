@@ -2,6 +2,7 @@
 package frontend
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	"go/constant"
@@ -278,13 +279,17 @@ func (i *importer) declarations(path, api string) (*types.Package, error) {
 }
 
 func (i *importer) source(path string, sources map[string][]byte, runtime, importable bool) (*ssa.Package, error) {
-	if len(sources) == 0 {
-		return nil, fmt.Errorf("no Go source files")
-	}
 	fset := i.prog.Fset
 	var files []*ast.File
 	for _, name := range slices.Sorted(maps.Keys(sources)) {
-		f, err := parser.ParseFile(fset, name, sources[name], parser.SkipObjectResolution)
+		if strings.HasPrefix(name, EmbedPrefix) {
+			continue
+		}
+		mode := parser.SkipObjectResolution
+		if bytes.Contains(sources[name], []byte("//go:embed")) {
+			mode |= parser.ParseComments
+		}
+		f, err := parser.ParseFile(fset, name, sources[name], mode)
 		if err != nil {
 			return nil, err
 		}
@@ -294,6 +299,9 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 			}
 		}
 		files = append(files, f)
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("no Go source files")
 	}
 	// Avoid growing and rehashing the two largest type-checker maps in
 	// big packages. Cap the hint so comments cannot inflate it arbitrarily.
@@ -331,10 +339,14 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 	if err != nil {
 		return nil, err
 	}
+	embedded, err := lowerEmbeds(fset, files, info, sources)
+	if err != nil {
+		return nil, err
+	}
 	// Resolve builtins before lowering so local declarations named print or
 	// println retain normal Go semantics. Let go/types and SSA build the
 	// variadic argument slice, including for go and deferred calls.
-	if lowerPrint(fset, files, info) {
+	if lowerPrint(fset, files, info) || embedded {
 		info = newInfo()
 		pkg, err = conf.Check(path, fset, files, info)
 		if err != nil {

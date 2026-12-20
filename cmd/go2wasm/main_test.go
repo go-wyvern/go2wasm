@@ -242,3 +242,70 @@ func main(){
 	checkCLI(t, "", "build", "-o", "main.wasm", "main.go")
 	checkCLI(t, want, "run", "main.wasm")
 }
+
+func TestEmbed(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("PATH", "")
+	writeFile(t, "app/go.mod", "module example.org/app\n")
+	writeFile(t, "app/pkg/assets.go", `package pkg
+import e "embed"
+//go:embed docs "hello space"
+var Contents e.FS
+var (
+	//go:embed hello*
+	Welcome string
+	//go:embed docs/binary
+	Bytes []byte
+)
+var First=Bytes[0]
+//go:embed all:docs
+var All e.FS
+`)
+	writeFile(t, "app/pkg/hello space", "Hello")
+	writeFile(t, "app/pkg/docs/nested/input.go", "definitely not Go")
+	writeFile(t, "app/pkg/docs/.private", "secret")
+	writeFile(t, "app/pkg/docs/_local/note", "hidden")
+	writeFile(t, "app/pkg/docs/binary", "\x00\xff")
+	writeFile(t, "app/cmd/main.go", `package main
+import (
+	_ "embed"
+	"example.org/app/pkg"
+)
+//go:embed greeting.txt
+var Banner string
+func main(){
+	println(Banner, pkg.Welcome, pkg.First, pkg.Bytes[1])
+	pkg.Bytes[1]=1
+	p,err:=pkg.Contents.ReadFile("docs/binary")
+	println(len(p),p[1],err==nil)
+	for _,dir:=range []string{".","docs","docs/nested"} {
+		files,err:=pkg.Contents.ReadDir(dir)
+		if err!=nil{panic(err)}
+		for _,f:=range files {println(f.Name(),f.IsDir())}
+	}
+	raw,_:=pkg.All.ReadFile("docs/_local/note")
+	println(string(raw))
+}`)
+	writeFile(t, "app/cmd/greeting.txt", "Hi")
+	for _, target := range []string{"app/cmd", "app/cmd/main.go"} {
+		checkCLI(t, "Hi Hello 0 255\n2 255 true\ndocs true\nhello space false\nbinary false\nnested true\ninput.go false\nhidden\n", "run", target)
+	}
+}
+
+func TestInvalidEmbed(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeFile(t, "secret", "private")
+	writeFile(t, "dir/sub/go.mod", "module example.org/sub\n")
+	writeFile(t, "dir/sub/document", "b")
+	if err := os.Symlink("../secret", "dir/link"); err != nil {
+		t.Log(err)
+	}
+	for _, pattern := range []string{"../secret", "link", "sub/document", "sub", "missing"} {
+		writeFile(t, "dir/main.go", "package main\nimport _ \"embed\"\n//go:embed "+pattern+"\nvar a string\nfunc main(){}")
+		for _, target := range []string{"dir", "dir/main.go"} {
+			if _, _, err := readSources(target, ""); err == nil {
+				t.Errorf("accepted %s from %s", pattern, target)
+			}
+		}
+	}
+}

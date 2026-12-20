@@ -283,3 +283,49 @@ func TestHostExternalType(t *testing.T) {
 		t.Fatalf("expected external type diagnostic, got %v", err)
 	}
 }
+
+func TestEmbed(t *testing.T) {
+	files := map[string][]byte{
+		"lib.go": []byte(`package lib
+import . "embed"
+type Text string
+type Data []byte
+//go:embed hello
+var S Text
+//go:embed binary
+var B Data
+//go:embed hello binary
+//go:embed more/*.go
+var Assets FS
+`),
+		EmbedPrefix + "hello":        []byte("ok"),
+		EmbedPrefix + "binary":       {0, 255},
+		EmbedPrefix + "more/note.go": []byte("not a source file"),
+	}
+	if _, err := Build(files); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(map[string][]byte{EmbedPrefix + "data": {1}}); err == nil {
+		t.Fatal("compiled without Go files")
+	}
+	for _, tc := range []struct{ decl, msg string }{
+		{"//go:embed missing\nvar A string", "no matching files"},
+		{"//go:embed *\nvar A []byte", "multiple files"},
+		{"//go:embed ../hello\nvar A string", "invalid pattern"},
+		{"//go:embed hello\nvar A int", "invalid variable type"},
+		{"//go:embed hello\nvar A,B string", "single uninitialized"},
+		{"//go:embed hello\nvar A = 1", "single uninitialized"},
+		{"//go:embed hello\nfunc f(){}", "misplaced"},
+		{"//go:embed\nvar A string", "missing pattern"},
+		{"//go:embed \"hello\"binary\nvar A string", "missing space"},
+	} {
+		files["lib.go"] = []byte("package lib\nimport _ \"embed\"\n" + tc.decl)
+		if _, err := Build(files); err == nil || !strings.Contains(err.Error(), tc.msg) {
+			t.Errorf("%s: got %v, want %s", tc.decl, err, tc.msg)
+		}
+	}
+	files["lib.go"] = []byte("package lib\n//go:embed hello\nvar A string")
+	if _, err := Build(files); err == nil || !strings.Contains(err.Error(), "importing embed") {
+		t.Errorf("missing embed import: %v", err)
+	}
+}

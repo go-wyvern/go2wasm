@@ -15,6 +15,11 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
+// EmbedPrefix marks an asset in a source map. Supply go list EmbedFiles as
+// EmbedPrefix + the slash-separated package-relative path. A .go file used
+// as both source and data must also have a separate unprefixed source entry.
+const EmbedPrefix = frontend.EmbedPrefix
+
 // Engine selects sources and compile-time options.
 type Engine struct {
 	// Packages maps import paths to their selected input files.

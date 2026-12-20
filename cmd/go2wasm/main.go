@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -18,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/go-wyvern/go2wasm"
+	"github.com/go-wyvern/go2wasm/internal/frontend"
 	"github.com/go-wyvern/go2wasm/internal/stdlib"
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
@@ -331,7 +333,12 @@ func readFile(filename string) (map[string][]byte, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	f, err := parser.ParseFile(token.NewFileSet(), filename, src, parser.ImportsOnly)
+	mode := parser.ImportsOnly
+	if bytes.Contains(src, []byte("//go:embed")) {
+		mode = parser.ParseComments | parser.SkipObjectResolution
+	}
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, filename, src, mode)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -343,7 +350,12 @@ func readFile(filename string) (map[string][]byte, []string, error) {
 		}
 		imports = append(imports, name)
 	}
-	return map[string][]byte{filename: src}, imports, nil
+	files := map[string][]byte{filename: src}
+	patterns, err := frontend.EmbedPatterns(fset, f)
+	if err != nil {
+		return nil, nil, err
+	}
+	return files, imports, readAssets(filepath.Dir(filename), files, patterns)
 }
 
 // ImportDir selects files locally. Named imports go through packageDir so
@@ -360,7 +372,7 @@ func readDir(target *build.Context, dir string) (map[string][]byte, []string, er
 			return nil, nil, err
 		}
 	}
-	return files, pkg.Imports, nil
+	return files, pkg.Imports, readAssets(dir, files, pkg.EmbedPatterns)
 }
 
 // The nearest go.mod controls local replacements for the entire build.

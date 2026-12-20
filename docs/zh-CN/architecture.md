@@ -72,6 +72,8 @@ SDK 调用方自行选择文件。`engine.Packages[导入路径][文件名]` 存
 
 只需要编译能力时可使用 `github.com/go-wyvern/go2wasm/compiler`。调用 `compiler.New()` 可使用相同的编译方法，无需引入 wazero。通过 `compiler.HostInterface` 可以提取宿主的 Go 接口和链接信息，供独立进程或 Worker 编译 Guest。运行时仍需加载可执行的宿主。
 
+使用 `//go:embed` 时，CLI 会读取包目录内的资源。SDK 调用方可以逐项添加，例如 `files[compiler.EmbedPrefix+"templates/index.html"] = data`。路径相对于包目录，以斜线分隔。`Engine.Packages` 中的依赖包遵循相同约定。
+
 ## 3. 从 SSA 到 Wasm 字节
 
 后端按依赖顺序收集各包的函数和全局变量，再为函数分配稳定索引。两个包共同依赖同一个包时，模块只为它生成一份全局区和一个初始化入口。每次编译都会重新生成可达源码包的代码。构建 Guest 时，宿主按契约链接，直接复用其编译产物。
