@@ -62,15 +62,16 @@ func BuildGuest(sources map[string][]byte, api string) (*ssa.Package, error) {
 // BuildPackage resolves only the selected sources and compiler-supplied APIs.
 // One import path corresponds to one types.Package and one SSA package per build.
 func BuildPackage(files map[string][]byte, packages map[string]map[string][]byte, hostPath, hostAPI string) (*ssa.Package, error) {
-	i, err := importerForBuild(packages, hostPath, hostAPI)
+	i, err := importerForBuild(packages, hostPath, hostAPI, nil)
 	if err != nil {
 		return nil, err
 	}
 	return i.root(files, false)
 }
 
-func importerForBuild(packages map[string]map[string][]byte, hostPath, hostAPI string) (*importer, error) {
+func importerForBuild(packages map[string]map[string][]byte, hostPath, hostAPI string, snapshot *[]dependency) (*importer, error) {
 	i := newImporter(packages)
+	i.snapshot = snapshot
 	if hostAPI != "" {
 		if hostPath == "" {
 			hostPath = "host"
@@ -89,20 +90,70 @@ func importerForBuild(packages map[string]map[string][]byte, hostPath, hostAPI s
 // source. Keep the same FileSet, types and SSA program for the eventual root.
 // The returned function is private to one build, just like importer.root.
 func PrepareGuest(packages map[string]map[string][]byte, hostPath, hostAPI string, imports []string) (func(map[string][]byte) (*ssa.Package, error), error) {
-	i, err := importerForBuild(packages, hostPath, hostAPI)
+	i, err := importerForBuild(packages, hostPath, hostAPI, nil)
 	if err != nil {
 		return nil, err
 	}
+	if err := i.prepare(imports); err != nil {
+		return nil, err
+	}
+	return func(files map[string][]byte) (*ssa.Package, error) {
+		return i.root(files, false)
+	}, nil
+}
+
+func (i *importer) prepare(imports []string) error {
 	for _, path := range imports {
 		if _, err := i.Import(path); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	for _, pkg := range i.order {
 		pkg.Build()
 	}
 	i.order = nil // root will build any additional imports
+	return nil
+}
+
+// A typed dependency can be installed in a new SSA program without parsing or
+// checking it again. Never share an SSA program across roots: it owns generated
+// wrappers, generic instances and all the root packages it has ever seen.
+type dependency struct {
+	pkg   *types.Package
+	files []*ast.File
+	info  *types.Info
+}
+
+// PrepareGuests keeps only the inputs to SSA construction for the fixed
+// packages. The first call also gets the already-built SSA program.
+func PrepareGuests(packages map[string]map[string][]byte, hostPath, hostAPI string, imports []string) (func(map[string][]byte) (*ssa.Package, error), error) {
+	var deps []dependency
+	first, err := importerForBuild(packages, hostPath, hostAPI, &deps)
+	if err != nil {
+		return nil, err
+	}
+	if err := first.prepare(imports); err != nil {
+		return nil, err
+	}
+	first.snapshot = nil
+	// Snapshot before the first root adds source files or on-demand imports.
+	var positions []*token.File
+	first.prog.Fset.Iterate(func(f *token.File) bool {
+		positions = append(positions, f)
+		return true
+	})
+	checked := maps.Clone(first.checked)
 	return func(files map[string][]byte) (*ssa.Package, error) {
+		i := first
+		first = nil
+		if i == nil {
+			i = newImporter(packages)
+			i.prog.Fset.AddExistingFiles(positions...)
+			i.checked = maps.Clone(checked)
+			for _, d := range deps {
+				i.register(d, true)
+			}
+		}
 		return i.root(files, false)
 	}, nil
 }
@@ -113,6 +164,7 @@ type importer struct {
 	sources    map[string]map[string][]byte
 	checked    map[string]*types.Package // nil entry marks an import in progress
 	order      []*ssa.Package
+	snapshot   *[]dependency
 }
 
 func newImporter(packages map[string]map[string][]byte) *importer {
@@ -153,7 +205,7 @@ func (i *importer) Import(path string) (*types.Package, error) {
 	switch path {
 	case "unsafe":
 		i.checked[path] = types.Unsafe
-		i.prog.CreatePackage(types.Unsafe, nil, nil, true)
+		i.register(dependency{pkg: types.Unsafe}, true)
 		return types.Unsafe, nil
 	case "runtime":
 		pkg, err := i.source(path, runtime.PublicSources(), true, true)
@@ -220,7 +272,7 @@ func (i *importer) declarations(path, api string) (*types.Package, error) {
 	if err != nil {
 		return nil, err
 	}
-	i.prog.CreatePackage(pkg, nil, nil, true)
+	i.register(dependency{pkg: pkg}, true)
 	i.checked[path] = pkg
 	return pkg, nil
 }
@@ -293,9 +345,18 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 	if slices.Contains(pkg.Imports(), types.Unsafe) {
 		prepareLayouts(info)
 	}
-	result := i.prog.CreatePackage(pkg, files, info, importable)
-	i.order = append(i.order, result)
-	return result, nil
+	return i.register(dependency{pkg, files, info}, importable), nil
+}
+
+func (i *importer) register(d dependency, importable bool) *ssa.Package {
+	if i.snapshot != nil {
+		*i.snapshot = append(*i.snapshot, d)
+	}
+	result := i.prog.CreatePackage(d.pkg, d.files, d.info, importable)
+	if d.info != nil {
+		i.order = append(i.order, result)
+	}
+	return result
 }
 
 // PanicRuntime shares type identities with any explicit import of runtime.

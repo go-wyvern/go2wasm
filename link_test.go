@@ -194,6 +194,45 @@ func Answer() int64 { return lib.Twice(extra.Value()) }`)}
 	}
 }
 
+func TestPrepareGuests(t *testing.T) {
+	e := New()
+	host, err := e.CompileHost(map[string][]byte{"host.go": []byte(hostSource)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Packages = map[string]map[string][]byte{
+		"lib": {"lib.go": []byte(`package lib
+import ("host"; "unsafe")
+var X = host.Twice(2)
+func Add[T ~int64](n T) int64 { return int64(n) + X + int64(unsafe.Sizeof(n)) }`)},
+		"extra": {"extra.go": []byte("package extra; const Value = 12")},
+	}
+	if _, err := e.PrepareGuests(host, "missing"); err == nil {
+		t.Fatal("accepted invalid dependency")
+	}
+	if _, err := e.PrepareGuests(nil); err == nil {
+		t.Fatal("accepted invalid host")
+	}
+	compile, err := e.PrepareGuests(host, "lib", "github.com/go-wyvern/go2wasm/event")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := `package main; import "lib"; func Answer() int64 {return lib.Add(int64(3))}`
+	b := `package main; import ("extra"; "lib"); func Answer() int64 {return lib.Add(int64(extra.Value))}`
+	bad := `package main; import _ "bad"`
+	for _, src := range []string{a, b, bad, a, b} {
+		files := map[string][]byte{"main.go": []byte(src)}
+		want, expected := e.CompileGuest(files, host)
+		got, err := compile(files)
+		if (expected == nil) != (err == nil) || !bytes.Equal(got, want) {
+			t.Fatalf("build %q differs from direct compile: %v vs %v", src, err, expected)
+		}
+		if (expected != nil) != (src == bad) {
+			t.Fatalf("unexpected result for %q: %v", src, expected)
+		}
+	}
+}
+
 func TestLink(t *testing.T) {
 	ctx := t.Context()
 	host, guest := buildPair(t)

@@ -187,6 +187,7 @@ func step(ctx context.Context, hostFiles, guestFiles map[string][]byte) (uint64,
 ```
 
 - **提供源码依赖时**，将 `e.Packages` 设为 `map[string]map[string][]byte`，外层键为导入路径，内层键为文件名。调用方负责筛选符合目标平台的文件。在 `CompileHost` 前设置 `e.HostPath` 可以覆盖默认导入路径 `host`。`CompileGuest` 会从宿主二进制读取该路径。
+- **编译多个客体模块时**，调用一次 `build, err := e.PrepareGuests(hostWasm, imports...)` 并检查错误。之后对每个项目调用 `build(guestFiles)`。编译器复用固定依赖的语法树与类型信息，每次构建使用独立的 SSA 程序。复用期间请保持 `e.Packages` 不变。
 - **运行预编译模块时**，先将 `CompileHost` 和 `CompileGuest` 返回的字节保存下来。再次运行时直接从 `NewHost` 和 `host.Load` 开始。
 - **管理实例时**，用 `host.Call(ctx, name, args...)` 调用宿主导出函数。用 `guest.Close(ctx)` 卸载单个脚本，再加载新版本。`host.Close(ctx)` 释放宿主及其全部客体。
 - **共享内存时**，请只在同一宿主中加载可信脚本。组内调用串行执行。遇到 Wasm 陷阱后应丢弃整组实例。SDK 的参数和返回值建议使用标量。裸地址仅在原内存中且对象仍存活时有效，保存地址无法阻止对象被回收。

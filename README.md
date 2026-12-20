@@ -187,6 +187,7 @@ func step(ctx context.Context, hostFiles, guestFiles map[string][]byte) (uint64,
 ```
 
 - **To supply imports**, set `e.Packages` to a `map[string]map[string][]byte` keyed by import path, then filename. Select the target files yourself. Set `e.HostPath` before `CompileHost` to override the default `host` path. `CompileGuest` reads that path from the host binary.
+- **To compile multiple guests**, call `build, err := e.PrepareGuests(hostWasm, imports...)` once and check the error. Call `build(guestFiles)` for each new project. The compiler retains the fixed dependencies’ syntax and type information. Each build gets a separate SSA program. Keep `e.Packages` unchanged for the lifetime of the compiler.
 - **To reuse a build**, save the bytes from `CompileHost` and `CompileGuest`. To run them later, start at `NewHost` and `host.Load`.
 - **To manage a live instance**, call host exports with `host.Call(ctx, name, args...)`. Use `guest.Close(ctx)` to unload one script before loading a replacement. `host.Close(ctx)` releases the entire group.
 - **Load only trusted guests** into a shared host. Calls within a group are serialized. After a Wasm trap, discard the whole group. Use scalar arguments and results at SDK boundaries. Raw offsets are valid only within the same live memory and do not keep objects alive.

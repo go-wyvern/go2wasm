@@ -2,6 +2,7 @@ package go2wasm
 
 import (
 	"fmt"
+	"sync"
 	"sync/atomic"
 
 	"github.com/go-wyvern/go2wasm/internal/codegen"
@@ -86,6 +87,31 @@ func (e *Engine) PrepareGuest(host []byte, imports ...string) (func(map[string][
 		}
 		pkg, err := root(files)
 		root = nil // release the importer even if the caller retains the function
+		if err != nil {
+			return nil, err
+		}
+		return emit(pkg, c.Guest(), false)
+	}, nil
+}
+
+// PrepareGuests prepares a reusable compiler for guests of one host. It
+// parses and type checks the named dependencies and their transitive imports
+// once. Each call gets independent SSA and may import additional packages.
+// Calls are serialized. Keep Engine.Packages immutable while using the compiler.
+func (e *Engine) PrepareGuests(host []byte, imports ...string) (func(map[string][]byte) ([]byte, error), error) {
+	c, err := linker.Read(host, linker.Host)
+	if err != nil {
+		return nil, err
+	}
+	root, err := frontend.PrepareGuests(e.Packages, c.Path, c.API, imports)
+	if err != nil {
+		return nil, err
+	}
+	var mu sync.Mutex
+	return func(files map[string][]byte) ([]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		pkg, err := root(files)
 		if err != nil {
 			return nil, err
 		}
