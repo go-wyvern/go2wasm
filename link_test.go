@@ -2151,3 +2151,41 @@ func Run()int32{
 		t.Fatal("loaded a guest into a host with a different reflection contract")
 	}
 }
+
+// Entering guest code must not strand a host-created child on a queue
+// that the waiting host task cannot drive.
+func TestLinkNestedGoroutines(t *testing.T) {
+	e := New()
+	host, err := e.CompileHost(files(`package host
+ var result int32
+ var entry func()
+ var done=make(chan int32)
+ func Set(fn func()){entry=fn}
+ func Start(){go func(){entry(); result=<-done}()}
+ func Spawn(){go func(){done<-42}()}
+ func Result()int32{return result}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := e.CompileGuest(files(`package main
+ import "host"
+ func init(){host.Set(func(){host.Spawn()})}
+ func main(){}`), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, host)
+	g := loadGuest(t, h, script)
+	if _, err = h.Call(t.Context(), "Start"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err = h.Dispatch(t.Context(), 0, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkCall(t, h, "Result", 42)
+	if err = g.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}

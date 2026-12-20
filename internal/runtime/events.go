@@ -185,6 +185,26 @@ func runReady(queue uint32) bool {
 	return true
 }
 
+// A channel can connect a host callback to a goroutine in a different
+// linked module. Run only runnable goroutines, never deliver another
+// module's external events. Keep the task on its owner's queue so that
+// closing the guest can still cancel its blocked operations.
+func runPeer(queue uint32) bool {
+	if runReady(queue) {
+		return true
+	}
+	if queue != heapStatic && runReady(heapStatic) {
+		return true
+	}
+	for i := uint32(0); i < MaxGuests; i++ {
+		q := load(RegistryBase + i*RegistryStride)
+		if q > HostReservation && q != queue && runReady(q) {
+			return true
+		}
+	}
+	return false
+}
+
 // Crossing into another queue is safe. Recursively dispatching or
 // detaching any active queue would invalidate an in-progress traversal.
 func queueBusy(queue uint32) bool {
@@ -225,7 +245,7 @@ func runTasks(queue, id uint32) {
 		task = next
 	}
 	for turns := uint32(0); turns < dispatchBudget && load(queue+channelWaits) != 0; turns++ {
-		if !runReady(queue) {
+		if !runPeer(queue) {
 			break
 		}
 	}

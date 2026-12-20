@@ -287,7 +287,7 @@ func selectCases(op, blocking uint32) {
 	// result even if the peer unlinks it and triggers GC before returning.
 	queue := ownerQueue()
 	for load(op+CommStatus) == commPending {
-		if !runReady(queue) {
+		if !runPeer(queue) {
 			trap() // deadlock: synchronous entries cannot await external events
 		}
 	}
