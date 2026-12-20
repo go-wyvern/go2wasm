@@ -4,7 +4,7 @@
 {% if zh %}{% assign home = cn %}{% assign other = root %}{% else %}{% assign home = root %}{% assign other = cn %}{% endif %}
 {% assign file = page.name | replace: '.md', '.html' | remove: 'index.html' %}
 {% assign repo = 'https://github.com/' | append: site.repository %}
-{% if file == '' or file == 'showcase.html' %}{% assign title = page.title %}{% else %}{% assign title = content | split: '</h1>' | first | strip_html | strip %}{% endif %}
+{% if file == '' or file == 'showcase.html' or file == 'document.html' %}{% assign title = page.title %}{% else %}{% assign title = content | split: '</h1>' | first | strip_html | strip %}{% endif %}
 <!doctype html>
 <html lang="{{ page.lang }}">
 <head>
@@ -28,11 +28,7 @@
       <nav id="nav" aria-label="{% if zh %}主导航{% else %}Main{% endif %}">
         <a href="{{ home }}"{% if file == '' %} aria-current="page"{% endif %}>{% if zh %}概览{% else %}Overview{% endif %}</a>
         <a href="{{ home }}showcase.html"{% if file == 'showcase.html' %} aria-current="page"{% endif %}>{% if zh %}在线示例{% else %}Demos{% endif %}</a>
-        <a href="{{ home }}use-cases.html"{% if file == 'use-cases.html' %} aria-current="page"{% endif %}>{% if zh %}应用场景{% else %}Use cases{% endif %}</a>
-        <a href="{{ home }}design.html"{% if file == 'design.html' %} aria-current="page"{% endif %}>{% if zh %}技术设计{% else %}Design{% endif %}</a>
-        <a href="{{ home }}architecture.html"{% if file == 'architecture.html' %} aria-current="page"{% endif %}>{% if zh %}架构设计{% else %}Architecture{% endif %}</a>
-        <a href="{{ home }}compatibility.html"{% if file == 'compatibility.html' %} aria-current="page"{% endif %}>{% if zh %}兼容性{% else %}Compatibility{% endif %}</a>
-        <a href="{{ home }}roadmap.html"{% if file == 'roadmap.html' %} aria-current="page"{% endif %}>{% if zh %}开发路线{% else %}Roadmap{% endif %}</a>
+        <a href="{{ home }}document.html"{% unless file == '' or file == 'showcase.html' %} aria-current="page"{% endunless %}>{% if zh %}文档{% else %}Document{% endif %}</a>
       </nav>
       <div class="tools">
         <a class="language" href="{{ other }}{{ file }}" lang="{% if zh %}en{% else %}zh-CN{% endif %}"><svg class="icon" aria-hidden="true"><use href="#globe"/></svg>{% if zh %}English{% else %}中文{% endif %}</a>
@@ -46,6 +42,8 @@
     {% include home.html %}
   {% elsif file == 'showcase.html' %}
     {% include showcase.html %}
+  {% elsif file == 'document.html' %}
+    {% include document.html %}
   {% else %}
     {% include guide.html %}
   {% endif %}

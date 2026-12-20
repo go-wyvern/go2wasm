@@ -176,6 +176,8 @@ GO2WASM_REPORT_DIR=./out sh scripts/test-go.sh ../go2wasm
 
 每个包单独用离线 SDK 编译空导入并运行空的 main 函数，检查包初始化。名称统计只比较包级公开标识符，不包括方法，也不校验签名或行为。
 
+[按提交查看各包的导入与初始化结果、Wasm 体积和运行耗时](https://go-wyvern.github.io/go2wasm-bench/?lang=zh#stdlib)
+
 | 包 | 编译和运行 | 已提供名称 / 上游名称 |
 | --- | --- | ---: |
 | `bufio` | 通过 | 25 / 25 |

@@ -1,0 +1,25 @@
+<div class="wrap doc-index">
+  <h1>{{ title }}</h1>
+  {% for guide in site.data.guides %}
+    {% assign label = guide[page.lang] %}
+    {% assign path = guide.slug | append: '.md' %}
+    {% if zh %}{% assign path = 'zh-CN/' | append: path %}{% endif %}
+    {% assign article = site.pages | where: 'path', path | first %}
+    {% assign url = home | append: guide.slug | append: '.html' %}
+    {% comment %}Use the same Kramdown heading IDs as the article, including Chinese text.{% endcomment %}
+    {% assign sections = article.content | markdownify | split: '<h2 id="' %}
+    <details>
+      <summary>
+        <strong>{{ label.title }}</strong>
+        <span>{{ label.description }}</span>
+      </summary>
+      <nav aria-label="{{ label.title }}">
+        <a class="read-guide" href="{{ url }}">{% if zh %}阅读全文{% else %}Read full guide{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+        {% for section in sections offset:1 %}
+          {% assign heading = section | split: '</h2>' | first | split: '">' %}
+          <a href="{{ url }}#{{ heading.first }}">{{ heading.last | strip_html }}</a>
+        {% endfor %}
+      </nav>
+    </details>
+  {% endfor %}
+</div>

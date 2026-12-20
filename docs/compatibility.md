@@ -176,6 +176,8 @@ Go 1.26.0 `js/wasm`, cgo disabled. Of 176 public packages, 67 passed, 109 are un
 
 Each probe compiles a blank import and runs an empty main with the offline SDK. This checks initialization. Name counts exclude methods and do not verify signatures or behavior.
 
+[Browse package results and Wasm sizes by commit](https://go-wyvern.github.io/go2wasm-bench/#stdlib)
+
 | Package | Compile and run | Exported names present / upstream |
 | --- | --- | ---: |
 | `bufio` | Pass | 25 / 25 |

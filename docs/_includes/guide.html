@@ -1,8 +1,18 @@
 {% assign body = content | split: '<!-- guide-body -->' | last | replace: 'href="roadmap.md"', 'href="roadmap.html"' | replace: 'href="architecture.md"', 'href="architecture.html"' | replace: 'href="compatibility.md"', 'href="compatibility.html"' %}
 <div class="wrap doc-grid">
-  <aside class="toc" hidden>
-    <strong>{% if zh %}本页目录{% else %}On this page{% endif %}</strong>
-    <nav aria-label="{% if zh %}章节{% else %}Sections{% endif %}"></nav>
+  <aside class="guide-side">
+    <a class="guide-home" href="{{ home }}document.html">{% if zh %}文档{% else %}Document{% endif %}</a>
+    <nav class="guide-list" aria-label="{% if zh %}文档分类{% else %}Guides{% endif %}">
+      {% for guide in site.data.guides %}
+        {% assign name = guide.slug | append: '.html' %}
+        {% if file == name %}{% assign next_index = forloop.index | modulo: site.data.guides.size %}{% endif %}
+        <a href="{{ home }}{{ name }}"{% if file == name %} aria-current="page"{% endif %}>{{ guide[page.lang].title }}</a>
+      {% endfor %}
+    </nav>
+    <div class="toc" hidden>
+      <strong>{% if zh %}本页目录{% else %}On this page{% endif %}</strong>
+      <nav aria-label="{% if zh %}章节{% else %}Sections{% endif %}"></nav>
+    </div>
   </aside>
   <article class="prose">
     <span class="status">Go 1.26.0 · wasm32</span>
@@ -16,17 +26,8 @@
     {% endif %}
     <div class="doc-end">
       <a href="{{ repo }}/blob/main/docs/{{ page.path }}">{% if zh %}在 GitHub 查看原文{% else %}View source{% endif %} <svg class="icon ext" aria-hidden="true"><use href="#external"/></svg></a>
-      {% if file == 'use-cases.html' %}
-        <a class="next" href="{{ home }}design.html">{% if zh %}技术设计{% else %}Design{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-      {% elsif file == 'design.html' %}
-        <a class="next" href="{{ home }}architecture.html">{% if zh %}架构设计{% else %}Architecture{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-      {% elsif file == 'architecture.html' %}
-        <a class="next" href="{{ home }}compatibility.html">{% if zh %}兼容性{% else %}Compatibility{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-      {% elsif file == 'compatibility.html' %}
-        <a class="next" href="{{ home }}roadmap.html">{% if zh %}开发路线{% else %}Roadmap{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-      {% else %}
-        <a class="next" href="{{ home }}use-cases.html">{% if zh %}应用场景{% else %}Use cases{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-      {% endif %}
+      {% assign following = site.data.guides[next_index] %}
+      <a class="next" href="{{ home }}{{ following.slug }}.html">{{ following[page.lang].title }}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
     </div>
   </article>
 </div>

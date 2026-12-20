@@ -43,9 +43,9 @@ jobs:
           fail_ci_if_error: false
 
   benchmark:
-    uses: go-wyvern/go2wasm-bench/.github/workflows/benchmark.yml@788e9a83da77493206af0c2ad753e262a02b3b55
+    uses: go-wyvern/go2wasm-bench/.github/workflows/benchmark.yml@2a697ff38571fca4bfc62b40a179a208d87eae08
     with:
-      revision: 788e9a83da77493206af0c2ad753e262a02b3b55
+      revision: 2a697ff38571fca4bfc62b40a179a208d87eae08
 
   results:
     needs: benchmark
@@ -72,5 +72,6 @@ jobs:
           test "$RESULT" = "$(jq -r '.run | "\(.passed)/\(.eligible)"' report/summary.json)"
           echo "[Go 1.26.0 · $RESULT]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts/$ARTIFACT)" >> "$GITHUB_STEP_SUMMARY"
           jq -er '"Median Wasm size \(.run.medianBytes) bytes · Median SDK call \(.run.medianRunMs) ms"' report/summary.json >> "$GITHUB_STEP_SUMMARY"
-          jq -e '.run.medianRunMs > 0 and .examples.medianRunMs > 0' report/summary.json
+          jq -e '.run.medianRunMs > 0 and .examples.medianRunMs > 0 and .stdlib.medianRunMs > 0' report/summary.json
+          jq -er '"Standard library imports and initialization \(.stdlib.passed)/\(.stdlib.total) · \(.stdlib.unavailable) unavailable · \(.stdlib.failed) failed"' report/summary.json >> "$GITHUB_STEP_SUMMARY"
           test "$RESULT" = '946/946'

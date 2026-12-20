@@ -1,0 +1,35 @@
+- slug: use-cases
+  en:
+    title: Use cases
+    description: Shared Go code, browser tools, plugins and games
+  zh-CN:
+    title: 应用场景
+    description: 代码复用、在线编辑器、插件与游戏
+- slug: design
+  en:
+    title: Design
+    description: Execution models, CLI, SDK and browser caching
+  zh-CN:
+    title: 技术设计
+    description: 运行方式、命令行、SDK 与浏览器缓存
+- slug: architecture
+  en:
+    title: Architecture
+    description: Compiler packages, SSA lowering and dynamic linking
+  zh-CN:
+    title: 架构设计
+    description: 编译器包结构、SSA 转换与动态链接
+- slug: compatibility
+  en:
+    title: Compatibility
+    description: Go language support, standard library coverage and test results
+  zh-CN:
+    title: 兼容性
+    description: Go 语言支持、标准库覆盖范围与测试结果
+- slug: roadmap
+  en:
+    title: Roadmap
+    description: Development milestones and remaining work
+  zh-CN:
+    title: 开发路线
+    description: 各阶段进展与后续计划
