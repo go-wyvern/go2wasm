@@ -1777,11 +1777,22 @@ func duringDefer(p *data) (ok bool) {
 }
 func Unwind() bool {sum=0;return duringDefer(object(4))}
 //go:uintptrescapes
-func inside(p uintptr) bool {runtime.GC();return sum==0}
+func inside(p uintptr) bool {
+    // GC yields in a goroutine. Let pending finalizers run after it resumes.
+    runtime.GC()
+    runtime.Gosched()
+    return sum==0
+}
+func Resume() bool {
+    done:=make(chan bool)
+    go func(){done<-Escape()}()
+    return <-done
+}
 func Escape() bool {
     sum=0
     if !inside(uintptr(unsafe.Pointer(object(6)))) {return false}
     runtime.GC()
+    runtime.Gosched()
     return sum==13
 }
 func Backing(n int) bool {
@@ -1805,7 +1816,7 @@ func Rehash() bool {
     runtime.GC()
     return sum==360
 }`)
-	for _, name := range []string{"Observe", "Unwind", "Escape", "Rehash"} {
+	for _, name := range []string{"Observe", "Unwind", "Escape", "Resume", "Rehash"} {
 		gcCheck(t, m, name, 1)
 	}
 	got, err := m.ExportedFunction("Backing").Call(t.Context(), 100)

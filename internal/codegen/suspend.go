@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"go/token"
+	"go/types"
 
 	"github.com/go-wyvern/go2wasm/internal/frontend"
 	"github.com/go-wyvern/go2wasm/internal/runtime"
@@ -163,9 +164,15 @@ func (e *emitter) savedLocals(fn *ssa.Function) []savedLocal {
 			_, drain := ins.(*ssa.RunDefers)
 			if e.canSuspend(ins) || drain {
 				clear(local)
-			} else {
-				local[ins] = true
+				continue
 			}
+			// deadRoots pins a pointer converted to uintptr through the
+			// enclosing call. Preserve its shadow root across retries even
+			// though the conversion is its last explicit SSA use.
+			if c, ok := ins.(*ssa.Convert); ok && c.Type().Underlying() == types.Typ[types.Uintptr] && isUnsafePointer(c.X.Type()) {
+				continue
+			}
+			local[ins] = true
 		}
 	}
 	for i, kind := range e.Params {
