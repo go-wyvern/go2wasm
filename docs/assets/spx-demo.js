@@ -22,7 +22,7 @@ const target = run => rate(run)==null ? 'missing' : run.fps>=60 ? 'met' : 'below
 const labels = {
   met:t('Met','达标'), below:t('Below','未达标'), missing:t('Unmeasured or failed','未测或失败')
 }
-let games = new Map(), hosts, selected
+let games = new Map(), builds = new Map(), hosts, selected
 
 function setupFilters() {
   fpsFilter.replaceChildren(new Option(t('All average FPS results','全部平均帧率结果'),''))
@@ -62,12 +62,16 @@ function showResults(game) {
   function bytes(id,label,result,n) {
     metric(id,label,result,size(n) ? n : null,v=>v.toLocaleString(lang)+' B')
   }
+  const timing = builds.get(String(game.id))
+  const ms = n => n.toFixed(2)+' ms'
   for (const [engine,key,field] of [['ixgo','ix','ixgo'],['go2wasm','go','wasm']]) {
     const host = hosts?.[engine]
     const build = {status:game[field+'Status'],reason:game[field+'Reason']}
     const run = game.runtime?.[engine]
     bytes(key+'-host',engine+' ispx.wasm',host,host?.bytes)
-    metric(key+'-time',engine+t(' build',' 编译'),build,game[field+'Ms'],n=>n.toFixed(2)+' ms')
+    const sample = timing ? build : null
+    metric(key+'-time',engine+t(' including setup',' 含依赖'),sample,timing?.[field+'TotalMs'],ms)
+    metric(key+'-ready',engine+t(' after setup',' 依赖就绪后'),sample,timing?.[field+'Ms'],ms)
     const average = rate(run)
     metric(key+'-fps',engine+t(' average FPS',' 平均帧率'),run,average,formatFPS)
     metric(key+'-p90',engine+t(' P90 FPS',' 瞬时帧率 P90'),run,average == null ? null : run.p90Fps,formatFPS)
@@ -91,6 +95,7 @@ function select(id) {
   }
   $('id').textContent = '#'+id
   $('online').href = '/go2wasm-bench/play/?game='+encodeURIComponent(id)+'&lang='+t('en','zh')
+  $('compare').href = $('online').href+'#comparison'
   $('online').setAttribute('aria-label',t('Play online','在线试玩')+' · #'+id)
   $('notice').hidden = true
   $('help').textContent = normalHelp
@@ -138,6 +143,9 @@ async function catalog() {
     if (!response.ok) throw new Error(response.status)
     const report = await response.json()
     hosts = report.hosts
+    const bench = report.browserCompile
+    const rows = bench?.protocol === 'paired-workers-v1' && bench.go2wasm === report.go2wasm ? bench.games : []
+    builds = new Map(rows.map(row=>[String(row.id),row]))
     games = new Map(report.games.filter(g=>(!g.suite || g.suite==='favorite') && validID(g.id))
       .map(g=>[String(g.id),g]).sort(([a],[b])=>Number(a)-Number(b)))
     if (!games.size) throw new Error('Empty catalog')

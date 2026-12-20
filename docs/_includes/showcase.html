@@ -45,14 +45,18 @@
           <thead><tr><th scope="col">{% if zh %}基准指标{% else %}Benchmark{% endif %}</th><th scope="col">ixgo</th><th scope="col">go2wasm</th></tr></thead>
           <tbody>
             <tr><th scope="row">ispx.wasm</th><td id="ix-host"></td><td id="go-host"></td></tr>
-            <tr><th scope="row">{% if zh %}编译耗时{% else %}Build time{% endif %}</th><td id="ix-time"></td><td id="go-time"></td></tr>
+            <tr><th scope="row">{% if zh %}编译含依赖{% else %}Build incl. setup{% endif %}</th><td id="ix-time"></td><td id="go-time"></td></tr>
+            <tr><th scope="row">{% if zh %}依赖就绪后{% else %}After setup{% endif %}</th><td id="ix-ready"></td><td id="go-ready"></td></tr>
             <tr><th scope="row">game.wasm</th><td>{% if zh %}不适用{% else %}N/A{% endif %}</td><td id="go-guest"></td></tr>
             <tr><th scope="row">{% if zh %}平均帧率{% else %}Average FPS{% endif %}</th><td id="ix-fps"></td><td id="go-fps"></td></tr>
             <tr><th scope="row" aria-describedby="spx-p90-note">{% if zh %}瞬时帧率 P90{% else %}P90 FPS{% endif %}</th><td id="ix-p90"></td><td id="go-p90"></td></tr>
             <tr><th scope="row">{% if zh %}平均{% else %}Avg.{% endif %} ≥ 60 FPS</th><td id="ix-goal"></td><td id="go-goal"></td></tr>
           </tbody>
         </table>
-        <p>{% if zh %}编译耗时从同一份 Go 源码开始，分别测量 ixgo 构建解释执行程序和 go2wasm 生成 game.wasm 的时间。maxFPS 设为 90，预热 1 秒后在无输入场景下采集 3 秒。横线表示没有有效测量。{% else %}Build times measure how long ixgo takes to prepare the Go code for interpretation and go2wasm takes to compile the same code to game.wasm. With maxFPS set to 90, FPS is measured for 3 seconds without input after a 1-second warm-up. A dash means no valid sample.{% endif %}</p>
+        <p>{% if zh %}Chrome 在 Web Worker 中用同一份 Go 源码分别测量 ixgo 的 Go → interp 和 go2wasm 的 Go → Wasm。表中取三轮中位数，均不含下载、Worker 启动和 XGo → Go。{% else %}Chrome Workers measured ixgo (Go → interp) and go2wasm (Go → Wasm) on identical Go source. Both rows show the median of three runs, excluding downloads, Worker startup and XGo → Go.{% endif %}
+          <a class="next" id="spx-compare" target="_blank" rel="noopener noreferrer">{% if zh %}在此浏览器中对比{% else %}Compare in this browser{% endif %}<svg class="icon ext" aria-hidden="true"><use href="#external"/></svg></a>
+        </p>
+        <p>{% if zh %}帧率测试设置 maxFPS 为 90，预热 1 秒后在无输入场景下采集 3 秒。横线表示没有有效测量。{% else %}With maxFPS set to 90, FPS is measured for 3 seconds without input after a 1-second warm-up. A dash means no valid sample.{% endif %}</p>
         <p id="spx-p90-note">{% if zh %}用 1000 除以相邻两次有效绘制的间隔（毫秒），得到瞬时帧率。P90 取这些帧率的第 90 百分位。筛选和达标判断只看平均帧率。两项指标都不能证明帧率稳定在 60 FPS 以上。{% else %}Instantaneous FPS is 1,000 divided by the milliseconds between consecutive valid draws. P90 is the 90th percentile of those rates. Filters and the 60 FPS target use the average. Neither metric establishes sustained 60 FPS.{% endif %}</p>
         <details id="spx-issues" hidden>
           <summary>{% if zh %}查看缺失项原因{% else %}Missing measurements{% endif %}</summary>
