@@ -19,7 +19,9 @@ import (
 )
 
 type program struct {
-	validatedStorage          map[types.Type]bool
+	hostSymbols               map[*types.Package][]string
+	validatedStorage          map[types.Type]int
+	fieldOffsets              map[*types.Struct][]int64
 	mountRoot, deferredStart  bool
 	profile                   bool
 	finalizerShapes           map[string]wasm.Function
@@ -400,7 +402,7 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 		for fn, n := range p.exports {
 			byName[n] = p.indices[fn]
 		}
-		for _, name := range publicSymbols(p.root.Pkg) {
+		for _, name := range p.publicSymbols(p.root.Pkg) {
 			if len(m.Declared) >= runtime.GroupSize-1 {
 				return fmt.Errorf("host exports exceed %d function slots", runtime.GroupSize-1)
 			}
@@ -412,7 +414,15 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 		}
 	}
 	for _, fn := range funcs {
-		e := emitter{program: p, locals: make(map[ssa.Value]int), tuples: make(map[ssa.Value][]int), roots: make(map[int]int)}
+		// Allocate from the function's SSA size once. Instruction emission
+		// still grows these buffers for calls and complex control flow.
+		n := len(fn.Params) + len(fn.FreeVars)
+		for _, block := range fn.Blocks {
+			n += len(block.Instrs)
+		}
+		e := emitter{program: p, locals: make(map[ssa.Value]int, n), tuples: make(map[ssa.Value][]int), roots: make(map[int]int, n/3)}
+		e.Locals = make([]byte, 0, n)
+		e.Code = make(wasm.Buf, 0, 24*n)
 		e.Export = p.exports[fn]
 		if p.mountRoot && serviceFunc(fn, "runtime", "hasGOROOT") {
 			e.Results = []byte{wasm.I32}

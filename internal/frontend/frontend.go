@@ -243,11 +243,17 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 		}
 		files = append(files, f)
 	}
+	// Avoid growing and rehashing the two largest type-checker maps in
+	// big packages. Cap the hint so comments cannot inflate it arbitrarily.
+	hint := 0
+	for _, f := range files {
+		hint = min(16384, hint+int(f.End()-f.Pos())/12)
+	}
 	newInfo := func() *types.Info {
 		return &types.Info{
-			Types:        make(map[ast.Expr]types.TypeAndValue),
+			Types:        make(map[ast.Expr]types.TypeAndValue, hint),
 			Defs:         make(map[*ast.Ident]types.Object),
-			Uses:         make(map[*ast.Ident]types.Object),
+			Uses:         make(map[*ast.Ident]types.Object, hint/2),
 			Implicits:    make(map[ast.Node]types.Object),
 			Instances:    make(map[*ast.Ident]types.Instance),
 			Scopes:       make(map[ast.Node]*types.Scope),
@@ -284,7 +290,9 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 		}
 	}
 	prepareArrayRanges(files, info)
-	prepareLayouts(info)
+	if slices.Contains(pkg.Imports(), types.Unsafe) {
+		prepareLayouts(info)
+	}
 	result := i.prog.CreatePackage(pkg, files, info, importable)
 	i.order = append(i.order, result)
 	return result, nil
@@ -581,18 +589,20 @@ func widenPrint(fset *token.FileSet, pkg *types.Package, files []*ast.File, info
 // argument expressions in their original order and evaluate each once.
 func lowerPrint(fset *token.FileSet, files []*ast.File, info *types.Info) bool {
 	builtins := map[*ast.Ident]string{}
-	used := map[string]bool{}
-	for id := range info.Defs {
-		used[id.Name] = true
-	}
 	for id, obj := range info.Uses {
-		used[id.Name] = true
 		if b, ok := obj.(*types.Builtin); ok && (b.Name() == "print" || b.Name() == "println") {
 			builtins[id] = "P" + b.Name()[1:]
 		}
 	}
 	if len(builtins) == 0 {
 		return false
+	}
+	used := map[string]bool{}
+	for id := range info.Defs {
+		used[id.Name] = true
+	}
+	for id := range info.Uses {
+		used[id.Name] = true
 	}
 	name := "_go2wasmConsole"
 	for used[name] {

@@ -323,7 +323,7 @@ func (e *emitter) rawCallback(fn *ssa.Function) error {
 		// The synthetic package contains the same sorted public functions
 		// as the host. Their handles remain valid across guest unloads.
 		name := symbol(fn.Object().(*types.Func))
-		if i := slices.Index(publicSymbols(fn.Pkg.Pkg), name); i >= 0 {
+		if i, ok := slices.BinarySearch(e.publicSymbols(fn.Pkg.Pkg), name); ok {
 			e.i32(i + 1)
 			return nil
 		}

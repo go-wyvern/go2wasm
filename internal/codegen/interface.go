@@ -258,8 +258,8 @@ func (e *emitter) writeDescriptor(t types.Type, kind byte, methods []*types.Sele
 		e.Code.Mem(wasm.I64Store, 3, 16+i*16)
 		get()
 		if pkg, name := e.importedAdapter(sel); name != "" {
-			index := slices.Index(publicSymbols(pkg), name)
-			if index < 0 {
+			index, found := slices.BinarySearch(e.publicSymbols(pkg), name)
+			if !found {
 				return fmt.Errorf("missing host wrapper %s", name)
 			}
 			e.i32(index + 1)

@@ -318,7 +318,7 @@ func (e *emitter) value(v ssa.Value) error {
 	case *ssa.Extract:
 		e.local(wasm.LocalGet, e.tuples[x.Tuple][x.Index])
 	case *ssa.Alloc:
-		sz, err := allocationSize(x.Type().Underlying().(*types.Pointer).Elem())
+		sz, err := e.allocationSize(x.Type().Underlying().(*types.Pointer).Elem())
 		if err != nil {
 			return err
 		}

@@ -84,14 +84,21 @@ func (p *program) localRepresentation(t types.Type) (byte, error) {
 	if !reference(t) && !isFunc(t) {
 		return scalar(t)
 	}
-	if p.validatedStorage == nil {
-		p.validatedStorage = make(map[types.Type]bool)
-	}
-	if err := checkStorage(t, p.validatedStorage); err != nil {
-		p.validatedStorage = nil
+	if err := p.validateStorage(t); err != nil {
 		return 0, err
 	}
 	return wasm.I32, nil
+}
+
+func (p *program) validateStorage(t types.Type) error {
+	if p.validatedStorage == nil {
+		p.validatedStorage = make(map[types.Type]int)
+	}
+	if err := checkStorage(t, p.validatedStorage); err != nil {
+		p.validatedStorage = nil
+		return err
+	}
+	return nil
 }
 
 func representation(t types.Type) (byte, error) {
@@ -105,10 +112,11 @@ func representation(t types.Type) (byte, error) {
 // Reject unsupported element types even in an otherwise unused zero value.
 // Recursive types are valid through pointers, slices, maps and channels.
 func storageSize(t types.Type) (int, error) {
-	if err := checkStorage(t, make(map[types.Type]bool)); err != nil {
+	seen := make(map[types.Type]int)
+	if err := checkStorage(t, seen); err != nil {
 		return 0, err
 	}
-	return abi.Size(t), nil
+	return seen[t], nil
 }
 
 // A heap array may have a valid wasm32 length and byte count but exceed
@@ -127,22 +135,25 @@ func largeHeapArray(t types.Type) (elem types.Type, size int) {
 	return a.Elem(), int(a.Len()) * stride
 }
 
-func allocationSize(t types.Type) (int, error) {
+func (p *program) allocationSize(t types.Type) (int, error) {
 	if elem, size := largeHeapArray(t); elem != nil {
-		_, err := storageSize(elem)
-		return size, err
+		return size, p.validateStorage(elem)
 	}
-	return storageSize(t)
+	if err := p.validateStorage(t); err != nil {
+		return 0, err
+	}
+	return p.validatedStorage[t], nil
 }
 
-func checkStorage(t types.Type, seen map[types.Type]bool) error {
-	if seen[t] {
+func checkStorage(t types.Type, seen map[types.Type]int) error {
+	if _, ok := seen[t]; ok {
 		return nil
 	}
-	seen[t] = true
-	if abi.Size(t) < 0 {
+	size := abi.Size(t)
+	if size < 0 {
 		return fmt.Errorf("invalid or oversized wasm32 type %s", t)
 	}
+	seen[t] = size
 	switch u := t.Underlying().(type) {
 	case *types.Map:
 		if err := checkStorage(u.Key(), seen); err != nil {
@@ -257,7 +268,7 @@ func (e *emitter) store(x *ssa.Store) error {
 	if c, ok := x.Val.(*ssa.Const); ok && c.Value == nil && aggregate(t) {
 		// Zero stores need no source bytes. In particular, do not reserve
 		// a second array of the same size in the static zero pool.
-		size, err := allocationSize(t)
+		size, err := e.allocationSize(t)
 		if err != nil {
 			return err
 		}
@@ -290,7 +301,23 @@ func (e *emitter) field(v ssa.Value, field int, addr bool) error {
 		return err
 	}
 	s := t.Underlying().(*types.Struct)
-	if off := abi.FieldOffset(s, field); off != 0 {
+	// Resolve the entire struct once, not a fresh prefix per selector.
+	offsets := e.fieldOffsets[s]
+	if offsets == nil {
+		if err := e.validateStorage(s); err != nil {
+			return err
+		}
+		fields := make([]*types.Var, s.NumFields())
+		for i := range fields {
+			fields[i] = s.Field(i)
+		}
+		offsets = abi.Sizes.Offsetsof(fields)
+		if e.fieldOffsets == nil {
+			e.fieldOffsets = make(map[*types.Struct][]int64)
+		}
+		e.fieldOffsets[s] = offsets
+	}
+	if off := int(offsets[field]); off != 0 {
 		e.i32(off)
 		e.Code.Op(wasm.I32Add)
 	}

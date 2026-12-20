@@ -114,7 +114,13 @@ func (p *program) importedAdapter(sel *types.Selection) (*types.Package, string)
 
 // Stable table positions for public host functions and concrete methods.
 // The synthetic package and the defining package see the same set.
-func publicSymbols(pkg *types.Package) []string {
+func (p *program) publicSymbols(pkg *types.Package) []string {
+	if names, ok := p.hostSymbols[pkg]; ok {
+		return names
+	}
+	if p.hostSymbols == nil {
+		p.hostSymbols = make(map[*types.Package][]string)
+	}
 	var names []string
 	scope := pkg.Scope()
 	for _, name := range scope.Names() {
@@ -135,6 +141,7 @@ func publicSymbols(pkg *types.Package) []string {
 		}
 	}
 	slices.Sort(names)
+	p.hostSymbols[pkg] = names
 	return names
 }
 
