@@ -27,6 +27,11 @@ type Engine struct {
 	Packages map[string]map[string][]byte
 	// HostPath defaults to "host".
 	HostPath string
+	// PortableGuestArgs accepts generated code targeting wider words. Only
+	// signed integer literals in guest calls are adapted: preserve them as
+	// int64 for empty interfaces and saturate arguments of type int to the
+	// wasm32 range. The default rejects overflows using ordinary Go rules.
+	PortableGuestArgs bool
 	// GOROOT enables the read-only /goroot service when nonempty.
 	// The execution environment supplies the files.
 	GOROOT string
@@ -172,7 +177,7 @@ func (e *Engine) PrepareGuest(host []byte, imports ...string) (func(map[string][
 	if err != nil {
 		return nil, err
 	}
-	root, err := frontend.PrepareGuest(e.Packages, c.Path, c.API, imports)
+	root, err := frontend.PrepareGuest(e.Packages, c.Path, c.API, imports, e.PortableGuestArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +204,7 @@ func (e *Engine) PrepareGuests(host []byte, imports ...string) (func(map[string]
 	if err != nil {
 		return nil, err
 	}
-	root, err := frontend.PrepareGuests(e.Packages, c.Path, c.API, imports)
+	root, err := frontend.PrepareGuests(e.Packages, c.Path, c.API, imports, e.PortableGuestArgs)
 	if err != nil {
 		return nil, err
 	}

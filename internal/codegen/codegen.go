@@ -72,6 +72,7 @@ type program struct {
 	literalGlobal             int
 	reflection                map[string]*typeRecord
 	typeInit                  wasm.Buf
+	initParts                 []wasm.Buf
 	staticRefs                []staticRef
 	wantPointers, wantMethods bool
 	stringHeaders             []int

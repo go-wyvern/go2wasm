@@ -281,7 +281,22 @@ func adaptNet(path, src string) string {
 			src = omit("func idnaASCII(", "func removeZone(")
 		}
 	case "net/http/client":
-		return "package http\n" + part("type RoundTripper interface", "\n}") + "}\n" + part("func basicAuth(", "\n}") + "}\n"
+		// Use the standard high-level Client with a caller-supplied
+		// RoundTripper. A standalone module has no default socket transport.
+		src = strings.Replace(src, `"crypto/tls"`, "", 1)
+		src = omit("if tlsErr, ok := err.(tls.RecordHeaderError);", "return nil, didTimeout, err")
+		src = omit("switch t := rt.(type) {", "// There's a very minor chance")
+		src = strings.ReplaceAll(src, "idnaASCIIFromURL(initial)", "initial.Hostname()")
+		src = strings.ReplaceAll(src, "idnaASCIIFromURL(dest)", "dest.Hostname()")
+		return src + `
+var DefaultTransport RoundTripper
+func nop() {}
+type timeoutError struct{ err string }
+func (e *timeoutError) Error() string {return e.err}
+func (*timeoutError) Timeout() bool {return true}
+func (*timeoutError) Temporary() bool {return true}
+func (*timeoutError) Is(err error) bool {return err == context.DeadlineExceeded}
+`
 	case "net/http/server":
 		// The handler, ServeMux and middleware logic has no dependency on
 		// a host listener. Omit the HTTP server and its network operations.

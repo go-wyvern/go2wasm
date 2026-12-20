@@ -212,6 +212,10 @@ func (p *program) start(m *wasm.Module, end int, memory bool) {
 		}
 	}
 	e.linkTrace()
+	for i := range p.initParts {
+		e.Code.Op(wasm.Call)
+		e.Code.Index(p.firstType + i)
+	}
 	e.Code = append(e.Code, p.typeInit...)
 	if p.typeDirectory != 0 {
 		if p.guest {
@@ -308,6 +312,12 @@ func (p *program) start(m *wasm.Module, end int, memory bool) {
 		d.helper("runTasks")
 		d.Code.Op(wasm.End)
 		m.Functions = append(m.Functions, d.Function)
+	}
+	// The indirect signatures were numbered before the size of the
+	// metadata was known. Append helpers after that fixed type range.
+	m.Tail = len(p.initParts)
+	for _, part := range p.initParts {
+		m.Functions = append(m.Functions, wasm.Function{Code: append(part, wasm.End)})
 	}
 }
 
@@ -433,4 +443,16 @@ func (e *emitter) consoleAddress() {
 	e.Code.Op(wasm.Else)
 	e.address(e.consoleAddr)
 	e.Code.Op(wasm.End)
+}
+
+// Keep initialization below the per-function limits of browser engines.
+// Each fragment is emitted with a fresh emitter and leaves an empty stack.
+// Split only between fragments, never inside a Wasm instruction.
+func (p *program) addTypeInit(code wasm.Buf) {
+	const maxPart = 512 << 10
+	if len(p.typeInit) >= maxPart {
+		p.initParts = append(p.initParts, p.typeInit)
+		p.typeInit = nil
+	}
+	p.typeInit = append(p.typeInit, code...)
 }

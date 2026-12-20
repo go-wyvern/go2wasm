@@ -237,7 +237,7 @@ func (e *emitter) makeInterface(x *ssa.MakeInterface) error {
 			if err := init.writeBox(x.X, kind, rec, methods, func() { init.address(off) }); err != nil {
 				return err
 			}
-			e.typeInit = append(e.typeInit, init.Code...)
+			e.addTypeInit(init.Code)
 			e.constantBoxes[key] = off
 		}
 		e.address(off)

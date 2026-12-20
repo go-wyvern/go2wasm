@@ -17,7 +17,8 @@ type Module struct {
 	ImportFrom     string // host module name for a guest, otherwise empty
 	Imports        []Function
 	Functions      []Function
-	Types          []Function // extra signatures for call_indirect, after all function types
+	Types          []Function // signatures for call_indirect
+	Tail           int        // late functions with signatures following Types
 	MemoryPages    int        // initial memory pages, zero for memory-free modules
 	MaxMemoryPages int        // optional linked memory maximum in the host contract
 	TableSize      int        // fixed funcref table capacity, zero to omit the table

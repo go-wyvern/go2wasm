@@ -50,7 +50,7 @@ func (e *emitter) metaRef(off, target int) {
 	init.address(off)
 	init.address(target)
 	init.Code.Mem(wasm.I32Store, 2, 0)
-	e.typeInit = append(e.typeInit, init.Code...)
+	e.addTypeInit(init.Code)
 }
 
 func (e *emitter) metaString(off int, s string) {
@@ -106,7 +106,7 @@ func (e *emitter) metaDescriptor(t types.Type, r *typeRecord, boxed bool) error 
 	if err := init.writeDescriptor(t, k, methods, func() { init.address(r.desc) }); err != nil {
 		return err
 	}
-	e.typeInit = append(e.typeInit, init.Code...)
+	e.addTypeInit(init.Code)
 	return nil
 }
 
@@ -275,7 +275,7 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 		init.address(e.reflectList)
 		init.address(base)
 		init.Code.Mem(wasm.I32Store, 2, 0)
-		e.typeInit = append(e.typeInit, init.Code...)
+		e.addTypeInit(init.Code)
 		// Make the anonymous counterpart of a named composite available
 		// even if only its named form occurs in source.
 		if n, ok := t.(*types.Named); ok {
@@ -340,7 +340,7 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 			return nil, err
 		}
 		init.Code.Mem(wasm.I32Store, 2, 0)
-		e.typeInit = append(e.typeInit, init.Code...)
+		e.addTypeInit(init.Code)
 	}
 	var kind reflect.Kind
 	switch u := t.Underlying().(type) {
@@ -422,7 +422,7 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 	init.address(base - 120)
 	init.typeID(t.Underlying())
 	init.Code.Mem(wasm.I64Store, 3, 0)
-	e.typeInit = append(e.typeInit, init.Code...)
+	e.addTypeInit(init.Code)
 	if u, ok := t.(*types.Pointer); ok {
 		el, err := e.reflectType(u.Elem(), false)
 		if err != nil {
@@ -441,7 +441,7 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 		init.address(pos)
 		init.methodID(m)
 		init.Code.Mem(wasm.I64Store, 3, 0)
-		e.typeInit = append(e.typeInit, init.Code...)
+		e.addTypeInit(init.Code)
 		e.metaString(pos-8, m.Name())
 		if !m.Exported() {
 			e.metaString(pos-16, pkgPath(m.Pkg()))

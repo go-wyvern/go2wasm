@@ -2258,3 +2258,41 @@ func TestLinkNestedGoroutines(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGeneratedGuestIntegerArguments(t *testing.T) {
+	e := New()
+	host, err := e.CompileHost(files(`package host
+ func At(x int) int {return x}
+ func Box(values ...any) int64 {return values[0].(int64)}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := files(`package main
+ import "host"
+ func Check() int32 {
+  if host.At(190000000000000000)==2147483647 && host.At(-3333333333)==-2147483648 && host.Box(109017817990)==109017817990{return 1}
+  return 0
+ }`)
+	if _, err = e.CompileGuest(script, host); err == nil {
+		t.Fatal("accepted int overflow by default")
+	}
+	e.PortableGuestArgs = true
+	for _, prepare := range []func([]byte, ...string) (func(map[string][]byte) ([]byte, error), error){e.PrepareGuest, e.PrepareGuests} {
+		build, err := prepare(host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, err := build(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := openHost(t, host)
+		g := loadGuest(t, h, code)
+		checkCall(t, g, "Check", 1)
+	}
+	for _, body := range []string{"var x int = 109017817990", "func main(){_ = int(109017817990)}", "func f(n int32){};func main(){f(109017817990)}"} {
+		if _, err := e.CompileGuest(files("package main;"+body), host); err == nil {
+			t.Fatal("accepted invalid assignment or conversion", body)
+		}
+	}
+}

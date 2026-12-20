@@ -3,7 +3,7 @@ package go2wasm
 import "github.com/go-wyvern/go2wasm/compiler"
 
 func (e *Engine) compiler() *compiler.Engine {
-	return &compiler.Engine{Packages: e.Packages, HostPath: e.HostPath, GOROOT: e.GOROOT}
+	return &compiler.Engine{Packages: e.Packages, HostPath: e.HostPath, GOROOT: e.GOROOT, PortableGuestArgs: e.PortableGuestArgs}
 }
 
 // Compile builds one Go source file into a standalone Wasm module.

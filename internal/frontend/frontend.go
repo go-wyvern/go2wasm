@@ -93,7 +93,7 @@ func importerForBuild(packages map[string]map[string][]byte, hostPath, hostAPI s
 // PrepareGuest builds selected dependencies without requiring the guest's
 // source. Keep the same FileSet, types and SSA program for the eventual root.
 // The returned function is private to one build, just like importer.root.
-func PrepareGuest(packages map[string]map[string][]byte, hostPath, hostAPI string, imports []string) (func(map[string][]byte) (*ssa.Package, error), error) {
+func PrepareGuest(packages map[string]map[string][]byte, hostPath, hostAPI string, imports []string, portableArgs bool) (func(map[string][]byte) (*ssa.Package, error), error) {
 	i, err := importerForBuild(packages, hostPath, hostAPI, nil)
 	if err != nil {
 		return nil, err
@@ -102,6 +102,7 @@ func PrepareGuest(packages map[string]map[string][]byte, hostPath, hostAPI strin
 		return nil, err
 	}
 	return func(files map[string][]byte) (*ssa.Package, error) {
+		i.portableArgs = portableArgs
 		return i.root(files, false)
 	}, nil
 }
@@ -130,7 +131,7 @@ type dependency struct {
 
 // PrepareGuests keeps only the inputs to SSA construction for the fixed
 // packages. The first call also gets the already-built SSA program.
-func PrepareGuests(packages map[string]map[string][]byte, hostPath, hostAPI string, imports []string) (func(map[string][]byte) (*ssa.Package, error), error) {
+func PrepareGuests(packages map[string]map[string][]byte, hostPath, hostAPI string, imports []string, portableArgs bool) (func(map[string][]byte) (*ssa.Package, error), error) {
 	var deps []dependency
 	first, err := importerForBuild(packages, hostPath, hostAPI, &deps)
 	if err != nil {
@@ -158,17 +159,19 @@ func PrepareGuests(packages map[string]map[string][]byte, hostPath, hostAPI stri
 				i.register(d, true)
 			}
 		}
+		i.portableArgs = portableArgs
 		return i.root(files, false)
 	}, nil
 }
 
 type importer struct {
-	externRoot bool
-	prog       *ssa.Program
-	sources    map[string]map[string][]byte
-	checked    map[string]*types.Package // nil entry marks an import in progress
-	order      []*ssa.Package
-	snapshot   *[]dependency
+	portableArgs bool
+	externRoot   bool
+	prog         *ssa.Program
+	sources      map[string]map[string][]byte
+	checked      map[string]*types.Package // nil entry marks an import in progress
+	order        []*ssa.Package
+	snapshot     *[]dependency
 }
 
 func newImporter(packages map[string]map[string][]byte) *importer {
@@ -330,13 +333,16 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 	conf := types.Config{Sizes: abi.Sizes, Importer: i}
 	pkg, err := conf.Check(path, fset, files, info)
 	if err != nil && !runtime {
-		// Only the implementation-defined print builtins accept untyped
-		// integers wider than int. Do not relax assignment/argument rules.
+		// The optional generated-code policy applies only to the guest root.
 		info = newInfo()
 		probe := conf
 		probe.Error = func(error) {}
 		partial, _ := probe.Check(path, fset, files, info)
-		if widenPrint(fset, partial, files, info) {
+		changed := widenPrint(fset, partial, files, info)
+		if i.portableArgs && !importable {
+			changed = portableArguments(fset, partial, files, info) || changed
+		}
+		if changed {
 			info = newInfo()
 			pkg, err = conf.Check(path, fset, files, info)
 		}
@@ -775,4 +781,69 @@ func printTuple(arg ast.Expr, tuple *types.Tuple, selector func(string) ast.Expr
 		Body: &ast.BlockStmt{Lbrace: pos, List: []ast.Stmt{assign, ret}, Rbrace: arg.End() - 1},
 	}
 	return &ast.CallExpr{Fun: fn, Lparen: pos, Rparen: arg.End() - 1}
+}
+
+// portableArguments handles direct integer literal arguments emitted by
+// source generators with a 64-bit int. Leave explicit casts, expressions,
+// typed constants, named types and assignment contexts to the checker.
+func portableArguments(fset *token.FileSet, pkg *types.Package, files []*ast.File, info *types.Info) bool {
+	changed := false
+	for _, file := range files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || call.Ellipsis.IsValid() {
+				return true
+			}
+			t := info.TypeOf(call.Fun)
+			if t == nil {
+				return true
+			}
+			sig, ok := t.Underlying().(*types.Signature)
+			if !ok || sig.Params().Len() == 0 {
+				return true
+			}
+			last := sig.Params().Len() - 1
+			for i, arg := range call.Args {
+				a := ast.Unparen(arg)
+				if u, ok := a.(*ast.UnaryExpr); ok && u.Op == token.SUB {
+					a = ast.Unparen(u.X)
+				}
+				lit, ok := a.(*ast.BasicLit)
+				if !ok || lit.Kind != token.INT || len(lit.Value) < 10 {
+					continue
+				}
+				tv, err := types.Eval(fset, pkg, arg.Pos(), types.ExprString(arg))
+				if err != nil || tv.Value == nil || tv.Type != types.Typ[types.UntypedInt] {
+					continue
+				}
+				x, ok := constant.Int64Val(tv.Value)
+				if !ok || x == int64(int32(x)) {
+					continue
+				}
+				dst := sig.Params().At(min(i, last)).Type()
+				if sig.Variadic() && i >= last {
+					dst = dst.Underlying().(*types.Slice).Elem()
+				}
+				if types.Identical(dst, types.Typ[types.Int]) {
+					if x < 0 {
+						lit.Value = "2147483648"
+					} else {
+						lit.Value = "2147483647"
+					}
+				} else if it, ok := dst.Underlying().(*types.Interface); ok && it.Empty() {
+					if scope := pkg.Scope().Innermost(arg.Pos()); scope != nil {
+						if _, obj := scope.LookupParent("int64", arg.Pos()); obj != types.Universe.Lookup("int64") {
+							continue
+						}
+					}
+					call.Args[i] = &ast.CallExpr{Fun: &ast.Ident{Name: "int64", NamePos: arg.Pos()}, Lparen: arg.Pos(), Args: []ast.Expr{arg}, Rparen: arg.End() - 1}
+				} else {
+					continue
+				}
+				changed = true
+			}
+			return true
+		})
+	}
+	return changed
 }

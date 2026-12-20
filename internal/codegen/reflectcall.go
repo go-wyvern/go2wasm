@@ -149,7 +149,7 @@ func (e *emitter) bindReflectCall(base int, sig *types.Signature) error {
 		}
 		init.Code.Mem(wasm.I32Store, 2, 0)
 	}
-	e.typeInit = append(e.typeInit, init.Code...)
+	e.addTypeInit(init.Code)
 	return nil
 }
 
