@@ -35,6 +35,22 @@ func (e *emitter) slice(x *ssa.Slice) error {
 	if isString(x.X.Type()) {
 		return e.subString(x)
 	}
+	// x/tools lowers make([]T, n, constant) to slicing a new array.
+	// Check n before that operation to preserve makeslice diagnostics.
+	if a, ok := x.X.(*ssa.Alloc); ok && a.Comment == "makeslice" && x.High != nil && x.Low == nil {
+		if err := e.checkedCount(x.High, runtime.FaultMakeSlice); err != nil {
+			return err
+		}
+		e.i32(0)
+		e.Code.Op(wasm.I32LtS)
+		e.guard(runtime.FaultMakeSlice)
+		if err := e.boundIndex(x.High); err != nil {
+			return err
+		}
+		e.i32(int(a.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Array).Len()))
+		e.Code.Op(wasm.I32GtU)
+		e.guard(runtime.FaultMakeSliceCap)
+	}
 	var array *types.Array
 	switch u := x.X.Type().Underlying().(type) {
 	case *types.Pointer:
@@ -56,7 +72,7 @@ func (e *emitter) slice(x *ssa.Slice) error {
 	for i, bound := range []ssa.Value{x.Low, x.High, x.Max} {
 		switch {
 		case bound != nil:
-			if err := e.checkedCount(bound, runtime.FaultSlice); err != nil {
+			if err := e.boundIndex(bound); err != nil {
 				return err
 			}
 		case i == 0:
@@ -71,7 +87,7 @@ func (e *emitter) slice(x *ssa.Slice) error {
 	}
 	e.i32(abi.Size(x.Type().Underlying().(*types.Slice).Elem()))
 	e.helper("subSlice")
-	return nil
+	return e.sliceFault(x)
 }
 
 func (e *emitter) sliceToArray(x *ssa.SliceToArrayPointer) error {
@@ -241,5 +257,103 @@ func (e *emitter) unsafeView(name string, p, length ssa.Value) error {
 	e.local(wasm.LocalGet, n)
 	e.i32(stride)
 	e.helper("subSlice")
+	return nil
+}
+
+// Preserve an invalid high word as an out-of-range wasm32 index instead
+// of truncating it. The slow path reloads the original full-width operand.
+func (e *emitter) boundIndex(v ssa.Value) error {
+	if err := e.load(v); err != nil {
+		return err
+	}
+	if t, _ := scalar(v.Type()); t == wasm.I64 {
+		e.Code.Op(wasm.I32WrapI64)
+		e.i32(-1)
+		if err := e.load(v); err != nil {
+			return err
+		}
+		e.integer(wasm.I64, 1<<31-1)
+		e.Code.Op(wasm.I64LeU, wasm.Select)
+	}
+	return nil
+}
+
+func (e *emitter) sliceFault(x *ssa.Slice) error {
+	if x.Max != nil {
+		return e.boundsFault(x.X, x.Low, x.High, x.Max)
+	}
+	return e.boundsFault(x.X, x.Low, x.High)
+}
+
+// Report a recoverable bounds error with the source operands. Only
+// runtime helpers without an unwind path use the generic trap.
+func (e *emitter) boundsFault(v ssa.Value, indices ...ssa.Value) error {
+	if e.fn == nil {
+		e.faultGuard()
+		return nil
+	}
+	e.checkFault = false
+	e.word(runtime.Fault)
+	e.Code.Op(wasm.If, wasm.Empty)
+	e.clearWord(runtime.Fault)
+	if !e.handles() {
+		e.rememberFault()
+	}
+	e.i32(runtime.Pending)
+	t := v.Type().Underlying()
+	if p, ok := t.(*types.Pointer); ok {
+		t = p.Elem().Underlying()
+	}
+	arr, _ := t.(*types.Array)
+	loadSize := func(offset int) error {
+		if arr != nil {
+			e.i32(int(arr.Len()))
+			return nil
+		}
+		return e.sliceWord(v, offset)
+	}
+	flags := len(indices)
+	if _, ok := t.(*types.Slice); ok && len(indices) > 1 {
+		flags |= 4
+		if err := loadSize(8); err != nil {
+			return err
+		}
+	} else if err := loadSize(4); err != nil {
+		return err
+	}
+	for i := 0; i < 3; i++ {
+		if i >= len(indices) || indices[i] == nil {
+			if i == 1 && len(indices) > 1 {
+				if err := loadSize(4); err != nil {
+					return err
+				}
+				e.Code.Op(wasm.I64ExtendI32U)
+			} else {
+				e.integer(wasm.I64, 0)
+			}
+			continue
+		}
+		b := indices[i]
+		if err := e.load(b); err != nil {
+			return err
+		}
+		signed := !unsigned(b.Type())
+		if signed {
+			flags |= 8 << i
+		}
+		if bt, _ := scalar(b.Type()); bt == wasm.I32 {
+			if signed {
+				e.Code.Op(wasm.I64ExtendI32S)
+			} else {
+				e.Code.Op(wasm.I64ExtendI32U)
+			}
+		}
+	}
+	e.i32(flags)
+	e.Code.Op(wasm.Call)
+	e.Code.Index(e.indices[e.panicFn.Pkg.Func("newBoundsPanic")])
+	e.Code.Mem(wasm.I32Store, 2, 0)
+	e.acceptPanic(1)
+	e.Code.Op(wasm.End)
 	return nil
 }

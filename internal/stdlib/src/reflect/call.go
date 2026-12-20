@@ -77,9 +77,15 @@ func (v Value) callReflect(in []Value, slice bool) []Value {
 		}{data, count, count}
 		*(*unsafe.Pointer)(callSlot(frame, n)) = unsafe.Pointer(&header)
 	}
-	t.invoke(v.pointer(), frame)
+	ptr := v.pointer()
+	relayRecover()
+	t.invoke(ptr, frame)
 	return callValues(frame, len(t.in), t.out)
 }
+
+// Forward the directly deferred wrapper's recover permission only to
+// the wrapped call, never to code that prepares arguments or results.
+func relayRecover()
 
 func MakeFunc(typ Type, fn func([]Value) []Value) Value {
 	t := typ.(*rtype)
@@ -94,7 +100,9 @@ func MakeFunc(typ Type, fn func([]Value) []Value) Value {
 	}{
 		t.adapter,
 		func(frame unsafe.Pointer) unsafe.Pointer {
-			out := fn(callValues(frame, 0, t.in))
+			args := callValues(frame, 0, t.in)
+			relayRecover()
+			out := fn(args)
 			if len(out) != len(t.out) {
 				panic("reflect: wrong result count")
 			}

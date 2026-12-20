@@ -141,8 +141,81 @@ func typeText(t types.Type) string {
 		if u.Empty() {
 			return "interface {}"
 		}
+		methods := make([]string, u.NumMethods())
+		for i := range methods {
+			m := u.Method(i)
+			methods[i] = m.Name() + strings.TrimPrefix(typeText(m.Type()), "func")
+		}
+		return "interface { " + strings.Join(methods, "; ") + " }"
 	}
 	return types.TypeString(t, func(p *types.Package) string { return p.Name() })
+}
+
+// Local type names in a type argument carry the declaration's ordinal,
+// counted in source order throughout the package, excluding aliases and
+// type parameters. The runtime strips that suffix from the outer type.
+func localTypeOrdinal(obj *types.TypeName) int {
+	n := 0
+	var count func(*types.Scope)
+	count = func(s *types.Scope) {
+		for _, name := range s.Names() {
+			t, ok := s.Lookup(name).(*types.TypeName)
+			if ok && t.Pos() <= obj.Pos() && !t.IsAlias() {
+				if _, ok := t.Type().(*types.Named); ok {
+					n++
+				}
+			}
+		}
+		for i := range s.NumChildren() {
+			count(s.Child(i))
+		}
+	}
+	pkg := obj.Pkg().Scope()
+	for i := range pkg.NumChildren() {
+		count(pkg.Child(i))
+	}
+	return n
+}
+
+func (e *emitter) reflectName(t types.Type, argument bool) string {
+	n, ok := types.Unalias(t).(*types.Named)
+	if !ok || n.Obj().Pkg() == nil {
+		return typeText(t)
+	}
+	obj := n.Origin().Obj()
+	local := obj.Parent() != obj.Pkg().Scope()
+	name := obj.Pkg().Name() + "." + obj.Name()
+	// The SSA builder clones types local to instantiated functions. Go
+	// includes the enclosing function arguments before the type arguments.
+	var implicit, explicit []string
+	if local && obj.Parent() == nil {
+		for f := e.fn; f != nil; f = f.Parent() {
+			body := f.Syntax()
+			if body == nil || obj.Pos() < body.Pos() || obj.Pos() > body.End() {
+				continue
+			}
+			for _, a := range f.TypeArgs() {
+				implicit = append(implicit, e.reflectName(a, true))
+			}
+			if len(implicit) > 0 {
+				break
+			}
+		}
+	}
+	for i := range n.TypeArgs().Len() {
+		explicit = append(explicit, e.reflectName(n.TypeArgs().At(i), true))
+	}
+	if len(implicit)+len(explicit) > 0 {
+		name += "[" + strings.Join(implicit, ",")
+		if len(implicit) > 0 && len(explicit) > 0 {
+			name += ";"
+		}
+		name += strings.Join(explicit, ",") + "]"
+	}
+	if local && argument {
+		name += "·" + strconv.Itoa(localTypeOrdinal(obj))
+	}
+	return name
 }
 
 // Layout matches rtype and field in the bundled reflect package. Use the
@@ -214,7 +287,7 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 	}
 	e.metaWord(base-4, abi.Size(t))
 	e.metaWord(base-8, int(abi.Sizes.Alignof(t)))
-	text := typeText(t)
+	text := e.reflectName(t, false)
 	e.metaString(base-20, text)
 	if n, ok := t.(*types.Named); ok {
 		name := n.Obj().Name()

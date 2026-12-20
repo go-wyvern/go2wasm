@@ -64,7 +64,8 @@ func beginComm(n uint32) uint32 {
 	}
 	size := CommHeader + n*CaseBytes
 	var op uint32
-	if size <= (load(heapBase)-load(heapShadow))/2 {
+	base, limit := load(heapShadow), shadowEnd()
+	if base <= limit && size <= (limit-base)/2 {
 		op = enterFrame(size)
 	} else {
 		op = alloc(size)

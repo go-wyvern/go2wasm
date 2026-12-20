@@ -152,3 +152,62 @@ func (e *emitter) selectOp(x *ssa.Select) error {
 	}
 	return nil
 }
+
+// Reflect's cases are dynamic. Stage them in the same traced operation
+// record used by SSA select. A suspended task resumes from its saved record
+// and must not inspect or enqueue the cases a second time.
+func (e *emitter) reflectSelect(cases, blocking ssa.Value) error {
+	op := e.scratch()
+	if err := e.sliceWord(cases, 4); err != nil {
+		return err
+	}
+	e.helper("beginComm")
+	e.local(wasm.LocalTee, op)
+	e.Code.Op(wasm.If, wasm.Empty)
+	e.local(wasm.LocalGet, op)
+	e.i32(runtime.CommHeader)
+	e.Code.Op(wasm.I32Add)
+	if err := e.sliceWord(cases, 0); err != nil {
+		return err
+	}
+	if err := e.sliceWord(cases, 4); err != nil {
+		return err
+	}
+	e.i32(runtime.CaseBytes)
+	e.Code.Op(wasm.I32Mul)
+	e.Code.Copy()
+	e.Code.Op(wasm.End)
+	e.local(wasm.LocalGet, op)
+	if err := e.load(blocking); err != nil {
+		return err
+	}
+	e.helper("communicate")
+	e.local(wasm.LocalSet, op)
+	e.faultGuard()
+
+	// Copy the winning slot into the rooted input array before another
+	// allocation can reuse the shadow frame or reclaim the saved record.
+	e.received(op)
+	e.Code.Op(wasm.If, wasm.Empty)
+	offset := e.scratch()
+	e.local(wasm.LocalGet, op)
+	e.Code.Mem(wasm.I32Load, 2, runtime.CommIndex)
+	e.i32(runtime.CaseBytes)
+	e.Code.Op(wasm.I32Mul)
+	e.local(wasm.LocalSet, offset)
+	if err := e.sliceWord(cases, 0); err != nil {
+		return err
+	}
+	e.local(wasm.LocalGet, offset)
+	e.Code.Op(wasm.I32Add)
+	e.local(wasm.LocalGet, op)
+	e.local(wasm.LocalGet, offset)
+	e.Code.Op(wasm.I32Add)
+	e.Code.Mem(wasm.I64Load, 3, runtime.CommHeader+runtime.CaseValue)
+	e.Code.Mem(wasm.I64Store, 3, runtime.CaseValue)
+	e.Code.Op(wasm.End)
+	e.local(wasm.LocalGet, op)
+	e.Code.Mem(wasm.I32Load, 2, runtime.CommIndex)
+	e.received(op)
+	return nil
+}

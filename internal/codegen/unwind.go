@@ -18,6 +18,7 @@ type unwindState struct {
 	fn                        *ssa.Function
 	sites                     []*ssa.Defer
 	head, failure, permission int
+	exiting                   int // persistent across panicking and suspended defers
 	drain, after              int
 	inDefer                   bool
 	sharedHead                bool
@@ -43,7 +44,7 @@ func (e *emitter) rootLocal() int {
 }
 
 func (e *emitter) prepareUnwind(fn *ssa.Function) {
-	if e.panicFn == nil || fn.Pkg == e.panicFn.Pkg {
+	if e.panicFn == nil || fn.Pkg == e.panicFn.Pkg && fn.Name() != "main" {
 		return
 	}
 	e.fn = fn
@@ -60,12 +61,15 @@ func (e *emitter) prepareUnwind(fn *ssa.Function) {
 		}
 		e.head = e.rootLocal()
 		e.failure = e.rootLocal()
+		e.exiting = e.scratch()
 		e.after = e.scratch()
 	}
 	for _, block := range fn.Blocks {
 		for _, inst := range block.Instrs {
 			if call, ok := inst.(ssa.CallInstruction); ok && e.permission < 0 {
 				if b, ok := call.Common().Value.(*ssa.Builtin); ok && b.Name() == "recover" {
+					e.permission = e.rootLocal()
+				} else if fn := call.Common().StaticCallee(); fn != nil && fn.Pkg != nil && fn.Pkg.Pkg.Path() == "reflect" && fn.Name() == "relayRecover" {
 					e.permission = e.rootLocal()
 				}
 			}
@@ -92,7 +96,15 @@ func (e *emitter) handlers(delta int) {
 	e.Code.Mem(wasm.I32Store, 2, 0)
 }
 
+func (e *emitter) drainGoexit() {
+	if e.drainExit != nil && e.Export != "" {
+		e.Code.Op(wasm.Call)
+		e.Code.Index(e.indices[e.drainExit])
+	}
+}
+
 func (e *emitter) enterUnwind() {
+	e.drainGoexit()
 	if e.fn == nil {
 		return
 	}
@@ -241,7 +253,12 @@ func (e *emitter) propagate() {
 	}
 	e.leaveFrame()
 	e.word(runtime.Handlers)
-	e.Code.Op(wasm.I32Eqz, wasm.If, wasm.Empty, wasm.Unreachable, wasm.End)
+	e.Code.Op(wasm.I32Eqz, wasm.If, wasm.Empty)
+	e.word(runtime.Pending)
+	e.i32(runtime.TaskExit)
+	e.Code.Op(wasm.I32Ne, wasm.If, wasm.Empty, wasm.Unreachable, wasm.End)
+	e.drainGoexit()
+	e.Code.Op(wasm.End)
 	e.zeroReturn()
 }
 
@@ -255,6 +272,17 @@ func (e *emitter) acceptPanic(extra int) {
 	e.traceFault()
 	e.word(runtime.Pending)
 	e.set(e.failure)
+	// A panic raised while running an exit defer can be recovered, but
+	// recovery must then continue the interrupted exit.
+	e.local(wasm.LocalGet, e.failure)
+	e.i32(runtime.TaskExit)
+	e.Code.Op(wasm.I32Eq)
+	e.word(runtime.CarryExit)
+	e.Code.Op(wasm.I32Or)
+	e.local(wasm.LocalGet, e.exiting)
+	e.Code.Op(wasm.I32Or)
+	e.set(e.exiting)
+	e.clearWord(runtime.CarryExit)
 	e.clearWord(runtime.Pending)
 	if e.inDefer {
 		e.popDefer()
@@ -281,21 +309,35 @@ func (e *emitter) raise(v ssa.Value, code, extra int) error {
 	}
 	if !e.handles() {
 		e.rememberFault()
+	} else if code == 0 && e.traced {
+		// newPanic returns a cell before running the deferred calls.
+		// Preserve its logical frame above the user panic site while a
+		// defer inspects its callers.
+		e.i32(runtime.TraceFault)
+		e.integer(wasm.I32, runtime.Named|int64(e.trace.entries[e.panicFn]))
+		e.Code.Mem(wasm.I32Store, 2, 0)
+		e.i32(runtime.TraceFaultModule)
+		e.address(e.trace.address)
+		e.Code.Mem(wasm.I32Store, 2, 0)
 	}
 	e.i32(runtime.Pending)
-	if v == nil {
-		e.i32(0)
-	} else if err := e.load(v); err != nil {
-		return err
-	}
 	if code == runtime.Fault {
 		e.word(runtime.Fault)
+		e.word(runtime.FaultName)
 		e.clearWord(runtime.Fault)
+		e.clearWord(runtime.FaultName)
+		e.Code.Op(wasm.Call)
+		e.Code.Index(e.indices[e.panicFn.Pkg.Func("newFault")])
 	} else {
+		if v == nil {
+			e.i32(0)
+		} else if err := e.load(v); err != nil {
+			return err
+		}
 		e.i32(code)
+		e.Code.Op(wasm.Call)
+		e.Code.Index(e.indices[e.panicFn])
 	}
-	e.Code.Op(wasm.Call)
-	e.Code.Index(e.indices[e.panicFn])
 	e.Code.Mem(wasm.I32Store, 2, 0)
 	e.acceptPanic(extra)
 	return nil
@@ -334,6 +376,12 @@ func (e *emitter) deferCases() error {
 	e.Code.Op(wasm.If, wasm.Empty)
 	e.i32(runtime.Pending)
 	e.local(wasm.LocalGet, e.failure)
+	e.Code.Mem(wasm.I32Store, 2, 0)
+	e.i32(runtime.CarryExit)
+	e.local(wasm.LocalGet, e.exiting)
+	e.local(wasm.LocalGet, e.failure)
+	e.i32(runtime.TaskExit)
+	e.Code.Op(wasm.I32Ne, wasm.I32And)
 	e.Code.Mem(wasm.I32Store, 2, 0)
 	e.propagate()
 	e.Code.Op(wasm.End)
@@ -389,7 +437,10 @@ func (e *emitter) deferredCall(site *ssa.Defer) error {
 	e.local(wasm.LocalGet, e.failure)
 	e.Code.Mem(wasm.I32Load, 2, 4)
 	e.Code.Op(wasm.I32Eqz, wasm.If, wasm.Empty)
+	e.i32(runtime.TaskExit)
 	e.i32(0)
+	e.local(wasm.LocalGet, e.exiting)
+	e.Code.Op(wasm.Select)
 	e.set(e.failure)
 	e.Code.Op(wasm.End)
 	e.i32(e.drain)

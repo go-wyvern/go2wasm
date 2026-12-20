@@ -18,6 +18,12 @@ func fromSlot(t *rtype, p unsafe.Pointer) Value {
 	}
 	if t.flags&1 != 0 {
 		p = *(*unsafe.Pointer)(p)
+		// Nil slices and interfaces passed through a call frame may use
+		// a null aggregate slot. Reflect must expose addressable storage
+		// for their zero representation before the next copy or call.
+		if p == nil {
+			return Zero(t)
+		}
 	}
 	return Value{typ: t, ptr: p}
 }
@@ -490,10 +496,9 @@ func (v Value) Method(i int) Value {
 		}
 		bound := MakeFunc(info.bound, func(args []Value) []Value {
 			full := append([]Value{recv}, args...)
-			if m.Type.IsVariadic() {
-				return m.Func.CallSlice(full)
-			}
-			return m.Func.Call(full)
+			variadic := m.Type.IsVariadic()
+			relayRecover()
+			return m.Func.callReflect(full, variadic)
 		})
 		bound.ro = v.ro
 		return bound

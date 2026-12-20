@@ -1417,6 +1417,7 @@ func TestUpstreamRun(t *testing.T) {
 	newexpr.go nilptr2.go noinit.go print.go range.go range3.go range4.go recover1.go rename.go
 	reorder.go reorder2.go shift3.go simassign.go sizeof.go slicecap.go struct0.go turing.go
 	typeswitch1.go unsafe_string.go unsafebuiltins.go utf.go varinit.go zerodivide.go
+	fixedbugs/issue11256.go fixedbugs/issue5963.go fixedbugs/issue8158.go
 	`)
 	// Follow Go 1.26.0 src/cmd/internal/testdir's list. Do not treat
 	// auxiliary files in *.dir as independent programs.
@@ -1488,6 +1489,13 @@ func TestUpstreamRun(t *testing.T) {
 		}
 	}
 	writeUpstreamReport(t, "testdir.csv", report)
+	// Keep the eligibility rules fixed. Count all failures, including
+	// missing imports and timeouts, against the run compatibility target.
+	const eligible = 946
+	run := counts["run"]
+	if run["BUILD"] != 1006-eligible || 100*run["PASS"] < 95*eligible {
+		t.Errorf("expected at least 95%% of %d eligible run fixtures, got %d passes and %d exclusions", eligible, run["PASS"], run["BUILD"])
+	}
 	for _, name := range baseline {
 		if !passed[name] {
 			t.Errorf("previously passing upstream test did not pass: %s", name)
@@ -1831,5 +1839,190 @@ func main() {
 	}
 	if err := e.Run(module); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCompileReflectChannels(t *testing.T) {
+	e := go2wasm.New()
+	module, err := e.Compile("channels.go", []byte(`package main
+
+import (
+	"reflect"
+	"runtime"
+	"runtime/debug"
+)
+
+type item struct {
+	N       int
+	Text    string
+	Payload [32]int64
+}
+
+func check(ok bool, step int) {
+	if !ok {
+		panic(step)
+	}
+}
+func rejected(f func()) (failed bool) {
+	defer func() { failed = recover() != nil }()
+	f()
+	return
+}
+func main() {
+	v := reflect.ValueOf
+	t := reflect.ChanOf(reflect.BothDir, reflect.TypeOf(item{}))
+	check(t == reflect.TypeFor[chan item](), 1)
+	rv := reflect.MakeChan(t, 1)
+	c := rv.Interface().(chan item)
+	check(rv.IsValid() && rv.Len() == 0 && rv.Cap() == 1, 2)
+	x, ok := rv.TryRecv()
+	check(!ok && !x.IsValid(), 3)
+	a := item{N: 7, Text: "saved"}
+	a.Payload[31] = 1 << 55
+	check(rv.TrySend(v(&a).Elem()) && !rv.TrySend(v(a)), 4)
+	a.N = 19
+	runtime.GC()
+	y := <-c
+	check(y.N == 7 && y.Text == "saved" && y.Payload[31] == 1<<55, 5)
+	c <- a
+	x, ok = rv.TryRecv()
+	check(ok && x.Interface().(item) == a, 6)
+	rv.Close()
+	x, ok = rv.TryRecv()
+	check(!ok && x.IsValid() && x.Interface().(item) == (item{}), 7)
+	check(rejected(func() { rv.Close() }) && rejected(func() { rv.TrySend(v(a)) }), 8)
+	d := make(chan int8)
+	var send chan<- int8 = d
+	var recv <-chan int8 = d
+	check(rejected(func() { v(send).TryRecv() }) && rejected(func() { v(recv).TrySend(v(int8(1))) }) && rejected(func() { v(recv).Close() }), 9)
+	check(rejected(func() { reflect.MakeChan(v(send).Type(), 1) }) && rejected(func() { v(d).TrySend(v(1)) }), 10)
+	var nilCh chan int8
+	x, ok = v(nilCh).TryRecv()
+	check(!ok && !x.IsValid() && !v(nilCh).TrySend(v(int8(1))), 11)
+	cases := []reflect.SelectCase{{Dir: reflect.SelectRecv, Chan: v(nilCh)}, {Dir: reflect.SelectDefault}, {Dir: reflect.SelectSend}, {Dir: reflect.SelectRecv, Chan: v(recv)}}
+	i, x, ok := reflect.Select(cases)
+	check(i == 1 && !ok && !x.IsValid(), 12)
+	check(rejected(func() { reflect.Select(append(cases, cases[1])) }), 13)
+	cases[1] = reflect.SelectCase{Dir: reflect.SelectRecv, Chan: v(nilCh)}
+	go func() { v(send).Send(v(int8(-12))); runtime.GC() }()
+	i, x, ok = reflect.Select(cases)
+	check(i == 3 && ok && x.Int() == -12, 14)
+	done := make(chan bool)
+	go func() {
+		i, x, ok := reflect.Select([]reflect.SelectCase{{Dir: reflect.SelectRecv, Chan: v(recv)}, {Dir: reflect.SelectRecv, Chan: v(recv)}})
+		done <- (i == 0 || i == 1) && ok && x.Int() == 34
+	}()
+	runtime.Gosched()
+	runtime.GC()
+	d <- 34
+	check(<-done, 15)
+	check(!v(send).TrySend(v(int8(1))), 16)
+	go func() {
+		i, x, ok := reflect.Select([]reflect.SelectCase{{Dir: reflect.SelectSend, Chan: v(send), Send: v(int8(-34))}})
+		done <- i == 0 && !ok && !x.IsValid()
+	}()
+	runtime.Gosched()
+	runtime.GC()
+	check(<-d == -34 && <-done, 17)
+	close(d)
+	i, x, ok = reflect.Select(cases)
+	check(i == 3 && !ok && x.IsValid() && x.Int() == 0, 18)
+	z := reflect.MakeChan(reflect.TypeOf((chan struct{})(nil)), 3)
+	z.Send(v(struct{}{}))
+	x, ok = z.Recv()
+	check(ok && x.Interface() == struct{}{}, 19)
+	anyChan := make(chan any, 1)
+	v(anyChan).Send(v("through interface"))
+	runtime.GC()
+	check(<-anyChan == "through interface", 20)
+
+	wait := make(chan int)
+	go func() {
+	    done <- rejected(func(){ v(wait).Send(v(5)) })
+	}()
+	runtime.Gosched()
+	close(wait)
+	check(<-done,21)
+
+	// The runtime can park a large dynamic select on the heap. Its
+	// index and result must survive GC and switching between tasks.
+	big := make([]reflect.SelectCase, 8192)
+	for j := range big { big[j].Dir = reflect.SelectRecv }
+	input := make(chan string)
+	big[len(big)-1].Chan = v(input)
+	go func(){
+	    runtime.GC()
+	    input <- "ready"
+	}()
+	i,x,ok = reflect.Select(big)
+	check(i==len(big)-1 && ok && x.String()=="ready",22)
+
+	// The case array fits in the physical shadow stack, but exceeds
+	// the configured limit. The runtime must still use a heap record.
+	before := debug.SetMaxStack(64 << 10)
+	big[2999] = reflect.SelectCase{Dir:reflect.SelectDefault}
+	i,_,_ = reflect.Select(big[:3000])
+	debug.SetMaxStack(before)
+	check(i == 2999, 23)
+}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Run(module); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCompileReflectedValues(t *testing.T) {
+	e := go2wasm.New()
+	var output bytes.Buffer
+	e.Output = &output
+	module, err := e.Compile("values.go", []byte(`package main
+
+import (
+    "fmt"
+    "reflect"
+)
+
+type number int
+func (n number) String() string { return "non-nil" }
+type status int
+func (s *status) String() string { if s==nil{return "empty"}; return "set" }
+type result struct{ n int }
+func (*result) Read(p []byte) (result,error) {
+    if p!=nil { panic("unexpected slice") }
+    return result{13},nil
+}
+func nested[A any]() string {
+    type leaf[B any] int
+    type branch[B any] int
+    return reflect.TypeOf(branch[leaf[A]](0)).String()
+}
+var zero [0]int
+func main() {
+    count:=0
+    inc:=func() int {count++; return count}
+    data:=struct{_,n int}{inc(),inc()}
+    println(count,reflect.ValueOf(data).Field(0).Int(), data.n)
+    println(new([0]int)==&zero)
+    pair:=func() (number,bool){count++; return number(count),true}
+    defer println(pair())
+    println(count)
+    fmt.Println((*number)(nil),(*status)(nil))
+    println(nested[int]())
+    read:=reflect.ValueOf(&result{}).MethodByName("Read").Interface().(func([]byte)(result,error))
+    v,err:=read(nil)
+    println(v.n,err==nil)
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Run(module); err != nil {
+		t.Fatal(err)
+	}
+	const want = "2 0 2\ntrue\n3\n<nil> empty\nmain.branch[int;main.leaf[int;int]·1]\n13 true\n3 true\n"
+	if got := output.String(); got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }

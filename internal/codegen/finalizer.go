@@ -47,12 +47,12 @@ func (e *emitter) bindFinalizer(c *ssa.CallCommon, fn *ssa.Function) error {
 }
 
 // Normally the conservative stack keeps references until function return.
-// When finalization is observable, clear dead reference registers after
+// When heap lifetimes are observable, clear dead reference registers after
 // their last use. Include all Phi inputs at merge points, which keeps them
 // live across loop back edges. A recover block has implicit predecessors,
 // so conservatively retain roots for functions containing defer.
 func (e *emitter) deadRoots(fn *ssa.Function) map[ssa.Instruction][]int {
-	if e.finalize == nil || fn.Recover != nil || len(e.roots) == 0 || fn.Pkg != nil && fn.Pkg.Pkg.Path() == "runtime" {
+	if (e.finalize == nil && !e.observeHeap) || fn.Recover != nil || len(e.roots) == 0 || fn.Pkg != nil && fn.Pkg.Pkg.Path() == "runtime" {
 		return nil
 	}
 	refs := map[ssa.Value][]int{}
@@ -98,6 +98,11 @@ func (e *emitter) deadRoots(fn *ssa.Function) map[ssa.Instruction][]int {
 				}
 				var ops [6]*ssa.Value
 				for _, op := range ins.Operands(ops[:0]) {
+					// Omitted operands (for example, the high index of
+					// a slice expression) have no register or shadow root.
+					if op == nil || *op == nil {
+						continue
+					}
 					v := *op
 					if len(refs[v]) == 0 || live[v] {
 						continue

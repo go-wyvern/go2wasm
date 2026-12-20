@@ -238,6 +238,10 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 			p.panicFn = pkg.Func("newPanic")
 			p.table = true
 			add(p.panicFn)
+			add(pkg.Func("newFault"))
+			add(pkg.Func("newAssertionPanic"))
+			add(pkg.Func("newMethodPanic"))
+			add(pkg.Func("newBoundsPanic"))
 			if arrayConversion {
 				add(pkg.Func("newArrayPanic"))
 			}
@@ -312,6 +316,12 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 						}
 						if f.Pkg != nil && f.Pkg.Pkg.Path() == "runtime" {
 							switch f.Name() {
+							case "Goexit":
+								unwind = true
+								p.drainExit = f.Pkg.Func("drainGoexit")
+								add(p.drainExit)
+							case "ReadMemStats":
+								p.observeHeap = true
 							case "NumGoroutine":
 								p.table = true
 							case "SetFinalizer", "registerCleanup":

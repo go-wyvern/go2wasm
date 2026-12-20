@@ -2,8 +2,8 @@
 
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-007D9C?logo=go&logoColor=white)](go.mod)
 [![测试与 Pages](https://img.shields.io/github/actions/workflow/status/go-wyvern/go2wasm/pages.yml?branch=main&label=tests%20%26%20Pages&logo=github)](https://github.com/go-wyvern/go2wasm/actions/workflows/pages.yml?query=branch%3Amain)
-[![Go 运行用例](https://img.shields.io/badge/Go%20testdir%20run-857%2F946-4474C1)](docs/zh-CN/compatibility.md)
-[![标准库示例](https://img.shields.io/badge/Go%20examples-502%2F544-4474C1)](docs/zh-CN/compatibility.md)
+[![Go 运行用例](https://img.shields.io/badge/Go%20testdir%20run-909%2F946-4474C1)](docs/zh-CN/compatibility.md)
+[![标准库示例](https://img.shields.io/badge/Go%20examples-537%2F558-4474C1)](docs/zh-CN/compatibility.md)
 [![在线运行](https://img.shields.io/badge/Playground-Run%20Go-654FF0?logo=webassembly&logoColor=white)](https://go-wyvern.github.io/go2wasm/play/?lang=zh)
 
 [English](README.md) · [中文文档](https://go-wyvern.github.io/go2wasm/zh-CN/)
@@ -12,7 +12,7 @@ go2wasm 是一个纯 Go 编译器，提供命令行工具和 SDK，能从 Go SSA
 
 打开[在线编辑器](https://go-wyvern.github.io/go2wasm/play/?lang=zh)，点击「运行」即可编译 Go 源码并执行。也可以[直接运行已经编译好的模块](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=wasm)。两条路径都在浏览器本地完成。
 
-[试用标准库示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=stdlib)。`Score(7)` 用 `slices` 排序，打印均值 `5.75`，返回 `6`。离线 SDK 在 Go 1.26.0 的 176 个公开标准库包中通过了 47 个包的导入与初始化检查。[兼容性清单](docs/zh-CN/compatibility.md)列出具体 API 限制和 Go 官方样本结果。
+[试用标准库示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=stdlib)。`Score(7)` 用 `slices` 排序，打印均值 `5.75`，返回 `6`。离线 SDK 在 Go 1.26.0 的 176 个公开标准库包中通过了 53 个包的导入与初始化检查。[兼容性清单](docs/zh-CN/compatibility.md)列出具体 API 限制和 Go 官方样本结果。
 
 试试[通道与 select 示例](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=channels)。一个 goroutine 从无缓冲通道接收数字，计算平方。调用方用 `select` 发送任务，同时从有缓冲通道收集结果。`Pipeline(4)` 返回 `30`，把参数改成 `10` 就能得到 `385`，无需重新编译。也可以试试[异常恢复](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=unwind)和[泛型与路径计数](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=walk)。
 
@@ -192,17 +192,59 @@ func step(ctx context.Context, hostFiles, guestFiles map[string][]byte) (uint64,
 - 有缓冲和无缓冲通道都支持阻塞收发、`v, ok := <-ch`、`range`、`len`、`cap`、`close` 和带或不带 `default` 的 `select`。向已关闭的通道发送数据、关闭 nil 通道或重复关闭通道都会引发可恢复的 panic。
 - 未恢复的 panic 最终触发 Wasm 陷阱。引擎陷阱、资源耗尽和外部取消无法由 `recover` 捕获。当前采用单线程协作式调度。抢占式调度、完整标准库和增量编译仍待实现。
 
-### 五个常用标准库包
+### 标准库支持
 
-| 包 | 公开名称 | 示例通过 / 适用 | 当前能力 |
+| 包 | 包级公开名称 | 官方示例通过 / 适用 | 支持的操作 |
 | --- | ---: | ---: | --- |
-| `reflect` | 64 / 76 | 7 / 8 | 读写字段、类型构造、转换、深度比较、动态调用和 `MakeFunc` |
+| `log` | 27 / 27 | 2 / 2 | 标准日志、自定义记录器、文件与行号、`Fatal` 和 `Panic` |
+| `runtime/debug` | 13 / 19 | — | 调用栈、GC 统计、内存与影子栈限制、解析构建信息 |
+| `context` | 17 / 17 | 4 / 5 | 取消与原因、截止时间、超时、键值传递、`AfterFunc` |
+| `runtime` | 28 / 51 | 2 / 2 | `Goexit`、异常展开、GC 统计、清理回调和调用栈 |
+| `reflect` | 71 / 76 | 7 / 8 | 动态类型、`MakeFunc`、`MakeChan`、阻塞与非阻塞收发、关闭、`Select` |
 | `os` | 85 / 119 | 5 / 9 | 模块内存文件系统、环境变量、标准输入输出和退出码 |
 | `fmt` | 29 / 29 | 17 / 17 | 复合类型打印、`Formatter`、`Scanner` 和 `Scan` 系列 |
-| `runtime` | 27 / 51 | 2 / 2 | GC 统计、清理回调、终结器、调用栈和源码位置 |
 | `time` | 73 / 73 | 36 / 39 | 日期、格式化、解析、时区数据库和虚拟定时器 |
+| `runtime/trace` | 10 / 13 | — | 用户任务、区间和日志事件 |
+| `flag` | 44 / 44 | 1 / 5 | 命令行参数、`FlagSet` 和自定义值 |
+| `math/rand` | 23 / 23 | 2 / 2 | 伪随机数源和可复现的有种子序列 |
 
-公开名称只统计包级标识符。示例按 Go 1.26.0 的预期输出检查。`os` 操作模块自己的文件，`time` 在调用边界读取宿主时间，定时器在模块内推进逻辑时间。`runtime` 在独立模块中支持 `AddCleanup`，调用 `runtime.GC()` 后调度已就绪的清理任务。
+包级名称统计不包括方法。示例按 Go 1.26.0 的预期输出检查。破折号表示没有带预期输出的适用示例。`runtime/debug` 的堆限制作用于 Wasm 分配器，`context` 超时使用模块内的逻辑时钟。
+
+<details>
+<summary>用 Goexit 触发取消，唤醒 reflect.Select</summary>
+
+保存为 `/tmp/worker.go`，在仓库根目录执行 `go run ./cmd/go2wasm run /tmp/worker.go`。结果为 `worker stopped`。浏览器测试也会从源码编译并重新加载保存的 Wasm，检查两次输出。
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"reflect"
+	"runtime"
+	"runtime/debug"
+)
+
+func main() {
+	log.SetFlags(0)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		defer cancel()
+		runtime.Goexit()
+	}()
+	_, _, ok := reflect.Select([]reflect.SelectCase{
+		{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(ctx.Done())},
+	})
+	if ok || ctx.Err() != context.Canceled || len(debug.Stack()) == 0 {
+		panic("unexpected exit")
+	}
+	log.Print("worker stopped")
+}
+```
+
+</details>
 
 <details>
 <summary>用五个包读写一个数并测量逻辑时间</summary>
@@ -243,11 +285,13 @@ func main() {
 
 | 测试范围 | 通过 / 适用 | 通过率 |
 | --- | ---: | ---: |
-| 单文件运行，输出与官方结果一致 | 857 / 946 | 90.6% |
-| 仅编译，生成的 Wasm 通过校验 | 452 / 476 | 95.0% |
-| 已内置包的标准库示例，输出一致 | 502 / 544 | 92.3% |
+| 单文件运行，输出与官方结果一致 | 909 / 946 | 96.1% |
+| 仅编译，生成的 Wasm 通过校验 | 453 / 476 | 95.2% |
+| 已内置包的标准库示例，输出一致 | 537 / 558 | 96.2% |
 
-上次的 524 个标准库示例中，通过数从 392 增至 489。新增的 20 个适用示例另有 13 个通过。按 `js/wasm` 构建条件筛选，缺少依赖的用例计入分母。三组用例衡量不同能力，不能合并为 Go 语言覆盖率。[查看分组结果、失败原因和逐项明细](docs/zh-CN/compatibility.md)。
+上轮的 946 个运行用例通过 857 个，本轮通过 909 个，净增 52 个。Go SDK 在支持的平台上使用 wazero 原生执行后端，浏览器仍使用 WebAssembly 引擎。两端都运行 go2wasm 从 Go SSA 直接生成的 Wasm。
+
+上次的 544 个适用标准库示例中，通过数从 502 增至 528。新纳入的 14 个适用示例中有 9 个通过。按 `js/wasm` 构建条件筛选，缺少依赖的用例计入分母。三组用例分别衡量不同能力。[查看分组结果、失败原因和逐项明细](docs/zh-CN/compatibility.md)。
 
 ## 验证
 

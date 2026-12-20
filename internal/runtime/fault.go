@@ -5,6 +5,9 @@ package runtime
 // the code before using the result, so recovery can run in a caller module.
 const fault = 136
 
+// Optional string header for the concrete type that failed hashing or comparison.
+const faultName = 244
+
 const (
 	faultNil = iota + 1
 	faultBounds

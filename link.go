@@ -18,7 +18,7 @@ import (
 	"github.com/tetratelabs/wazero/api"
 )
 
-// Host owns one interpreter, linear memory, function table and collector.
+// Host owns one Wasm runtime, linear memory, function table and collector.
 // Only link mutually trusted code. Calls and lifecycle operations are serialized.
 type Host struct {
 	mu       sync.Mutex
@@ -206,7 +206,7 @@ func (h *Host) invoke(ctx context.Context, mod api.Module, fn api.Function, para
 		})
 	}
 	engine.SyncClock(h.mod)
-	result, err := fn.Call(ctx, params...)
+	result, err := engine.Invoke(ctx, fn, params)
 	exit := engine.Exit(ctx, h.mod, err)
 	if exit != nil {
 		// All linked modules share the console, exit record and lifetime.

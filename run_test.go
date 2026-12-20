@@ -990,7 +990,13 @@ func TestUpstreamExamples(t *testing.T) {
 				continue
 			}
 			fset := token.NewFileSet()
-			f, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
+			// Preserve caller information in playable examples without
+			// embedding the path to the SDK on the reporting machine.
+			source, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f, err := parser.ParseFile(fset, filepath.Base(path), source, parser.ParseComments)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1005,7 +1011,7 @@ func TestUpstreamExamples(t *testing.T) {
 		}
 		passed := counts["PASS"] - oldPassed
 		t.Logf("%-20s PASS=%d TOTAL=%d", pkg, passed, len(rows)-oldTotal)
-		if min := map[string]int{"fmt": 17, "os": 5, "reflect": 7, "runtime": 2, "time": 36}[pkg]; passed < min {
+		if min := map[string]int{"context": 4, "fmt": 17, "log": 2, "os": 5, "reflect": 7, "runtime": 2, "time": 36}[pkg]; passed < min {
 			t.Errorf("%s: matched %d examples, want at least %d", pkg, passed, min)
 		}
 	}
@@ -1033,7 +1039,8 @@ func runUpstreamExample(t *testing.T, fset *token.FileSet, ex *doc.Example) (sta
 		return "NO_PLAY", ""
 	}
 	var src, output bytes.Buffer
-	if err := printer.Fprint(&src, fset, ex.Play); err != nil {
+	cfg := printer.Config{Mode: printer.SourcePos | printer.RawFormat}
+	if err := cfg.Fprint(&src, fset, ex.Play); err != nil {
 		t.Fatal(err)
 	}
 	// Synthesized ast.Files can have a nil Imports field. Inspect the
@@ -1492,4 +1499,377 @@ func Dynamic(n int) bool {
 	if err != nil || len(vals) != 1 || vals[0] != 1 {
 		t.Fatalf("dynamic layout: %v, %v", vals, err)
 	}
+}
+
+func TestRuntimePanicFrames(t *testing.T) {
+	m := gcModule(t, `package probe
+import ("runtime";"reflect")
+type number int
+var value int
+func (number) Check() {
+    if recover()!=12 {panic("indirect recovery")}
+    value++
+}
+func method() {
+    fn:=reflect.ValueOf(number(0)).MethodByName("Check").Interface().(func())
+    defer fn()
+    panic(12)
+}
+func closure(){
+    fn:=reflect.MakeFunc(reflect.TypeOf(func(){}),func([]reflect.Value) []reflect.Value{
+        if recover()!=13 {panic("missing recovery")}
+        value++
+        return nil
+    }).Interface().(func())
+    defer fn()
+    panic(13)
+}
+func fail() {
+    defer func(){
+        _,file,line,ok:=runtime.Caller(2)
+        if ok && file=="panic.go" && line==41 && recover()==42 {value++}
+    }()
+//line panic.go:41
+    panic(42)
+}
+func Run() int {method();closure();fail();return value}`)
+	gcCheck(t, m, "Run", 3)
+}
+
+func TestRuntimePanicTypes(t *testing.T) {
+	const src = `package probe
+type T struct{}
+func (T) F(){}
+type F interface{F()}
+type FG interface{F();G()}
+func Kind(i int) (s bool) {
+    var v any=T{}
+    defer func(){
+        got:=recover().(error).Error()
+        s=got==[]string{
+            "interface conversion: interface {} is probe.T, not int",
+            "interface conversion: probe.T is not probe.FG: missing method G",
+            "value method probe.T.F called using nil *T pointer",
+            "runtime error: hash of unhashable type []int",
+        }[i]
+    }()
+    switch i {
+    case 0:_=v.(int)
+    case 1:_=v.(FG)
+    case 2:var p F=(*T)(nil);p.F()
+    case 3: _=map[any]bool{}[[]int{}]
+    }
+    return
+}`
+	for _, imports := range []string{"", "\nimport _ \"reflect\""} {
+		m := gcModule(t, strings.Replace(src, "package probe", "package probe"+imports, 1))
+		for i := range 4 {
+			values, err := m.ExportedFunction("Kind").Call(t.Context(), uint64(i))
+			if err != nil || len(values) != 1 || values[0] != 1 {
+				t.Fatalf("Kind(%d) with %q = %v, %v", i, imports, values, err)
+			}
+		}
+	}
+}
+
+func TestRuntimeGoexit(t *testing.T) {
+	src := []byte(`package main
+import "runtime"
+var done = make(chan int)
+var n int
+
+func exit() {
+    defer func() {
+        if recover()!=nil { panic("exit recovered") }
+        runtime.Gosched()
+        n=n*10+2
+    }()
+    n=1
+    runtime.Goexit()
+    panic("exit returned")
+}
+func inner() {
+    defer func(){panic(7)}()
+    runtime.Goexit()
+}
+func worker() {
+    defer func(){done<-n}()
+    defer func(){
+        if recover()!=nil { panic("outer exit recovered") }
+        n=n*10+4
+    }()
+    defer func(){
+        if recover()!=7 { panic("missing deferred panic") }
+        n=n*10+3
+    }()
+    defer inner()
+    exit()
+    panic("continued after exit")
+}
+func main() {
+    go worker()
+    if <-done!=1234 {panic("wrong sequence")}
+    c:=make(chan bool)
+    go func() {
+        defer func(){c<-recover()==nil}()
+        defer runtime.Goexit()
+        panic(9)
+    }()
+    if !<-c {panic("original panic survived exit")}
+    go runtime.Goexit()
+    runtime.Gosched()
+    println("continued")
+}`)
+	e := go2wasm.New()
+	var out bytes.Buffer
+	e.Output = &out
+	wasm, err := e.Compile("exit.go", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Run(wasm); err != nil || out.String() != "continued\n" {
+		t.Fatalf("Goexit: %v, output %q", err, out.String())
+	}
+
+	// A main goroutine can exit during init. Its defers still run, and
+	// remaining goroutines can explicitly finish the program.
+	out.Reset()
+	wasm, err = e.Compile("init.go", []byte(`package main
+import ("runtime";"os")
+func init(){
+    c:=make(chan int,1)
+    go func(){ v:=<-c;println(v);os.Exit(0) }()
+    defer func(){c<-42}()
+    runtime.Goexit()
+}
+func init(){panic("continued initialization")}
+func main(){panic("continued main")}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Run(wasm); err != nil || out.String() != "42\n" {
+		t.Fatalf("Goexit in init: %v, output %q", err, out.String())
+	}
+}
+
+func TestContextAndLog(t *testing.T) {
+	const source = `package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"time"
+)
+
+func Fatal() {
+	defer fmt.Println("returned")
+	log.SetFlags(0)
+	log.Fatalf("fatal %d", 7)
+}
+
+func main() {
+	type key struct{}
+	ctx, cancel := context.WithCancelCause(context.WithValue(context.Background(), key{}, 42))
+	child, stop := context.WithCancel(ctx)
+	defer stop()
+	detached := context.WithoutCancel(child)
+	done := make(chan error, 1)
+	unhook := context.AfterFunc(child, func() { done <- context.Cause(child) })
+	never := context.AfterFunc(child, func() { panic("stopped callback") })
+	if !never() || never() {
+		panic("stop must run once")
+	}
+	cause := errors.New("aborted")
+	cancel(cause)
+	<-child.Done()
+	fmt.Println(child.Err() == context.Canceled, context.Cause(child) == cause, <-done, unhook())
+	fmt.Println(detached.Done() == nil, detached.Err(), context.Cause(detached), detached.Value(key{}))
+	timed, release := context.WithTimeoutCause(context.TODO(), time.Second, errors.New("late"))
+	defer release()
+	deadline, ok := timed.Deadline()
+	fmt.Println(ok, time.Until(deadline))
+	<-timed.Done()
+	fmt.Println(timed.Err(), context.Cause(timed))
+
+	var out bytes.Buffer
+	logger := log.New(&out, "test: ", log.Lshortfile|log.Lmsgprefix)
+	wrapper := func() { logger.Output(2, "source") }
+//line library.go:123
+	wrapper()
+	log.SetOutput(&out)
+	log.SetPrefix("default: ")
+	log.SetFlags(0)
+	log.Printf("%s=%d", "number", 42)
+	defer func() { fmt.Print(out.String()); fmt.Println("recovered", recover()) }()
+	log.Panicln("stop")
+}`
+	const want = "true true aborted false\ntrue <nil> <nil> 42\ntrue 1s\ncontext deadline exceeded late\n" +
+		"library.go:123: test: source\ndefault: number=42\ndefault: stop\nrecovered stop\n\n"
+	var out bytes.Buffer
+	e := go2wasm.New()
+	e.Output = &out
+	wasm, err := e.Compile("main.go", []byte(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Call(t.Context(), wasm, "main"); err != nil || out.String() != want {
+		t.Fatalf("context/log: %v, got %q, want %q", err, out.String(), want)
+	}
+	out.Reset()
+	_, err = e.Call(t.Context(), wasm, "Fatal")
+	status, ok := err.(interface{ ExitCode() int })
+	if !ok || status.ExitCode() != 1 || out.String() != "fatal 7\n" {
+		t.Fatalf("log.Fatal: %v, output %q", err, out.String())
+	}
+}
+
+func TestTraceAnnotations(t *testing.T) {
+	const source = `package main
+
+import (
+	"context"
+	"os"
+	"runtime/trace"
+	"time"
+)
+
+func main() {
+	if trace.IsEnabled() || trace.Start(os.Stdout) != nil || trace.Start(os.Stdout) == nil {
+		panic("start")
+	}
+	ctx, task := trace.NewTask(context.Background(), "session")
+	trace.WithRegion(ctx, "work", func() {
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			time.Sleep(time.Second)
+			trace.Logf(ctx, "worker", "done %d", 7)
+		}()
+		<-finished
+	})
+	task.End()
+	trace.Stop()
+	if trace.IsEnabled() {
+		panic("stop")
+	}
+}`
+	e := go2wasm.New()
+	var out bytes.Buffer
+	e.Output = &out
+	wasm, err := e.Compile("main.go", []byte(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Call(t.Context(), wasm, "main"); err != nil {
+		t.Fatal(err)
+	}
+	b := out.Bytes()
+	if !bytes.HasPrefix(b, []byte("go 1.26 trace\x00\x00\x00")) || b[len(b)-1] != 52 {
+		t.Fatalf("bad trace framing: %q", b)
+	}
+	for _, s := range []string{"session", "work", "worker", "done 7"} {
+		if !bytes.Contains(b, []byte(s)) {
+			t.Errorf("missing trace string %q", s)
+		}
+	}
+}
+
+func TestFlagAndRand(t *testing.T) {
+	const source = `package main
+
+import (
+	"flag"
+	"fmt"
+	"math/rand"
+	"os"
+)
+
+func main() {
+	f := flag.NewFlagSet("test", flag.ContinueOnError)
+	seed := f.Int64("seed", 0, "random seed")
+	if err := f.Parse([]string{"-seed=42", "tail"}); err != nil {
+		panic(err)
+	}
+	r := rand.New(rand.NewSource(*seed))
+	fmt.Println(f.Arg(0), r.Int63(), r.Uint32(), r.Float64())
+	os.Setenv("GODEBUG", "randseednop=0")
+	rand.Seed(*seed)
+	fmt.Println(rand.Uint64() == rand.New(rand.NewSource(*seed)).Uint64())
+}`
+	const want = "tail 3440579354231278675 283469975 0.604093851558642\ntrue\n"
+	var out bytes.Buffer
+	e := go2wasm.New()
+	e.Output = &out
+	wasm, err := e.Compile("main.go", []byte(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Call(t.Context(), wasm, "main"); err != nil || out.String() != want {
+		t.Fatalf("flag/rand: %v, got %q, want %q", err, out.String(), want)
+	}
+}
+
+func TestRuntimeDebug(t *testing.T) {
+	m := gcModule(t, `package probe
+import ("runtime"; "runtime/debug"; "strings"; "time")
+func Inspect() bool {
+    if !strings.Contains(string(debug.Stack()),"probe.Inspect") { return false }
+    stack:=debug.SetMaxStack(1<<16)
+    if stack!=256<<10 || debug.SetMaxStack(stack)!=1<<16 {return false}
+    limit:=debug.SetMemoryLimit(16<<20)
+    if debug.SetMemoryLimit(-1)!=16<<20 || debug.SetMemoryLimit(limit)!=16<<20 {return false}
+    rate:=debug.SetGCPercent(-1)
+    if rate!=100 ||debug.SetGCPercent(25)!=-1||debug.SetGCPercent(rate)!=25{return false}
+    var stats debug.GCStats
+    debug.ReadGCStats(&stats)
+    n:=stats.NumGC
+    time.Sleep(5*time.Millisecond)
+    debug.FreeOSMemory()
+    debug.ReadGCStats(&stats)
+    var mem runtime.MemStats
+    runtime.ReadMemStats(&mem)
+    return stats.NumGC>n && stats.NumGC==int64(mem.NumGC) && stats.LastGC.Equal(time.Now())
+}
+func Parse() bool {
+    b,err:=debug.ParseBuildInfo("path\texample/app\nmod\texample/app\tv1.0.0\n")
+    return err==nil && b.Path=="example/app" && b.Main.Version=="v1.0.0"
+}
+func Progress() bool {
+    ch:=make(chan bool)
+    go func(){ for { runtime.GC() } }()
+    go func(){ ch<-true }()
+    return <-ch
+}`)
+	gcCheck(t, m, "Inspect", 1)
+	gcCheck(t, m, "Parse", 1)
+	gcCheck(t, m, "Progress", 1)
+}
+
+func TestBoundsDiagnostics(t *testing.T) {
+	m := gcModule(t, `package probe
+func fault(i int, n uint64, a []byte) (text string) {
+    defer func(){ text=recover().(error).Error() }()
+    switch i {
+    case 0: _=a[n]
+    case 1: _=a[:int64(n)]
+    case 2: _=a[0:0:n]
+    case 3: _=make([]int,int(n),1)
+    }
+    return
+}
+func Ranges() bool {
+    a:=make([]byte,1,3)
+    var p *[4]int
+    k:=0
+    for range (*p) { k++ }
+    return k==4 &&
+        fault(0,^uint64(0),a)=="runtime error: index out of range [18446744073709551615] with length 1" &&
+        fault(1,^uint64(0),a)=="runtime error: slice bounds out of range [:-1]" &&
+        fault(2,1<<32,a)=="runtime error: slice bounds out of range [::4294967296] with capacity 3" &&
+        fault(3,2,a)=="runtime error: makeslice: cap out of range"
+}`)
+	gcCheck(t, m, "Ranges", 1)
 }

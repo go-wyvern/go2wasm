@@ -178,6 +178,14 @@ func (e *emitter) read(t types.Type) error {
 }
 
 func (e *emitter) store(x *ssa.Store) error {
+	// A positional literal must evaluate the initializer for a blank
+	// field but must leave the field zero. SSA has evaluated x.Val already.
+	if a, ok := x.Addr.(*ssa.FieldAddr); ok {
+		typ := a.X.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Struct)
+		if typ.Field(a.Field).Name() == "_" {
+			return nil
+		}
+	}
 	if err := e.checkedPointer(x.Addr); err != nil {
 		return err
 	}
@@ -272,12 +280,14 @@ func (e *emitter) index(v, i ssa.Value, addr bool) error {
 	default:
 		return fmt.Errorf("unsupported index of %s", v.Type())
 	}
-	if err := e.count(i); err != nil {
+	if err := e.boundIndex(i); err != nil {
 		return err
 	}
 	e.i32(abi.Size(elem))
 	e.helper("index")
-	e.faultGuard()
+	if err := e.boundsFault(v, i); err != nil {
+		return err
+	}
 	if !addr {
 		return e.read(elem)
 	}

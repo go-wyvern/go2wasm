@@ -1081,6 +1081,36 @@ func Fail(){ host.Fail(7) }`), host)
 	}
 }
 
+func TestLinkInitGoexit(t *testing.T) {
+	e := New()
+	aborted, err := e.CompileHost(files(`package host
+import "runtime"
+func init(){ runtime.Goexit() }
+func Value() int32 {return 1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, err := e.NewHost(t.Context(), aborted); err == nil {
+		h.Close(t.Context())
+		t.Fatal("published a host whose initializer called Goexit")
+	}
+	host, err := e.CompileHost(files("package host; func Value() int32 {return 1}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := e.CompileGuest(files(`package main
+import ("host"; "runtime")
+func init(){ runtime.Goexit() }
+func Value() int32 {return host.Value()}`), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, host)
+	if _, err := h.Load(t.Context(), guest); err == nil || h.rt != nil {
+		t.Fatalf("guest init Goexit did not close the shared group: %v", err)
+	}
+}
+
 func TestLinkInitPanic(t *testing.T) {
 	e := New()
 	host, err := e.CompileHost(files("package host; func Fail(){ panic(9) }"))

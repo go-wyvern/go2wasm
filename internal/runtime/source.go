@@ -23,14 +23,17 @@ const (
 const (
 	// Console is an optional pointer to a []byte in the host's static
 	// GC roots. Older v4 hosts leave this reserved word zero.
-	Console = 240
-	Pending = 124 // panic crossing a call boundary
+	Console   = 240
+	Pending   = pending // panic or Goexit crossing a call boundary
+	TaskExit  = taskExit
+	CarryExit = carryExit
 )
 
 // Expose fault codes to the emitter while keeping them private in the
 // virtual runtime package imported by user programs.
 const (
 	Fault                = fault
+	FaultName            = faultName
 	FaultNil             = faultNil
 	FaultBounds          = faultBounds
 	FaultAssert          = faultAssert
@@ -67,9 +70,6 @@ func NumCPU() int { return 1 }
 func GOMAXPROCS(n int) int { return 1 }
 func KeepAlive(x any) {}
 func Breakpoint()
-// Keep GC as a Go function so indirect calls count forced collections
-// and dispatch pending finalizers just like direct calls.
-func GC() { forceCollect() }
 func forceCollect()
 func Gosched()`),
 		"panic.go": panics,

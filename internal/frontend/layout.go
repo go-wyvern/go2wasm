@@ -65,3 +65,56 @@ func prepareLayouts(info *types.Info) {
 		info.Types[fun], info.Types[call.Fun] = sig, sig
 	}
 }
+
+// For an array range with at most one iteration variable and constant
+// length, Go does not evaluate the operand. The SSA builder still visits
+// it for effects. Give it the typed, nil pointer to an array of that length.
+func prepareArrayRanges(files []*ast.File, info *types.Info) {
+	for _, file := range files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			r, ok := n.(*ast.RangeStmt)
+			if !ok {
+				return true
+			}
+			if r.Value != nil {
+				if id, ok := r.Value.(*ast.Ident); !ok || id.Name != "_" {
+					return true
+				}
+			}
+			t := info.TypeOf(r.X).Underlying()
+			if ptr, ok := t.(*types.Pointer); ok {
+				t = ptr.Elem().Underlying()
+			}
+			a, ok := t.(*types.Array)
+			if !ok {
+				return true
+			}
+			pure := true
+			ast.Inspect(r.X, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.FuncLit:
+					return false
+				case *ast.CallExpr:
+					if info.Types[x].Value != nil {
+						return false
+					}
+					if !info.Types[x.Fun].IsType() {
+						pure = false
+					}
+				case *ast.UnaryExpr:
+					if x.Op == token.ARROW {
+						pure = false
+					}
+				}
+				return pure
+			})
+			if pure {
+				zero := &ast.Ident{NamePos: r.X.Pos(), Name: "nil"}
+				info.Uses[zero] = types.Universe.Lookup("nil")
+				info.Types[zero] = types.TypeAndValue{Type: types.NewPointer(a)}
+				r.X = zero
+			}
+			return true
+		})
+	}
+}

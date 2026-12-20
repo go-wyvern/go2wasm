@@ -81,7 +81,7 @@ const (
 	taskOwner = 16
 	taskFunc  = 20
 	taskEvent = 24
-	taskMode  = 28
+	taskMode  = modeOffset
 	taskFrame = 32
 	taskWait  = 36
 	taskComm  = 40
@@ -101,11 +101,12 @@ func enqueue(id, mode uint32) uint32 {
 	task := alloc(taskBytes)
 	store(task+taskOwner, queue)
 	store(task+taskEvent, id)
-	store(task+taskMode, mode)
 	appendNode(queue, task)
 	if mode == Ready {
+		mode |= spawnedTask
 		appendNode(queue+readyList, task+taskRun)
 	}
+	store(task+taskMode, mode)
 	return task + taskFunc
 }
 
@@ -126,7 +127,7 @@ func runTask(task uint32) {
 	if mode&(waiting|waking) != 0 {
 		store(Phase, Resuming)
 	}
-	store(task+taskMode, mode&Repeat)
+	store(task+taskMode, mode&(Repeat|spawnedTask))
 	store(task+taskTicks, 0)
 	owner, handlers, permission := load(Owner), load(Handlers), load(Recovering)
 	store(Owner, queue)
@@ -136,13 +137,18 @@ func runTask(task uint32) {
 	trace := load(traceHead)
 	store(traceHead, 0)
 	invokeEvent(target(load(task + taskFunc)))
+	// Goexit unwinds just this invocation. Never expose the exit to
+	// the caller which is pumping the queue on behalf of another task.
+	if load(pending) == taskExit {
+		store(pending, 0)
+	}
 	store(traceHead, trace)
 	store(ActiveTask, 0)
 	store(Phase, 0)
 	store(Handlers, handlers)
 	store(Recovering, permission)
 	store(Owner, owner)
-	if load(task+taskMode) == Once {
+	if load(task+taskMode)&^spawnedTask == Once {
 		unlinkNode(queue, task)
 	}
 }

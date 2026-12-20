@@ -487,14 +487,14 @@ func (f field) value(verb rune, x any) string {
 	}
 	if verb == 'v' && f.sharp {
 		if s, ok := x.(GoStringer); ok {
-			return f.pad(s.GoString())
+			return f.method(verb, s, "GoString")
 		}
 	} else if verb == 's' || verb == 'q' || verb == 'x' || verb == 'X' || verb == 'v' {
 		switch v := x.(type) {
 		case error:
-			return f.text(verb, v.Error())
+			return f.method(verb, v, "Error")
 		case Stringer:
-			return f.text(verb, v.String())
+			return f.method(verb, v, "String")
 		}
 	}
 	switch v := x.(type) {

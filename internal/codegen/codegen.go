@@ -24,8 +24,10 @@ type program struct {
 	reflectedValues           map[types.Type]bool
 	reflectCalls              map[string]reflectCall
 	finalize                  *ssa.Function
+	observeHeap               bool
 	trace                     *traceInfo
 	root                      *ssa.Package
+	drainExit                 *ssa.Function
 	panicFn                   *ssa.Function
 	deferSites                map[*ssa.Function][]*ssa.Defer
 	hostPath                  string
@@ -132,6 +134,7 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 		end = runtime.QueueBytes
 	}
 	memory := p.table
+	var emptyGlobals []*ssa.Global
 	for _, unit := range packages {
 		for _, dep := range unit.Pkg.Imports() {
 			if dep.Path() == "runtime" {
@@ -157,9 +160,13 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 				p.console = v
 				p.consoleAddr = end
 			}
-			p.globals[v] = end
-			end += (max(1, size) + 7) &^ 7
 			memory = true
+			if size == 0 {
+				emptyGlobals = append(emptyGlobals, v)
+				continue
+			}
+			p.globals[v] = end
+			end += (size + 7) &^ 7
 		}
 	}
 	// A host without print can still invoke a callback that prints.
@@ -194,6 +201,12 @@ func Lower(pkg *ssa.Package, contract linker.Contract) (wasm.Module, error) {
 			p.helpers = lib.names
 		}
 		p.zeroBase = end
+		// Go uses one aligned, non-nil address for empty globals and new(T)
+		// when T occupies no storage. The immutable zero region suffices.
+		for _, g := range emptyGlobals {
+			p.globals[g] = p.zeroBase
+			p.zeroSize = 1
+		}
 	}
 	if err := p.emit(&m, funcs); err != nil {
 		return wasm.Module{}, err

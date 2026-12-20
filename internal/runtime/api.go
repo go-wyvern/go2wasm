@@ -16,6 +16,31 @@ func invokeMain()
 
 func word(p uintptr) uint32 { return *(*uint32)(unsafe.Pointer(p)) }
 
+// Goexit follows the panic unwinder but has no recoverable payload.
+// Using a real function also supports deferred and indirect calls.
+func Goexit() {
+	*(*uint32)(unsafe.Pointer(uintptr(pending))) = taskExit
+}
+
+// If the initial goroutine exited, other runnable goroutines can still
+// finish the program. No work left is a deadlock, as for a blocked main.
+func drainGoexit() {
+	if word(104) != 0 || word(pending) != taskExit {
+		return
+	}
+	*(*uint32)(unsafe.Pointer(uintptr(pending))) = 0
+	q := word(120)
+	if q == 0 {
+		q = heapStatic
+	}
+	for {
+		if word(uintptr(q+8)) == 0 {
+			Breakpoint()
+		}
+		Gosched()
+	}
+}
+
 func Version() string { return "go2wasm go1.26" }
 
 // The portable heap has no spans, size classes, background GC or OS stacks.
@@ -52,6 +77,7 @@ func ReadMemStats(m *MemStats) {
 	m.StackSys = heapStack
 	m.StackInuse = uint64(word(heapShadow)) - (uint64(word(heapBase)) - heapStack)
 	m.OtherSys = m.Sys - m.HeapSys - m.StackSys
+	m.LastGC = uint64(word(heapLastGC)) | uint64(word(heapLastGC+4))<<32
 	m.NumGC = word(heapCycles)
 	m.NumForcedGC = word(heapForced)
 	m.NextGC = m.Alloc + uint64(word(heapBudget))
@@ -330,4 +356,14 @@ func runCleanups() {
 			Gosched()
 		}
 	}
+}
+
+// Collection is a scheduler safe point. Give runnable goroutines a turn
+// before tracing their roots. Event callbacks must finish their current
+// dispatch unless they explicitly suspend or block.
+func GC() {
+	if task := word(104); task == 0 || word(uintptr(task+modeOffset))&spawnedTask != 0 {
+		Gosched()
+	}
+	forceCollect()
 }

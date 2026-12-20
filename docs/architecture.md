@@ -122,6 +122,16 @@ Standalone modules export public Go functions and the main package entry point. 
 - Hosts and guests share a clock. The SDK and browser Worker advance it to at least the host time at call boundaries. `time.Sleep` and timers use the cooperative scheduler. Raw Wasm starts at the Unix epoch unless seeded.
 - Standalone modules keep weak references to cleanup subjects. The collector still traces the callback and its argument, so either can prolong the subject’s lifetime. Explicit `runtime.GC()` dispatches ready callbacks. [See the library limits](compatibility.md).
 
+### Tasks, cancellation and dynamic channels
+
+The CLI and Go SDK let wazero choose the native execution backend on supported platforms and the interpreter elsewhere. The SDK clears the upper 32 bits of `i32` and `f32` result slots. Browsers use their WebAssembly engine. All paths run Wasm generated directly from Go SSA by go2wasm.
+
+1. `context.WithCancel` and `WithTimeout` use channels and timers inside the module. Deadlines follow virtual time. Canceling a host SDK call interrupts the entire instance, independently of script-level cancellation.
+2. Reflected and statically declared channels share buffers and wait queues. `reflect.Select` checks directions, types and default branches before scheduling. Suspended operations retain the original case index across wakeups.
+3. `runtime.Goexit` runs deferred calls as it unwinds the current task. `recover` cannot intercept the exit itself. A deferred call may panic and recover, after which unwinding continues. When the initial task exits, the runtime drains runnable tasks and traps on deadlock. After an exit during standalone initialization, the first exported call drains remaining work. A host or guest that exits during initialization fails to load so other modules cannot observe incomplete state.
+4. `runtime/debug` reads the module stack and allocator counters. `SetGCPercent` changes allocation budgets, `SetMemoryLimit` sets a soft target and `SetMaxStack` limits the shadow stack. The Wasm engine has a separate call stack limit. Explicit GC lets other goroutines progress while keeping an event callback in its current dispatch.
+5. `log` supports configurable output, prefixes and source positions. `Fatal` terminates the instance through `os.Exit`. `runtime/trace` records user tasks, regions and log events. It omits host CPU and allocator samples.
+
 ### wasm32 layout
 
 | Data | Representation |

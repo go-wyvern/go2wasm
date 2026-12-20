@@ -156,6 +156,44 @@ func main() {
   }), ['{N:7} ok 1s', []])
   await workers(page)
 
+  // A deferred cancel must unblock reflect.Select even though Goexit
+  // terminates the sending task. Repeat in a fresh execution Worker.
+  const cancellation = await page.evaluate(async () => {
+    let output = ''
+    const session = await sdk.run({ files: { 'worker.go': `package main
+
+import (
+	"context"
+	"log"
+	"reflect"
+	"runtime"
+	"runtime/debug"
+)
+
+func main() {
+	log.SetFlags(0)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		defer cancel()
+		runtime.Goexit()
+	}()
+	_, _, ok := reflect.Select([]reflect.SelectCase{
+		{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(ctx.Done())},
+	})
+	if ok || ctx.Err() != context.Canceled || len(debug.Stack()) == 0 {
+		panic("unexpected exit")
+	}
+	log.Print("worker stopped")
+}` },
+      onOutput: s => { output += s } })
+    session.stop()
+    return { output, bytes: Array.from(session.wasm) }
+  })
+  assert.equal(cancellation.output, 'worker stopped\n')
+  assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(Uint8Array.from(cancellation.bytes))), [])
+  await workers(page)
+
   // os.Exit flushes the console and terminates the worker, even for exit(0).
   assert.deepEqual(await page.evaluate(async () => {
     const wasm = await sdk.compile({ files: { 'stop.go': `package main
@@ -290,6 +328,15 @@ func Count() int32 { return count }` } })
   }, stdlib.bytes), stdlib.output[0])
   await workers(cold)
   console.log('Checked standard library output and saved Wasm')
+
+  assert.equal(await cold.evaluate(async bytes => {
+    let output = ''
+    const session = await sdk.run({ wasm: Uint8Array.from(bytes), onOutput: s => { output += s } })
+    session.stop()
+    return output
+  }, cancellation.bytes), cancellation.output)
+  await workers(cold)
+  console.log('Checked Goexit, context, reflect.Select, debug.Stack and log')
 
   await assert.rejects(cold.evaluate(() => sdk.run({
     wasm: new Uint8Array([1]), files: { 'main.go': 'package main; func main() {}' },

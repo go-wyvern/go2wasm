@@ -310,6 +310,11 @@ func (e *emitter) value(v ssa.Value) error {
 		if err != nil {
 			return err
 		}
+		if sz == 0 {
+			e.zeroSize = max(1, e.zeroSize)
+			e.address(e.zeroBase)
+			return nil
+		}
 		e.i32(sz)
 		e.helper("alloc")
 	case *ssa.FieldAddr:

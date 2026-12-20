@@ -13,10 +13,38 @@ func (*PanicNilError) Error() string { return "panic called with nil argument" }
 func (*PanicNilError) RuntimeError() {}
 
 // TypeAssertionError identifies failed, single-result type assertions.
-// Diagnostic text is intentionally independent of Go's native type tables.
-type TypeAssertionError struct{ _ [0]*TypeAssertionError }
+type TypeAssertionError struct{ message string }
 
-func (*TypeAssertionError) Error() string { return "interface conversion failed" }
+func (e *TypeAssertionError) Error() string { return e.message }
+
+func newAssertionPanic(source, concrete, target, missing string) *any {
+	const prefix = "interface conversion: "
+	var text string
+	switch {
+	case concrete == "":
+		text = source + " is nil, not " + target
+	case missing != "":
+		text = concrete + " is not " + target + ": missing method " + missing
+	default:
+		text = source + " is " + concrete + ", not " + target
+		if concrete == target {
+			text += " (types from different scopes)"
+		}
+	}
+	return newPanic(&TypeAssertionError{message: prefix + text}, 0)
+}
+
+func newMethodPanic(message string) *any {
+	return newPanic(errorString(message), 0)
+}
+
+func newFault(code int, name string) *any {
+	if (code == faultUnhashable || code == faultCompare) && name != "" {
+		return newPanic(faultMessage(code)+" "+errorString(name), 0)
+	}
+	return newPanic(nil, code)
+}
+
 func (*TypeAssertionError) RuntimeError() {}
 
 type errorString string
@@ -91,11 +119,87 @@ func newArrayPanic(have, want int) *any {
 // one panic must never mutate its payload or an enclosing panic.
 func newPanic(value any, code int) *any {
 	if code == faultAssert {
-		value = &TypeAssertionError{}
+		value = &TypeAssertionError{message: "interface conversion failed"}
 	} else if code != 0 {
 		value = faultMessage(code)
 	} else if value == nil {
 		value = &PanicNilError{}
 	}
 	return &value
+}
+
+// Value bits survive narrowing in the Wasm helpers. Only the cold error
+// path needs to format them, including unsigned values above MaxInt64.
+func boundText(v uint64, negative bool) string {
+	var b [21]byte
+	i := len(b)
+	if negative {
+		v = 0 - v
+	}
+	for {
+		i--
+		b[i] = '0' + byte(v%10)
+		v /= 10
+		if v == 0 {
+			break
+		}
+	}
+	if negative {
+		i--
+		b[i] = '-'
+	}
+	return string(b[i:])
+}
+
+// Check the rightmost subscript first, as in Go. flags holds the
+// subscript count, the capacity bit and one signedness bit per operand.
+func newBoundsPanic(limit int, lo, hi, max uint64, flags int) *any {
+	negLo := flags&8 != 0 && int64(lo) < 0
+	negHi := flags&16 != 0 && int64(hi) < 0
+	negMax := flags&32 != 0 && int64(max) < 0
+	prefix := "runtime error: slice bounds out of range ["
+	end := "] with length "
+	if flags&4 != 0 {
+		end = "] with capacity "
+	}
+	a := boundText(lo, negLo)
+	b := boundText(hi, negHi)
+	c := boundText(max, negMax)
+	var msg string
+	switch flags & 3 {
+	case 1:
+		msg = "runtime error: index out of range [" + a
+		if negLo {
+			msg += "]"
+		} else {
+			msg += end + decimalLength(limit)
+		}
+	case 2:
+		switch {
+		case negHi:
+			msg = prefix + ":" + b + "]"
+		case hi > uint64(limit):
+			msg = prefix + ":" + b + end + decimalLength(limit)
+		case negLo:
+			msg = prefix + a + ":]"
+		default:
+			msg = prefix + a + ":" + b + "]"
+		}
+	case 3:
+		switch {
+		case negMax:
+			msg = prefix + "::" + c + "]"
+		case max > uint64(limit):
+			msg = prefix + "::" + c + end + decimalLength(limit)
+		case negHi:
+			msg = prefix + ":" + b + ":]"
+		case hi > max:
+			msg = prefix + ":" + b + ":" + c + "]"
+		case negLo:
+			msg = prefix + a + "::]"
+		default:
+			msg = prefix + a + ":" + b + ":]"
+		}
+	}
+	return newPanic(errorString(msg), 0)
 }

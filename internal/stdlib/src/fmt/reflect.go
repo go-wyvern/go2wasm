@@ -26,14 +26,14 @@ func (f field) reflected(verb rune, v reflect.Value, depth int) string {
 		}
 		if literal {
 			if x, ok := v.Interface().(GoStringer); ok {
-				return f.pad(x.GoString())
+				return f.method(verb, x, "GoString")
 			}
 		} else if verb == 'v' || verb == 's' || verb == 'q' || verb == 'x' || verb == 'X' {
 			switch x := v.Interface().(type) {
 			case error:
-				return f.text(verb, x.Error())
+				return f.method(verb, x, "Error")
 			case Stringer:
-				return f.text(verb, x.String())
+				return f.method(verb, x, "String")
 			}
 		}
 	}

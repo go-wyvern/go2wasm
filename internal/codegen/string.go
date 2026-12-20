@@ -6,7 +6,6 @@ import (
 	"go/token"
 	"go/types"
 
-	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
 )
@@ -45,16 +44,19 @@ func (e *emitter) stringConst(c *ssa.Const) error {
 		e.i32(0)
 		return nil
 	}
-	s := constant.StringVal(c.Value)
+	e.stringLiteral(constant.StringVal(c.Value))
+	return nil
+}
+
+func (e *emitter) stringLiteral(s string) {
 	if len(s) == 0 {
 		e.i32(0)
-		return nil
+		return
 	}
 	data := make([]byte, 8+len(s))
 	binary.LittleEndian.PutUint32(data[4:], uint32(len(s)))
 	copy(data[8:], s)
 	e.address(e.intern(data, true))
-	return nil
 }
 
 func (e *emitter) stringBinary(x *ssa.BinOp) error {
@@ -80,18 +82,18 @@ func (e *emitter) subString(x *ssa.Slice) error {
 	}
 	if x.Low == nil {
 		e.i32(0)
-	} else if err := e.checkedCount(x.Low, runtime.FaultSlice); err != nil {
+	} else if err := e.boundIndex(x.Low); err != nil {
 		return err
 	}
 	if x.High != nil {
-		if err := e.checkedCount(x.High, runtime.FaultSlice); err != nil {
+		if err := e.boundIndex(x.High); err != nil {
 			return err
 		}
 	} else if err := e.sliceWord(x.X, 4); err != nil {
 		return err
 	}
 	e.helper("subString")
-	return nil
+	return e.sliceFault(x)
 }
 
 func (e *emitter) stringConvert(v ssa.Value, target types.Type) error {

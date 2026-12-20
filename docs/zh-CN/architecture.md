@@ -122,6 +122,16 @@ Compile / CompileFiles → Wasm 字节 → 保存到文件
 - 宿主与脚本共享一个时钟。Go SDK 和浏览器 Worker 在调用边界将时钟推进到宿主时间。`time.Sleep` 和定时器使用协作式调度。直接运行 Wasm 时，未设置的时钟从 Unix 纪元开始。
 - 独立模块对清理对象保留弱引用，清理函数和参数仍由 GC 跟踪。清理回调如果引用了原对象，会延长其寿命。显式调用 `runtime.GC()` 会调度已就绪的回调。[查看标准库边界](compatibility.md)。
 
+### 任务、取消与动态通道
+
+命令行和 Go SDK 都通过 wazero 执行同一份 Wasm。支持原生编译的平台默认使用 wazero 的原生执行后端，其他平台回退到解释器。Go SDK 在返回 `i32` 或 `f32` 时清空结果槽的高 32 位。浏览器直接用 WebAssembly 引擎运行。上述路径共用 go2wasm 的 Go SSA → Wasm 后端。
+
+1. `context.WithCancel` 和 `WithTimeout` 使用模块内的通道和定时器。截止时间按逻辑时钟推进。宿主取消 SDK 调用会中断整个实例，与脚本内的 `context` 取消范围不同。
+2. `reflect.MakeChan` 和编译期声明的通道复用相同的缓冲区与等待队列。`reflect.Select` 先检查方向、类型与默认分支，再把候选操作交给调度器。阻塞期间会保存等待状态，恢复时返回原始分支下标。
+3. `runtime.Goexit` 在当前任务中逐层运行 `defer`。退出本身没有可被 `recover` 捕获的值。延迟函数可以触发并恢复自己的 panic，之后继续退出。初始任务退出后若再无可运行任务，会触发死锁陷阱。独立模块在初始化时退出，会在首次调用导出函数时调度剩余任务。宿主或客体在初始化时退出会使加载失败，以免其他模块读到未完成的初始化状态。
+4. `runtime/debug` 读取分配器计数和当前模块的调用栈。`SetGCPercent` 调整回收预算，`SetMemoryLimit` 提供软限制，`SetMaxStack` 限制影子栈。Wasm 引擎自身的栈上限独立生效。显式 GC 是 goroutine 的调度点，单次事件回调不会仅因调用 GC 而推迟到下一次派发。
+5. `log` 支持设置输出、前缀和源码位置。`Fatal` 通过 `os.Exit` 结束实例。`runtime/trace` 记录用户任务、区间和日志事件，宿主 CPU 与内存采样不在采集范围内。
+
 ### wasm32 内存布局
 
 | 数据 | 表示 |

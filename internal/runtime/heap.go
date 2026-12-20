@@ -22,6 +22,10 @@ func initHeap(staticEnd uint32) {
 	store(heapBase, base)
 	store(heapEnd, base)
 	store(heapBudget, heapPage)
+	store(heapGCPercent, 100)
+	store(heapLimit, 0xffffffff)
+	store(heapLimit+4, 0x7fffffff)
+	store(shadowLimit, heapStack)
 }
 
 func heapEnsure(end uint32) bool {
@@ -221,10 +225,30 @@ func heapSweep(index uint32) {
 	}
 	store(heapFreed, freed)
 	store(heapAllocated, bytes)
-	if bytes < heapPage {
-		bytes = heapPage
+	store(heapLastGC, load(wallClock))
+	store(heapLastGC+4, load(wallClock+4))
+	// Leave at least a page between scans to bound collector overhead.
+	// Negative GOGC disables growth-based collection, not the soft limit.
+	budget := uint32(heapMax)
+	if percent := int32(load(heapGCPercent)); percent >= 0 {
+		growth := uint64(bytes) * uint64(percent) / 100
+		if growth < heapMax {
+			budget = uint32(growth)
+		}
 	}
-	store(heapBudget, bytes)
+	if load(heapLimit+4) == 0 {
+		limit := load(heapLimit)
+		used := load(heapBase) + bytes
+		if limit <= used {
+			budget = 0
+		} else if budget > limit-used {
+			budget = limit - used
+		}
+	}
+	if budget < heapPage {
+		budget = heapPage
+	}
+	store(heapBudget, budget)
 }
 
 // Scan every weak subject's outgoing references before choosing any

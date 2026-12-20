@@ -53,7 +53,7 @@ func (e *emitter) call(x *ssa.Call) error {
 		case "panic":
 			return e.raise(c.Args[0], 0, 0)
 		case "ssa:wrapnilchk":
-			return e.checkedPointer(c.Args[0])
+			return e.wrapNilCheck(c.Args)
 		}
 		return e.builtin(b.Name(), c.Args)
 	}
@@ -73,7 +73,16 @@ func (e *emitter) call(x *ssa.Call) error {
 		// primitives. User packages must provide concrete function bodies.
 		if fn.Blocks == nil && fn.Pkg != nil && fn.Pkg.Pkg.Path() == "reflect" {
 			switch fn.Name() {
-			case "makeMap", "clearMap", "mapSlot":
+			case "relayRecover":
+				if e.fn != nil && e.permission >= 0 {
+					e.i32(runtime.Recovering)
+					e.local(wasm.LocalGet, e.permission)
+					e.Code.Mem(wasm.I32Store, 2, 0)
+				}
+				return nil
+			case "selectChannels":
+				return e.reflectSelect(c.Args[0], c.Args[1])
+			case "makeMap", "clearMap", "mapSlot", "makeChan", "closeChan":
 				for _, arg := range c.Args {
 					if err := e.load(arg); err != nil {
 						return err

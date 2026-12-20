@@ -185,6 +185,17 @@ func (p *program) start(m *wasm.Module, end int, memory bool) {
 		id := p.indices[init]
 		e.Code.Op(wasm.Call)
 		e.Code.Index(id)
+		if p.hostPath != "" {
+			// An aborted initializer cannot publish a partially initialized
+			// host or guest. Never leave its exit in another module's queue.
+			e.word(runtime.Pending)
+			e.Code.Op(wasm.If, wasm.Empty, wasm.Unreachable, wasm.End)
+		} else if p.drainExit != nil {
+			// For standalone modules the first SDK call can drain surviving
+			// tasks after instantiation, without exposing shared state.
+			e.word(runtime.Pending)
+			e.Code.Op(wasm.If, wasm.Empty, wasm.Return, wasm.End)
+		}
 	}
 	e.Code.Op(wasm.End)
 	start := len(m.Imports) + len(m.Functions)

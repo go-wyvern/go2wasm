@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -172,7 +173,7 @@ func (e *emitter) makeInterface(x *ssa.MakeInterface) error {
 	base := e.scratch()
 	size := 16
 	if e.reflection == nil {
-		size += 20 + 16*len(methods)
+		size += 24 + 16*len(methods)
 	}
 	e.i32(size)
 	e.helper("alloc")
@@ -201,6 +202,11 @@ func (e *emitter) makeInterface(x *ssa.MakeInterface) error {
 		if err := e.writeDescriptor(t, kind, methods, desc); err != nil {
 			return err
 		}
+		if e.panicFn != nil {
+			desc()
+			e.stringLiteral(typeText(t))
+			e.Code.Mem(wasm.I32Store, 2, 20+16*len(methods))
+		}
 		desc()
 	}
 	e.Code.Mem(wasm.I32Store, 2, 4)
@@ -220,6 +226,11 @@ func (e *emitter) writeDescriptor(t types.Type, kind byte, methods []*types.Sele
 	switch {
 	case !types.Comparable(t):
 		flags |= 1 << 8
+		// Uncomparable types have no aggregate key layout. Use that slot
+		// for a diagnostic string, including on the compact backend.
+		get()
+		e.stringLiteral(typeText(t))
+		e.Code.Mem(wasm.I32Store, 2, 16+16*len(methods))
 	case isString(t):
 		flags |= 2 << 8
 	case isComplex(t):
@@ -311,6 +322,80 @@ func (e *emitter) lookupMethod(desc int, m *types.Func) int {
 	return handle
 }
 
+func (e *emitter) wrapNilCheck(args []ssa.Value) error {
+	v := args[0]
+	if e.fn == nil {
+		return e.checkedPointer(v)
+	}
+	t := v.Type().Underlying().(*types.Pointer).Elem()
+	name := typeText(t)
+	short := name
+	if n, ok := types.Unalias(t).(*types.Named); ok && n.Obj().Pkg() != nil {
+		short = strings.TrimPrefix(name, n.Obj().Pkg().Name()+".")
+	}
+	method := constant.StringVal(args[2].(*ssa.Const).Value)
+	if err := e.load(v); err != nil {
+		return err
+	}
+	e.Code.Op(wasm.I32Eqz, wasm.If, wasm.Empty)
+	e.rememberFault()
+	e.i32(runtime.Pending)
+	e.stringLiteral("value method " + name + "." + method + " called using nil *" + short + " pointer")
+	e.Code.Op(wasm.Call)
+	e.Code.Index(e.indices[e.panicFn.Pkg.Func("newMethodPanic")])
+	e.Code.Mem(wasm.I32Store, 2, 0)
+	e.acceptPanic(1)
+	e.Code.Op(wasm.End)
+	return e.load(v)
+}
+
+func (e *emitter) assertionPanic(x *ssa.TypeAssert, desc int, target *types.Interface) {
+	if e.fn == nil {
+		e.Code.Op(wasm.Unreachable)
+		return
+	}
+	if !e.handles() {
+		e.rememberFault()
+	}
+	e.i32(runtime.Pending)
+	e.stringLiteral(typeText(x.X.Type()))
+	e.local(wasm.LocalGet, desc)
+	e.Code.Op(wasm.If, wasm.I32)
+	e.local(wasm.LocalGet, desc)
+	if e.reflection != nil {
+		// A reflected descriptor is prefixed by its rtype pointer.
+		e.i32(4)
+		e.Code.Op(wasm.I32Sub)
+		e.Code.Mem(wasm.I32Load, 2, 0)
+		e.i32(20)
+		e.Code.Op(wasm.I32Add)
+	} else {
+		e.local(wasm.LocalGet, desc)
+		e.Code.Mem(wasm.I32Load, 2, 12)
+		e.i32(4)
+		e.Code.Op(wasm.I32Shl, wasm.I32Add)
+		e.Code.Mem(wasm.I32Load, 2, 20)
+	}
+	e.Code.Op(wasm.Else)
+	e.i32(0)
+	e.Code.Op(wasm.End)
+	e.stringLiteral(typeText(x.AssertedType))
+	e.i32(0)
+	if target != nil {
+		for i := target.NumMethods() - 1; i >= 0; i-- {
+			m := target.Method(i)
+			handle := e.lookupMethod(desc, m)
+			e.stringLiteral(m.Name())
+			e.local(wasm.LocalGet, handle)
+			e.Code.Op(wasm.Select)
+		}
+	}
+	e.Code.Op(wasm.Call)
+	e.Code.Index(e.indices[e.panicFn.Pkg.Func("newAssertionPanic")])
+	e.Code.Mem(wasm.I32Store, 2, 0)
+	e.acceptPanic(1)
+}
+
 func (e *emitter) typeAssert(x *ssa.TypeAssert) error {
 	t := x.AssertedType
 	// A type used only as an assertion target must still be discoverable
@@ -356,7 +441,7 @@ func (e *emitter) typeAssert(x *ssa.TypeAssert) error {
 	}
 	e.Code.Op(wasm.Else)
 	if !x.CommaOk {
-		e.raise(nil, runtime.FaultAssert, 1)
+		e.assertionPanic(x, desc, target)
 	} else if aggregate(t) {
 		if err := e.load(ssa.NewConst(nil, t)); err != nil {
 			return err

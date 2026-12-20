@@ -5,7 +5,7 @@
     <nav aria-label="{% if zh %}章节{% else %}Sections{% endif %}"></nav>
   </aside>
   <article class="prose">
-    <span class="status">{% if zh %}第六阶段 · 6.4{% else %}Phase 6.4{% endif %}</span>
+    <span class="status">Go 1.26.0 · wasm32</span>
     <h1>{{ title }}</h1>
     {% if body contains '<!-- flow-start -->' %}
       {{ body | split: '<!-- flow-start -->' | first }}

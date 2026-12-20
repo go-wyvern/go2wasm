@@ -19,7 +19,14 @@ func usesScheduler(i ssa.Instruction) bool {
 		if b, ok := c.Value.(*ssa.Builtin); ok {
 			return b.Name() == "close"
 		}
-		return runtimeHelperName(c.StaticCallee()) == "gosched"
+		f := c.StaticCallee()
+		if f != nil && f.Pkg != nil && f.Pkg.Pkg.Path() == "reflect" {
+			switch f.Name() {
+			case "makeChan", "closeChan", "selectChannels":
+				return true
+			}
+		}
+		return runtimeHelperName(f) == "gosched"
 	}
 	return blocksTask(i)
 }
@@ -78,7 +85,8 @@ func (p *program) findSuspensions(funcs []*ssa.Function) {
 				callers[f] = append(callers[f], caller)
 				if f.Blocks == nil && f.Pkg != nil {
 					path := f.Pkg.Pkg.Path()
-					if path == p.hostPath || path == frontend.EventPath && f.Name() == "Wait" || runtimeHelperName(f) == "gosched" {
+					if path == p.hostPath || path == frontend.EventPath && f.Name() == "Wait" ||
+						path == "reflect" && f.Name() == "selectChannels" || runtimeHelperName(f) == "gosched" {
 						mark(f)
 					}
 				}

@@ -229,6 +229,7 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 			return nil, err
 		}
 	}
+	prepareArrayRanges(files, info)
 	prepareLayouts(info)
 	result := i.prog.CreatePackage(pkg, files, info, importable)
 	i.order = append(i.order, result)
@@ -515,30 +516,12 @@ func lowerPrint(fset *token.FileSet, files []*ast.File, info *types.Info) bool {
 			// Preserve statically known header shapes before boxing as any.
 			// A nil map, a nil interface and a nil slice print differently.
 			for i, arg := range c.Args {
-				var format string
 				t := info.TypeOf(arg)
-				if _, generic := types.Unalias(t).(*types.TypeParam); generic {
+				if tuple, ok := t.(*types.Tuple); ok {
+					c.Args[i] = printTuple(arg, tuple, selector)
 					continue
 				}
-				switch u := t.Underlying().(type) {
-				case *types.Basic:
-					if u.Kind() == types.UnsafePointer {
-						format = "Address"
-					} else if _, ok := types.Unalias(t).(*types.Named); ok {
-						format = strings.ToUpper(u.Name()[:1]) + u.Name()[1:]
-					} else {
-						continue
-					}
-				case *types.Slice:
-					format = "Slice"
-				case *types.Chan, *types.Signature, *types.Pointer, *types.Map:
-					format = "Address"
-				case *types.Interface:
-					format = "Interface"
-				default:
-					continue
-				}
-				c.Args[i] = &ast.CallExpr{Fun: selector(format), Lparen: arg.Pos(), Args: []ast.Expr{arg}, Rparen: arg.End() - 1}
+				c.Args[i] = printArg(arg, t, selector)
 			}
 			return true
 		})
@@ -547,4 +530,59 @@ func lowerPrint(fset *token.FileSet, files []*ast.File, info *types.Info) bool {
 		}
 	}
 	return true
+}
+
+func printArg(arg ast.Expr, t types.Type, selector func(string) ast.Expr) ast.Expr {
+	var format string
+
+	if _, generic := types.Unalias(t).(*types.TypeParam); generic {
+		return arg
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		if u.Kind() == types.UnsafePointer {
+			format = "Address"
+		} else if _, ok := types.Unalias(t).(*types.Named); ok {
+			format = strings.ToUpper(u.Name()[:1]) + u.Name()[1:]
+		} else {
+			return arg
+		}
+	case *types.Slice:
+		format = "Slice"
+	case *types.Chan, *types.Signature, *types.Pointer, *types.Map:
+		format = "Address"
+	case *types.Interface:
+		format = "Interface"
+	default:
+		return arg
+	}
+
+	return &ast.CallExpr{Fun: selector(format), Lparen: arg.Pos(), Args: []ast.Expr{arg}, Rparen: arg.End() - 1}
+}
+
+// Evaluate a multi-result call once, without naming potentially private
+// types. The conversions occur before boxing, including for deferred prints.
+func printTuple(arg ast.Expr, tuple *types.Tuple, selector func(string) ast.Expr) ast.Expr {
+	pos := arg.Pos()
+	assign := &ast.AssignStmt{TokPos: pos, Tok: token.DEFINE, Rhs: []ast.Expr{arg}}
+	ret := &ast.ReturnStmt{Return: pos}
+	results := &ast.FieldList{Opening: pos, Closing: pos}
+	changed := false
+	for i := range tuple.Len() {
+		name := fmt.Sprintf("_v%d", i)
+		assign.Lhs = append(assign.Lhs, &ast.Ident{Name: name, NamePos: pos})
+		id := &ast.Ident{Name: name, NamePos: pos}
+		val := printArg(id, tuple.At(i).Type(), selector)
+		changed = changed || val != id
+		ret.Results = append(ret.Results, val)
+		results.List = append(results.List, &ast.Field{Type: &ast.InterfaceType{Interface: pos, Methods: &ast.FieldList{Opening: pos, Closing: pos}}})
+	}
+	if !changed {
+		return arg
+	}
+	fn := &ast.FuncLit{
+		Type: &ast.FuncType{Func: pos, Params: &ast.FieldList{Opening: pos, Closing: pos}, Results: results},
+		Body: &ast.BlockStmt{Lbrace: pos, List: []ast.Stmt{assign, ret}, Rbrace: arg.End() - 1},
+	}
+	return &ast.CallExpr{Fun: fn, Lparen: pos, Rparen: arg.End() - 1}
 }

@@ -277,6 +277,7 @@ func mapInterface(a, b uint32, hashing bool) (uint32, bool) {
 	kind := uint32(MapWord)
 	switch flags >> 8 {
 	case 1:
+		store(faultName, load(da+16+16*load(da+12)))
 		if hashing {
 			store(fault, faultUnhashable)
 		} else {

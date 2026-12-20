@@ -3,9 +3,12 @@ package runtime
 // Runtime helpers are compiled with scalar operands. User code keeps input
 // pointers rooted for the entire call. Never hold a new, unrooted allocation
 // across a second allocation in these helpers.
+func shadowEnd() uint32 { return load(heapBase) - heapStack + load(shadowLimit) }
+
 func enterFrame(size uint32) uint32 {
 	base := load(heapShadow)
-	if size > load(heapBase)-base {
+	limit := shadowEnd()
+	if base > limit || size > limit-base {
 		trap()
 	}
 	zero(base, size)

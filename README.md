@@ -2,8 +2,8 @@
 
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-007D9C?logo=go&logoColor=white)](go.mod)
 [![Tests and Pages](https://img.shields.io/github/actions/workflow/status/go-wyvern/go2wasm/pages.yml?branch=main&label=tests%20%26%20Pages&logo=github)](https://github.com/go-wyvern/go2wasm/actions/workflows/pages.yml?query=branch%3Amain)
-[![Go run fixtures](https://img.shields.io/badge/Go%20testdir%20run-857%2F946-4474C1)](docs/compatibility.md)
-[![Go examples](https://img.shields.io/badge/Go%20examples-502%2F544-4474C1)](docs/compatibility.md)
+[![Go run fixtures](https://img.shields.io/badge/Go%20testdir%20run-909%2F946-4474C1)](docs/compatibility.md)
+[![Go examples](https://img.shields.io/badge/Go%20examples-537%2F558-4474C1)](docs/compatibility.md)
 [![Playground](https://img.shields.io/badge/Playground-Run%20Go-654FF0?logo=webassembly&logoColor=white)](https://go-wyvern.github.io/go2wasm/play/)
 
 [简体中文](README_ZH.md) · [Documentation](https://go-wyvern.github.io/go2wasm/)
@@ -12,7 +12,7 @@ go2wasm is a pure Go compiler, CLI and SDK that translates Go SSA directly to We
 
 Open the [playground](https://go-wyvern.github.io/go2wasm/play/) and click Run to compile Go and execute it in your browser. You can also [try a saved module](https://go-wyvern.github.io/go2wasm/play/?example=wasm) without downloading the compiler.
 
-[Try the standard library example](https://go-wyvern.github.io/go2wasm/play/?example=stdlib). `Score(7)` sorts with `slices`, prints a mean of `5.75` and returns `6`. The offline SDK passed import and initialization checks for 47 of 176 public Go 1.26.0 packages. See the [compatibility report](docs/compatibility.md) for API limits and results on upstream Go programs.
+[Try the standard library example](https://go-wyvern.github.io/go2wasm/play/?example=stdlib). `Score(7)` sorts with `slices`, prints a mean of `5.75` and returns `6`. The offline SDK passed import and initialization checks for 53 of 176 public Go 1.26.0 packages. See the [compatibility report](docs/compatibility.md) for API limits and results on upstream Go programs.
 
 Try [Pipeline](https://go-wyvern.github.io/go2wasm/play/?example=channels). A goroutine squares numbers received over an unbuffered channel. The caller uses `select` to send work and collect results from a buffered channel. `Pipeline(4)` returns `30`. Change the input to `10` to get `385` without recompiling. You can also explore [panic recovery](https://go-wyvern.github.io/go2wasm/play/?example=unwind) or [generics and maps](https://go-wyvern.github.io/go2wasm/play/?example=walk).
 
@@ -192,17 +192,59 @@ A host supports up to 63 simultaneous guests with 255 function slots per module.
 - Buffered and unbuffered channels support blocking sends and receives, `v, ok := <-ch`, `range`, `len`, `cap`, `close` and `select` with or without `default`. Sending to a closed channel or closing a nil or closed channel raises a recoverable panic.
 - An uncaught panic ends in a Wasm trap. Engine traps, resource exhaustion and external cancellation bypass `recover`. The scheduler is cooperative and single-threaded. Preemption, full standard library coverage and incremental builds remain open.
 
-### Five standard library packages
+### Standard library support
 
 | Package | Exported names | Examples passed / eligible | Supported operations |
 | --- | ---: | ---: | --- |
-| `reflect` | 64 / 76 | 7 / 8 | Field access, type construction, conversions, deep equality, calls and `MakeFunc` |
+| `log` | 27 / 27 | 2 / 2 | Loggers, output flags, file and line numbers, `Fatal` and `Panic` |
+| `runtime/debug` | 13 / 19 | — | Stack traces, GC statistics, heap and shadow stack limits, build info parsing |
+| `context` | 17 / 17 | 4 / 5 | Cancellation causes, deadlines, timeouts, values and `AfterFunc` |
+| `runtime` | 28 / 51 | 2 / 2 | `Goexit`, unwinding, GC statistics, cleanup callbacks and stack frames |
+| `reflect` | 71 / 76 | 7 / 8 | Dynamic types, `MakeFunc`, `MakeChan`, blocking and nonblocking sends and receives, close and `Select` |
 | `os` | 85 / 119 | 5 / 9 | In-memory files, environment, standard streams and exit codes |
 | `fmt` | 29 / 29 | 17 / 17 | Composite values, `Formatter`, `Scanner` and the `Scan` family |
-| `runtime` | 27 / 51 | 2 / 2 | GC statistics, cleanup callbacks, finalizers, stack frames and source positions |
 | `time` | 73 / 73 | 36 / 39 | Dates, formatting, parsing, time zones and virtual timers |
+| `runtime/trace` | 10 / 13 | — | User tasks, regions and log events |
+| `flag` | 44 / 44 | 1 / 5 | Command-line flags, `FlagSet` and user-defined values |
+| `math/rand` | 23 / 23 | 2 / 2 | Pseudorandom sources and reproducible seeded sequences |
 
-Name counts cover package-level identifiers only. Examples check expected output from Go 1.26.0. Each module owns its files. The SDK samples wall time at call boundaries and timers advance virtual time. Standalone modules support `runtime.AddCleanup`. An explicit `runtime.GC()` dispatches pending cleanups.
+Name counts exclude methods. Examples check the expected output in Go 1.26.0. A dash means there is no eligible example with reference output. Heap limits apply to the Wasm allocator. Context deadlines use the module’s virtual clock.
+
+<details>
+<summary>Wake reflect.Select by canceling a context on Goexit</summary>
+
+Save as `/tmp/worker.go` and run `go run ./cmd/go2wasm run /tmp/worker.go` from the repository root. The program prints `worker stopped`. The browser test verifies the same output from source and from saved Wasm.
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"reflect"
+	"runtime"
+	"runtime/debug"
+)
+
+func main() {
+	log.SetFlags(0)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		defer cancel()
+		runtime.Goexit()
+	}()
+	_, _, ok := reflect.Select([]reflect.SelectCase{
+		{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(ctx.Done())},
+	})
+	if ok || ctx.Err() != context.Canceled || len(debug.Stack()) == 0 {
+		panic("unexpected exit")
+	}
+	log.Print("worker stopped")
+}
+```
+
+</details>
 
 <details>
 <summary>Read and write a number and measure virtual time with all five packages</summary>
@@ -243,11 +285,13 @@ func main() {
 
 | Test scope | Passed / eligible | Pass rate |
 | --- | ---: | ---: |
-| Single-file runs matching expected output | 857 / 946 | 90.6% |
-| Compile-only fixtures emitting valid Wasm | 452 / 476 | 95.0% |
-| Standard library examples from bundled packages matching expected output | 502 / 544 | 92.3% |
+| Single-file runs matching expected output | 909 / 946 | 96.1% |
+| Compile-only fixtures emitting valid Wasm | 453 / 476 | 95.2% |
+| Standard library examples from bundled packages matching expected output | 537 / 558 | 96.2% |
 
-On the original 524 eligible examples, matches rose from 392 to 489. Another 13 of 20 newly eligible examples passed. The survey applies `js/wasm` build constraints and counts missing imports as failures. The three suites measure different capabilities. No single percentage represents overall Go support. [See the breakdown, failures and per-case results](docs/compatibility.md).
+The same 946 run fixtures produced 909 matches, up from 857. The Go SDK now uses wazero’s native execution backend on supported platforms. Browsers use their WebAssembly engine. Both run Wasm emitted directly from Go SSA by go2wasm.
+
+On the previous 544 eligible examples, matches rose from 502 to 528. Another 9 of 14 newly eligible examples passed. The survey applies `js/wasm` build constraints and counts missing imports as failures. The three suites measure different capabilities. [See the breakdown, failures and per-case results](docs/compatibility.md).
 
 ## Verify
 

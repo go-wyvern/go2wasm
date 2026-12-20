@@ -78,7 +78,9 @@ Each batch extends the same direct Go SSA to Wasm pipeline. Compare results with
 
 The [compatibility report](compatibility.md) separates import coverage, exported names, differential tests and upstream fixtures. It compares 44 language cases in standalone modules and linked guests with native Go and runs 22 groups of library behavior tests. Fixes include generic `unsafe` layout, nested shifts, empty string slices and panic diagnostics. The CLI, Go SDK and browser Worker support printed output.
 
-The Go 1.26.0 survey covers 14 directories. 857 / 946 run fixtures and 452 / 476 compile-only fixtures passed. With new `reflect`, `os` and `io/fs` packages and expanded `fmt`, `runtime` and `time` support, 502 / 544 eligible library examples produced the expected output. Open work includes task exit, diagnostics, deep recursion and cross-module reflection.
+### Task exit, cancellation and reflected channels
+
+Added `log`, `context`, `runtime/debug`, `runtime.Goexit`, `reflect.MakeChan` and `reflect.Select`. Across 14 Go 1.26.0 test directories, 909 / 946 run fixtures and 453 / 476 compile-only fixtures passed. Library examples matched 537 / 558 expected outputs. Open work includes heap profiling, object lifetimes, finalizers, concurrency stress tests and missing imports.
 
 ### Future performance work
 

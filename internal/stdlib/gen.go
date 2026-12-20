@@ -22,6 +22,7 @@ import (
 // Explicit lists keep architecture-specific files and the system runtime
 // out of the bundle. The originals remain available in the pinned GOROOT.
 var packages = map[string]string{
+	"runtime/debug":        "mod",
 	"encoding/csv":         "reader writer",
 	"encoding/pem":         "pem",
 	"go/version":           "version",
@@ -42,6 +43,11 @@ var packages = map[string]string{
 	"container/list":       "list",
 	"container/ring":       "ring",
 	"container/heap":       "heap",
+	"context":              "context",
+	"log":                  "log",
+	"runtime/trace":        "annotation",
+	"math/rand":            "rand rng normal exp zipf",
+	"flag":                 "flag",
 	"encoding":             "encoding",
 	"encoding/base32":      "base32",
 	"encoding/base64":      "base64",
@@ -99,6 +105,28 @@ func adapt(path, src string) string {
 		src = src[:i] + src[j:]
 	}
 	switch path {
+	case "runtime/debug/mod":
+		// The offline compiler has no Go linker module record.
+		patch("func modinfo() string", `func modinfo() string { return "" }`)
+	case "math/rand/rand":
+		// The global source is local to the instance. No runtime_rand
+		// import, scheduler lock or GODEBUG hook is available here.
+		cut("import (", "type Source interface")
+		cut("if lk, ok := r.src.(*lockedSource)", "r.src.Seed(seed)")
+		cut("switch src := r.src.(type)", "return read(p, r.src,")
+		cut("var globalRandGenerator", "func Int63() int64")
+		src = src[:strings.Index(src, "type lockedSource")]
+	case "runtime/trace/annotation":
+		// The portable trace writer supplies the annotation sinks.
+		src = src[:strings.Index(src, "func IsEnabled(")]
+	case "context/context":
+		patch(`"internal/reflectlite"`, `"reflect"`)
+		patch("reflectlite.TypeOf", "reflect.TypeOf")
+	case "log/log":
+		// The slog bridge uses a package-private hook. Direct log calls
+		// still use runtime.Caller for file and line information.
+		patch(`"log/internal"`, "")
+		cut("func init() {", "func (l *Logger) Print(")
 	case "os/types":
 		patch(`"syscall"`, "")
 		patch("syscall.Getpagesize()", "65536")

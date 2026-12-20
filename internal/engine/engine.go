@@ -1,4 +1,4 @@
-// Package engine instantiates Wasm modules using a pure Go interpreter.
+// Package engine instantiates Wasm modules using wazero.
 package engine
 
 import (
@@ -31,7 +31,7 @@ func Call(ctx context.Context, out io.Writer, module []byte, name string, args .
 		return nil, err
 	}
 	SyncClock(mod)
-	result, err := fn.Call(ctx, params...)
+	result, err := Invoke(ctx, fn, params)
 	if exit := Exit(ctx, mod, err); exit != nil {
 		return nil, exit.Flush(ctx, mod, out)
 	}
@@ -88,9 +88,24 @@ func (e *ExitError) Flush(ctx context.Context, mod api.Module, out io.Writer) er
 	return e
 }
 
-// NewRuntime creates an isolated, interruptible interpreter.
+// NewRuntime creates an isolated, interruptible engine. Let wazero use its
+// native backend on supported targets and the interpreter elsewhere.
 func NewRuntime(ctx context.Context) wazero.Runtime {
-	return wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfigInterpreter().WithCloseOnContextDone(true))
+	return wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithCloseOnContextDone(true))
+}
+
+// Invoke canonicalizes 32-bit results. Some native ABIs only write the
+// low half of a result slot, leaving bits of a previous argument above it.
+func Invoke(ctx context.Context, fn api.Function, params []uint64) ([]uint64, error) {
+	values, err := fn.Call(ctx, params...)
+	if err == nil {
+		for i, t := range fn.Definition().ResultTypes() {
+			if t == api.ValueTypeI32 || t == api.ValueTypeF32 {
+				values[i] = uint64(uint32(values[i]))
+			}
+		}
+	}
+	return values, err
 }
 
 // Prepare reports lookup and argument errors before starting execution.

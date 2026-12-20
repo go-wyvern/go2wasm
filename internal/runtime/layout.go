@@ -31,4 +31,19 @@ const (
 	heapFreedHigh    = 164
 	heapForced       = 168
 	traceHead        = 172
+
+	// Settings shared with the portable runtime/debug package.
+	heapGCPercent = 204
+	heapLimit     = 208 // int64
+	shadowLimit   = 216
+	heapLastGC    = 220 // two words, virtual Unix nanoseconds
+	wallClock     = 232
+
+	pending   = 124
+	taskExit  = 192 // reserved nil interface returned by recover during Goexit
+	carryExit = 200 // a panic temporarily superseded taskExit
 )
+
+// Distinguish spawned tasks from one-shot event handlers even on resume.
+const spawnedTask = 32
+const modeOffset = 28

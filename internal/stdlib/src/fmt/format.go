@@ -98,3 +98,26 @@ func (f field) custom(verb rune, v Formatter) (out string) {
 	v.Format(s, verb)
 	return string(s.buf)
 }
+
+// A nil receiver may have a useful String method. Invoke it first, then
+// print <nil> if dispatch through a value-receiver wrapper panics.
+func (f field) method(verb rune, x any, method string) (out string) {
+	defer func() {
+		if r := recover(); r != nil {
+			if p := reflect.ValueOf(x); p.Kind() == reflect.Pointer && p.IsNil() {
+				out = "<nil>"
+				return
+			}
+			detail := field{prec: -1}.reflected('v', reflect.ValueOf(r), 0)
+			out = "%!" + string(verb) + "(PANIC=" + method + " method: " + detail + ")"
+		}
+	}()
+	switch method {
+	case "GoString":
+		return f.pad(x.(GoStringer).GoString())
+	case "Error":
+		return f.text(verb, x.(error).Error())
+	default:
+		return f.text(verb, x.(Stringer).String())
+	}
+}
