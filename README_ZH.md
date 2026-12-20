@@ -1,14 +1,18 @@
 # go2wasm
 
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-007D9C?logo=go&logoColor=white)](go.mod)
-[![测试与 Pages](https://img.shields.io/github/actions/workflow/status/go-wyvern/go2wasm/pages.yml?branch=main&label=tests%20%26%20Pages&logo=github)](https://github.com/go-wyvern/go2wasm/actions/workflows/pages.yml?query=branch%3Amain)
-[![Go 运行用例](https://img.shields.io/badge/Go%20testdir%20run-946%2F946-4474C1)](docs/zh-CN/compatibility.md)
-[![标准库示例](https://img.shields.io/badge/Go%20examples-584%2F610-4474C1)](docs/zh-CN/compatibility.md)
+[![CI](https://img.shields.io/github/actions/workflow/status/go-wyvern/go2wasm/ci.yml?branch=main&label=CI&logo=github)](https://github.com/go-wyvern/go2wasm/actions/workflows/ci.yml?query=branch%3Amain)
+[![Page](https://img.shields.io/github/actions/workflow/status/go-wyvern/go2wasm/pages.yml?branch=main&label=Page&logo=github)](https://github.com/go-wyvern/go2wasm/actions/workflows/pages.yml?query=branch%3Amain)
+[![Codecov](https://codecov.io/gh/go-wyvern/go2wasm/branch/main/graph/badge.svg)](https://app.codecov.io/gh/go-wyvern/go2wasm)
+[![wasm](https://img.shields.io/endpoint?url=https%3A%2F%2Fgo-wyvern.github.io%2Fgo2wasm-bench%2Fapi%2Fwasm.json)](https://go-wyvern.github.io/go2wasm-bench/#sizes)
+[![benchmark](https://img.shields.io/endpoint?url=https%3A%2F%2Fgo-wyvern.github.io%2Fgo2wasm-bench%2Fapi%2Fbenchmark.json)](https://go-wyvern.github.io/go2wasm-bench/)
 [![在线运行](https://img.shields.io/badge/Playground-Run%20Go-654FF0?logo=webassembly&logoColor=white)](https://go-wyvern.github.io/go2wasm/play/?lang=zh)
 
 [English](README.md) · [中文文档](https://go-wyvern.github.io/go2wasm/zh-CN/)
 
 go2wasm 是一个纯 Go 编译器，提供命令行工具和 SDK，能从 Go SSA 直接生成 WebAssembly。同一份 Wasm 文件可以在 Go 应用和浏览器中运行。编译过程只使用 Go 库，无需 LLVM、LLD、Binaryen、cgo 或外部编译进程。
+
+[试玩同一宿主的两款游戏](https://go-wyvern.github.io/go2wasm/zh-CN/showcase.html) · [官方测试和 Wasm 体积](https://go-wyvern.github.io/go2wasm-bench/?lang=zh) · [100 个游戏的编译对照](https://go-wyvern.github.io/go2wasm-bench/games.html?lang=zh)
 
 打开[在线编辑器](https://go-wyvern.github.io/go2wasm/play/?lang=zh)，点击「运行」即可编译 Go 源码并执行。也可以[直接运行已经编译好的模块](https://go-wyvern.github.io/go2wasm/play/?lang=zh&example=wasm)。两条路径都在浏览器本地完成。
 
@@ -299,6 +303,8 @@ func main() {
 
 ### Go 1.26.0 官方用例
 
+CI 按提交调用 [go2wasm-bench](https://github.com/go-wyvern/go2wasm-bench)，下载并核对与当前提交相符的报告。`benchmark` 徽章显示 Go 1.26.0 单文件运行用例的通过数，`wasm` 显示这些通过项的模块体积中位数。下表是 [10c1d44](https://github.com/go-wyvern/go2wasm/commit/10c1d44) 的基线，最新结果与明细见[基准网站](https://go-wyvern.github.io/go2wasm-bench/?lang=zh)。
+
 | 测试范围 | 通过 / 适用 | 通过率 |
 | --- | ---: | ---: |
 | 单文件运行，输出与官方结果一致 | 946 / 946 | 100% |
@@ -311,7 +317,7 @@ func main() {
 
 ## 验证
 
-运行 `sh scripts/test-go.sh` 可复现 Go 1.26.0 兼容性检查。脚本下载并校验官方源码包，分别测试独立程序、只要求编译的用例和带预期输出的标准库示例。设置 `GO2WASM_REPORT_DIR` 可以保存两份 CSV 明细。完整检查需要几分钟，日常测试默认跳过。
+按照 [go2wasm-bench 的复现步骤](https://github.com/go-wyvern/go2wasm-bench#reproduce) 运行完整官方测试。本仓库保留编译器单元测试、集成测试和示例。
 
 ```sh
 CGO_ENABLED=0 go test ./...

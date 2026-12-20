@@ -8,6 +8,10 @@ tmp=$(mktemp -d)
 trap 'rm -f "$tmp/compiler.wasm"; rmdir "$tmp"' EXIT
 export CGO_ENABLED=0
 go run ./cmd/go2wasm build -o "$out/calc.wasm" ./examples/standalone
+go run ./cmd/go2wasm build -buildmode=host -hostpath github.com/go-wyvern/go2wasm/examples/arcade/host -o "$out/flight.wasm" ./examples/arcade/host
+for game in gather weave; do
+    go run ./cmd/go2wasm build -buildmode=guest -host "$out/flight.wasm" -o "$out/$game.wasm" "./examples/arcade/$game"
+done
 GOOS=js GOARCH=wasm go build -buildvcs=false -trimpath -ldflags='-s -w' -o "$tmp/compiler.wasm" ./web/compiler
 gzip -9n -c "$tmp/compiler.wasm" > "$out/compiler.wasm.gz"
 goroot=$(go env GOROOT)
@@ -32,5 +36,5 @@ cp web/go2wasm.js web/compiler.worker.js web/runtime.worker.js web/javascript.js
         if [ -f "$dir/NOTICE" ]; then cat "$dir/NOTICE"; fi
     done
 } > "$out/NOTICE.txt"
-chmod 644 "$out/calc.wasm"
+chmod 644 "$out/calc.wasm" "$out/flight.wasm" "$out/gather.wasm" "$out/weave.wasm"
 wc -c "$tmp/compiler.wasm" "$out/compiler.wasm.gz"

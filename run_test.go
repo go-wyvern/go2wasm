@@ -6,16 +6,9 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
-	"go/build"
-	"go/doc"
-	"go/parser"
-	"go/printer"
-	"go/token"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,7 +16,6 @@ import (
 
 	"github.com/go-wyvern/go2wasm"
 	memrt "github.com/go-wyvern/go2wasm/internal/runtime"
-	bundled "github.com/go-wyvern/go2wasm/internal/stdlib"
 	"github.com/go-wyvern/go2wasm/testdata/stdlib"
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
@@ -940,178 +932,6 @@ func Wait(which int) {
 			t.Fatalf("%s: got %v, want immediate trap", kind, err)
 		}
 	}
-}
-
-// TestUpstreamExamples uses the Go distribution's own example programs and
-// output comments. Each playable example with a reference result goes
-// through the standalone SDK exactly as synthesized by go/doc.
-func TestUpstreamExamples(t *testing.T) {
-	if os.Getenv("GO2WASM_EXAMPLES") != "1" {
-		t.Skip("set GO2WASM_EXAMPLES=1 to check bundled packages against Go examples")
-	}
-	if runtime.Version() != "go1.26.0" {
-		t.Fatal("set GOTOOLCHAIN=go1.26.0 for the reference library")
-	}
-	target := build.Default
-	target.GOOS, target.GOARCH, target.CgoEnabled = "js", "wasm", false
-	target.ToolTags = nil
-	packages := []string{"runtime", "unsafe"}
-	err := fs.WalkDir(os.DirFS("internal/stdlib/src"), ".", func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() && entry.Name() == "internal" {
-			return fs.SkipDir
-		}
-		if entry.IsDir() && bundled.Has(path) {
-			packages = append(packages, path)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	slices.Sort(packages)
-	// Each package runs its own examples in order. Bound concurrent
-	// compilers and gather results in package order for reproducible CSVs.
-	results := make([][][]string, len(packages))
-	jobs := make(chan int, len(packages))
-	for i := range packages {
-		jobs <- i
-	}
-	close(jobs)
-	t.Run("packages", func(t *testing.T) {
-		for worker := range 2 {
-			t.Run(strconv.Itoa(worker), func(t *testing.T) {
-				t.Parallel()
-				for i := range jobs {
-					results[i] = upstreamPackageExamples(t, target, packages[i])
-				}
-			})
-		}
-	})
-	minimum := map[string]int{
-		"context": 4, "encoding/json": 13, "encoding/xml": 5, "fmt": 17,
-		"log": 2, "math/big": 14, "os": 5, "reflect": 8, "runtime": 2, "time": 36,
-	}
-	counts := map[string]int{}
-	var rows [][]string
-	for i, pkg := range packages {
-		oldPassed := counts["PASS"]
-		for _, row := range results[i] {
-			counts[row[2]]++
-		}
-		rows = append(rows, results[i]...)
-		passed := counts["PASS"] - oldPassed
-		t.Logf("%-20s PASS=%d TOTAL=%d", pkg, passed, len(results[i]))
-		if min := minimum[pkg]; passed < min {
-			t.Errorf("%s: matched %d examples, want at least %d", pkg, passed, min)
-		}
-	}
-	writeUpstreamReport(t, "examples.csv", rows)
-	t.Logf("Go 1.26.0 examples PACKAGES=%d TOTAL=%d NO_OUTPUT=%d NO_PLAY=%d IMPORT=%d COMPILE=%d PANIC=%d TRAP=%d TIMEOUT=%d MISMATCH=%d PASS=%d",
-		len(packages), len(rows), counts["NO_OUTPUT"], counts["NO_PLAY"], counts["IMPORT"], counts["COMPILE"], counts["PANIC"], counts["TRAP"], counts["TIMEOUT"], counts["MISMATCH"], counts["PASS"])
-	// Allow newly supported packages to add examples and expose more gaps.
-	const baseline = 537
-	if counts["PASS"] < baseline {
-		t.Errorf("matched %d examples, want at least %d", counts["PASS"], baseline)
-	}
-}
-
-func upstreamPackageExamples(t *testing.T, target build.Context, pkg string) [][]string {
-	var rows [][]string
-	dir := filepath.Join(runtime.GOROOT(), "src", pkg)
-	files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range files {
-		match, err := target.MatchFile(dir, filepath.Base(path))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !match {
-			continue
-		}
-		fset := token.NewFileSet()
-		// Preserve caller information in playable examples without
-		// embedding the path to the SDK on the reporting machine.
-		source, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		f, err := parser.ParseFile(fset, filepath.Base(path), source, parser.ParseComments)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, ex := range doc.Examples(f) {
-			status, reason := runUpstreamExample(t, fset, ex)
-			rows = append(rows, []string{pkg, "Example" + ex.Name, status, reason})
-			if status != "PASS" {
-				t.Logf("%-10s %s.Example%s %s", status, pkg, ex.Name, reason)
-			}
-		}
-	}
-	return rows
-}
-
-func runUpstreamExample(t *testing.T, fset *token.FileSet, ex *doc.Example) (status, detail string) {
-	t.Helper()
-	defer func() {
-		if v := recover(); v != nil {
-			status, detail = "PANIC", fmt.Sprint(v)
-		}
-	}()
-	if ex.Output == "" && !ex.EmptyOutput {
-		return "NO_OUTPUT", ""
-	}
-	if ex.Play == nil {
-		return "NO_PLAY", ""
-	}
-	var src, output bytes.Buffer
-	cfg := printer.Config{Mode: printer.SourcePos | printer.RawFormat}
-	if err := cfg.Fprint(&src, fset, ex.Play); err != nil {
-		t.Fatal(err)
-	}
-	// Synthesized ast.Files can have a nil Imports field. Inspect the
-	// actual Go program that the frontend receives.
-	file, err := parser.ParseFile(token.NewFileSet(), "example.go", src.Bytes(), parser.ImportsOnly)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, imp := range file.Imports {
-		path, err := strconv.Unquote(imp.Path.Value)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if path != "runtime" && !bundled.Has(path) {
-			return "IMPORT", path
-		}
-	}
-	engine := go2wasm.New()
-	engine.Output = &output
-	wasm, err := engine.Compile("example.go", src.Bytes())
-	if err != nil {
-		return "COMPILE", err.Error()
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	if _, err := engine.Call(ctx, wasm, "main"); err != nil {
-		if ctx.Err() != nil {
-			return "TIMEOUT", ctx.Err().Error()
-		}
-		line, _, _ := strings.Cut(err.Error(), "\n")
-		return "TRAP", line
-	}
-	got, want := strings.TrimSpace(output.String()), strings.TrimSpace(ex.Output)
-	if ex.Unordered {
-		got = strings.Join(slices.Sorted(strings.SplitSeq(got, "\n")), "\n")
-		want = strings.Join(slices.Sorted(strings.SplitSeq(want, "\n")), "\n")
-	}
-	if got != want {
-		return "MISMATCH", fmt.Sprintf("got %.140q, want %.140q", got, want)
-	}
-	return "PASS", ""
 }
 
 func TestRuntimeDiagnostics(t *testing.T) {

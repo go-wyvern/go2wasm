@@ -1499,3 +1499,54 @@ func Values() bool {
 	checkCall(t, g, "Values", 1)
 	checkCall(t, g, "Reuse", 1)
 }
+
+//go:embed examples/arcade/host/flight.go
+var flightHost string
+
+//go:embed examples/arcade/gather/stars.go
+var gatherGuest string
+
+//go:embed examples/arcade/weave/gates.go
+var weaveGuest string
+
+// Switching the two playable examples must keep the same pilot and session
+// total, while scores, lives and targets start afresh on each round.
+func TestLinkArcade(t *testing.T) {
+	e := New()
+	e.HostPath = "github.com/go-wyvern/go2wasm/examples/arcade/host"
+	host, err := e.CompileHost(files(flightHost))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, host)
+	for i, src := range []string{gatherGuest, weaveGuest, gatherGuest} {
+		module, err := e.CompileGuest(files(src), host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := loadGuest(t, h, module)
+		call := func(name string, args ...uint64) {
+			t.Helper()
+			if _, err := g.Call(t.Context(), name, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		call("Start")
+		checkCall(t, h, "Score", 0)
+		checkCall(t, h, "Lives", 3)
+		checkCall(t, h, "Total", uint64(i))
+		for range 90 {
+			call("Step", 225)
+		}
+		checkCall(t, h, "Score", 1)
+		// Fly above all the remaining targets and miss three.
+		for range 400 {
+			call("Step", 0)
+		}
+		checkCall(t, h, "Lives", 0)
+		checkCall(t, h, "Total", uint64(i+1))
+		if err := g.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

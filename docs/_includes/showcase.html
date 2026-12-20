@@ -1,0 +1,67 @@
+<section class="wrap showcase" id="arcade" data-modules="{{ root }}play/">
+  <div class="demo-head">
+    <div>
+      <h1>{{ page.title }}</h1>
+      <p>{% if zh %}切换 Go 脚本，看看宿主如何保留累计得分。{% else %}Switch Go scripts mid-flight. The host keeps your session score.{% endif %}</p>
+    </div>
+    <div class="games" role="group" aria-label="{% if zh %}选择游戏{% else %}Choose game{% endif %}">
+      <button data-game="gather" aria-pressed="true" disabled>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 3 6.7 7.2.8-5.3 5 1.4 7.1-6.3-3.5-6.3 3.5 1.4-7.1-5.3-5L9 8.7Z"/></svg>
+        {% if zh %}追星{% else %}Star Catch{% endif %}
+      </button>
+      <button data-game="weave" aria-pressed="false" disabled>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19a4.5 4.5 0 0 1 0-9 7 7 0 0 1 14 1 4 4 0 0 1 0 8H5Z"/></svg>
+        {% if zh %}穿云{% else %}Cloud Gates{% endif %}
+      </button>
+    </div>
+  </div>
+
+  <div class="demo-grid">
+    <div class="console">
+      <div class="sky">
+        <canvas width="1600" height="900" tabindex="0" aria-describedby="mission flight-help" aria-label="{% if zh %}飞行游戏画布{% else %}Flight game{% endif %}"></canvas>
+        <div class="hud">
+          <span>{% if zh %}本局{% else %}Score{% endif %} <b id="points">0</b></span>
+          <span id="lives"></span>
+        </div>
+        <div class="prompt">
+          <strong id="state" role="status">{% if zh %}正在加载模块…{% else %}Loading modules…{% endif %}</strong>
+          <button id="fly" hidden></button>
+        </div>
+        <button id="pause" hidden>{% if zh %}暂停{% else %}Pause{% endif %}</button>
+      </div>
+      <div class="controls">
+        <div>
+          <h2 id="mission">{% if zh %}收集星星，漏掉三颗就结束。{% else %}Catch the stars. Miss three and the round ends.{% endif %}</h2>
+          <p id="flight-help">{% if zh %}上下拖动或按 ↑ ↓ 控制高度，空格暂停或继续。{% else %}Drag or use ↑ ↓ to steer. Press Space to pause or resume.{% endif %}</p>
+        </div>
+        <button id="reset" disabled>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3v7h7M4 10a8.5 8.5 0 1 1 2 8"/></svg>
+          {% if zh %}重玩{% else %}Restart{% endif %}
+        </button>
+      </div>
+    </div>
+
+    <aside class="modules" aria-label="{% if zh %}已连接模块{% else %}Linked modules{% endif %}">
+      <div class="total">
+        <h2>{% if zh %}累计得分{% else %}Session score{% endif %}</h2><strong id="total">0</strong>
+      </div>
+      <div class="module-info">
+        <span class="role"><svg class="icon" aria-hidden="true"><use href="#layers"/></svg>Host</span>
+        <div><a id="host-file" href="{{ root }}play/flight.wasm" download>flight.wasm</a><span id="host-size">—</span></div>
+        <p>{% if zh %}控制飞行、生命值和得分，管理共享内存与 GC。{% else %}Controls flight, lives and scoring. Owns shared memory and GC.{% endif %}</p>
+      </div>
+      <div class="module-info">
+        <span class="role"><svg class="icon" aria-hidden="true"><use href="#cube"/></svg>Guest</span>
+        <div><a id="guest-file" download>—</a><span id="guest-size">—</span></div>
+        <p id="rules"></p>
+      </div>
+      <p id="linked" hidden>{% if zh %}已验证共享内存与函数表{% else %}Shared memory and table verified{% endif %}</p>
+    </aside>
+  </div>
+  <div class="proposal">
+    <p>{% if zh %}浏览器直接加载 Wasm。切换游戏只替换 Guest。点击文件名可下载对应模块。{% else %}The browser loads prebuilt Wasm and replaces only the guest. Select a filename to download it.{% endif %}</p>
+    <a class="next" href="{{ repo }}/tree/main/examples/arcade">{% if zh %}查看 Go 源码{% else %}Go source{% endif %}<svg class="icon ext" aria-hidden="true"><use href="#external"/></svg></a>
+  </div>
+</section>
+<script type="module" src="{{ root }}assets/showcase.js"></script>

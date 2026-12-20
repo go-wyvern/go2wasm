@@ -1,14 +1,18 @@
 # go2wasm
 
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-007D9C?logo=go&logoColor=white)](go.mod)
-[![Tests and Pages](https://img.shields.io/github/actions/workflow/status/go-wyvern/go2wasm/pages.yml?branch=main&label=tests%20%26%20Pages&logo=github)](https://github.com/go-wyvern/go2wasm/actions/workflows/pages.yml?query=branch%3Amain)
-[![Go run fixtures](https://img.shields.io/badge/Go%20testdir%20run-946%2F946-4474C1)](docs/compatibility.md)
-[![Go examples](https://img.shields.io/badge/Go%20examples-584%2F610-4474C1)](docs/compatibility.md)
+[![CI](https://img.shields.io/github/actions/workflow/status/go-wyvern/go2wasm/ci.yml?branch=main&label=CI&logo=github)](https://github.com/go-wyvern/go2wasm/actions/workflows/ci.yml?query=branch%3Amain)
+[![Page](https://img.shields.io/github/actions/workflow/status/go-wyvern/go2wasm/pages.yml?branch=main&label=Page&logo=github)](https://github.com/go-wyvern/go2wasm/actions/workflows/pages.yml?query=branch%3Amain)
+[![Codecov](https://codecov.io/gh/go-wyvern/go2wasm/branch/main/graph/badge.svg)](https://app.codecov.io/gh/go-wyvern/go2wasm)
+[![wasm](https://img.shields.io/endpoint?url=https%3A%2F%2Fgo-wyvern.github.io%2Fgo2wasm-bench%2Fapi%2Fwasm.json)](https://go-wyvern.github.io/go2wasm-bench/#sizes)
+[![benchmark](https://img.shields.io/endpoint?url=https%3A%2F%2Fgo-wyvern.github.io%2Fgo2wasm-bench%2Fapi%2Fbenchmark.json)](https://go-wyvern.github.io/go2wasm-bench/)
 [![Playground](https://img.shields.io/badge/Playground-Run%20Go-654FF0?logo=webassembly&logoColor=white)](https://go-wyvern.github.io/go2wasm/play/)
 
 [简体中文](README_ZH.md) · [Documentation](https://go-wyvern.github.io/go2wasm/)
 
 go2wasm is a pure Go compiler, CLI and SDK that translates Go SSA directly to WebAssembly. Run the same Wasm bytes in a Go application or a browser. Compilation uses Go libraries and requires no LLVM, LLD, Binaryen, cgo or subprocess toolchain.
+
+[Play two games sharing one host](https://go-wyvern.github.io/go2wasm/showcase.html) · [Go compatibility and Wasm sizes](https://go-wyvern.github.io/go2wasm-bench/) · [100 SPX game builds](https://go-wyvern.github.io/go2wasm-bench/games.html)
 
 Open the [playground](https://go-wyvern.github.io/go2wasm/play/) and click Run to compile Go and execute it in your browser. You can also [try a saved module](https://go-wyvern.github.io/go2wasm/play/?example=wasm) without downloading the compiler.
 
@@ -299,6 +303,8 @@ func main() {
 
 ### Go 1.26.0 upstream results
 
+CI calls [go2wasm-bench](https://github.com/go-wyvern/go2wasm-bench), downloads its report and checks the compiler commit. The `benchmark` badge counts passing Go 1.26.0 single-file runs. The `wasm` badge shows the median module size of those passes. The table records the [10c1d44](https://github.com/go-wyvern/go2wasm/commit/10c1d44) baseline. See the [dashboard](https://go-wyvern.github.io/go2wasm-bench/) for current results and downloads.
+
 | Test scope | Passed / eligible | Pass rate |
 | --- | ---: | ---: |
 | Single-file runs matching expected output | 946 / 946 | 100% |
@@ -311,7 +317,7 @@ All 944 previous run passes still match. `winbatch.go` reads batch files from a 
 
 ## Verify
 
-To compare go2wasm with Go 1.26.0, run `sh scripts/test-go.sh`. It verifies the official source archive, checks standalone programs and compile-only fixtures, and compares standard library examples with their expected output. Set `GO2WASM_REPORT_DIR` to save the two CSV reports. This optional survey takes several minutes and runs separately from the regular tests.
+Follow the [benchmark instructions](https://github.com/go-wyvern/go2wasm-bench#reproduce) to run the complete upstream survey. Run the compiler's unit and integration tests here.
 
 ```sh
 CGO_ENABLED=0 go test ./...

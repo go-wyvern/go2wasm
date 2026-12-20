@@ -1,0 +1,71 @@
+.showcase {padding-block:56px 68px}
+.demo-head,.games,.games button,.controls,#reset,.total,.module-info>div,.role,.hud {display:flex;align-items:center}
+.demo-head,.controls,.total,.module-info>div,.hud {justify-content:space-between;gap:14px}
+.demo-head {margin-bottom:30px;flex-wrap:wrap}
+.showcase h1 {font-size:clamp(34px,4.3vw,54px);letter-spacing:-.035em}
+.demo-head p {font-size:18px;color:var(--text);margin-top:10px}
+.games {background:var(--wash);border:1px solid var(--line);padding:4px;gap:4px;border-radius:12px}
+.games button {gap:8px;border-radius:8px;font-size:15px;font-weight:600;padding:11px 16px;justify-content:center}
+.games [aria-pressed=true] {background:var(--blue);color:white;box-shadow:0 2px 6px #244dce22}
+.showcase button:disabled {cursor:wait}
+.demo-grid {display:grid;grid-template-columns:minmax(0,1fr) 318px;gap:24px;align-items:start}
+.console,.modules {border:1px solid var(--line);border-radius:18px;overflow:hidden}
+.sky {position:relative;isolation:isolate;background:#204a91;color:white;font-weight:600}
+.sky canvas {width:100%;height:auto;display:block;touch-action:none}
+.sky canvas:focus-visible {outline:3px solid white;outline-offset:-5px}
+.hud {position:absolute;inset:4% 3% auto;pointer-events:none}
+.hud span,#pause {padding:5px 15px;background:#0b2047b3;border:1px solid #ffffff52;border-radius:20px;font-variant-numeric:tabular-nums}
+.hud b {margin-left:5px}
+#lives {color:#ffab9c;letter-spacing:3px;padding-right:12px}
+#pause {position:absolute;bottom:4%;right:3%;font-size:14px}
+#pause:hover {color:white;background:var(--ink)}
+.prompt {position:absolute;bottom:12%;left:0;right:0;display:grid;justify-items:center;gap:12px;pointer-events:none}
+.prompt strong {font-size:22px;text-shadow:0 1px 6px #0d2355,0 0 24px #0d2355}
+.prompt strong:empty {display:none}
+#fly {background:white;color:var(--ink);border-radius:30px;box-shadow:0 5px 12px #08255533;min-width:150px;padding:11px 25px;pointer-events:auto}
+#fly::before {content:"";display:inline-block;border:6px solid transparent;border-right:none;border-left:10px solid var(--blue);margin-right:10px}
+#fly:hover {color:var(--blue);background:#f2f5ff}
+.controls {padding:22px 25px}
+.controls h2,.total h2 {font-size:17px;line-height:1.45}
+.controls p,.module-info p {margin-top:5px;color:var(--text);font-size:15px}
+#reset {gap:7px;font-size:14px;white-space:nowrap;font-weight:600;border:1px solid var(--line);border-radius:9px;padding:10px 14px}
+.modules {background:linear-gradient(145deg,#eff5ff,var(--wash) 60%);padding:0 24px}
+.total {padding-block:19px;border-bottom:1px solid #ccd9ef}
+.total strong {font:700 32px var(--mono);color:var(--blue)}
+.module-info {padding-block:22px;border-bottom:1px solid #ccd9ef}
+.role {font:650 13px var(--mono);color:var(--blue);gap:7px;letter-spacing:.07em;text-transform:uppercase}
+.module-info>div {font:600 15px var(--mono);margin:13px 0 9px}
+.module-info a[href] {text-decoration:underline;text-decoration-color:#9cb3d8;text-underline-offset:4px}
+.module-info>div span {font-size:13px;color:var(--text)}
+#linked {padding-block:19px;font-size:14px;color:#087057;font-weight:600}
+#linked::before {content:"✓";margin-right:8px}
+@media (max-width:1050px) {
+  .showcase {padding-block:36px 54px}
+  .demo-grid {grid-template-columns:100%}
+  .modules {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:28px}
+  .total,#linked {grid-column:1/-1}
+  .total {padding-block:12px}
+}
+@media (max-width:710px) {
+  .showcase {width:93vw;padding-block:25px 38px}
+  .demo-head {margin-bottom:16px}
+  .demo-head p {font-size:16px}
+  .games {width:100%}
+  .games button {flex:1;font-size:14px;padding:9px 4px}
+  .hud span,#pause {font-size:12px;padding:3px 10px}
+  #lives {padding-right:7px}
+  #pause {padding:7px 14px}
+  .prompt {bottom:8%;gap:6px}
+  .prompt strong {font-size:16px}
+  #fly {min-width:125px;font-size:14px;padding:8px 20px}
+  .console,.modules {border-radius:13px}
+  .controls {padding:15px;align-items:start;gap:6px}
+  .controls h2 {font-size:15px}
+  .controls p {font-size:13px}
+  #reset {font-size:13px;padding:8px;gap:4px}
+  .demo-grid {gap:15px}
+  .modules {display:block;padding:0 18px}
+  .module-info {padding-block:15px}
+  .module-info>div {margin:9px 0 5px}
+  .total strong {font-size:25px}
+}

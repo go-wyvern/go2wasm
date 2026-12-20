@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Test native and browser targets
+        run: |
+          CGO_ENABLED=0 go test -coverpkg=./... -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out | tail -1 | tee -a "$GITHUB_STEP_SUMMARY"
+          env -i PATH="$PATH" HOME="$HOME" CGO_ENABLED=0 GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./web/compiler
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: coverage.out
+          overwrite: true
+      - name: Codecov
+        if: github.event_name == 'push'
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: ./coverage.out
+          disable_search: true
+          use_oidc: true
+          fail_ci_if_error: false
+
+  benchmark:
+    uses: go-wyvern/go2wasm-bench/.github/workflows/benchmark.yml@96fa532ce832e62b7515b1dca79e5f3746e3f44a
+    with:
+      revision: 96fa532ce832e62b7515b1dca79e5f3746e3f44a
+
+  results:
+    needs: benchmark
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Fetch and verify the current benchmark result
+        uses: actions/download-artifact@v8
+        with:
+          name: benchmark-${{ github.sha }}
+          path: report
+      - name: Match the response to this request
+        env:
+          SHA: ${{ needs.benchmark.outputs.sha }}
+          RESULT: ${{ needs.benchmark.outputs.run }}
+          ARTIFACT: ${{ needs.benchmark.outputs.artifact }}
+        run: |
+          test "$SHA" = "$GITHUB_SHA"
+          test "$ARTIFACT" != ""
+          jq -e --arg sha "$GITHUB_SHA" '.schema == 1 and .sha == $sha' report/summary.json
+          test "$RESULT" = "$(jq -r '.run | "\(.passed)/\(.eligible)"' report/summary.json)"
+          echo "[Go 1.26.0 · $RESULT]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts/$ARTIFACT)" >> "$GITHUB_STEP_SUMMARY"
+          test "$RESULT" = '946/946'

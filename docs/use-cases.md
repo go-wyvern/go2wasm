@@ -48,6 +48,8 @@ In `examples/link` the host owns a shared counter. Each guest tracks its own cal
 
 ## 4. Scriptable games and interactive editors
 
+[Play Star Catch and Cloud Gates](showcase.html). Both games use a single Go host. Switch the guest while playing and watch the session score carry over. The browser loads the compiled modules, forwards input and draws the scene on a canvas.
+
 A game editor has stable rendering, input, audio and scheduling services. Designers frequently change the scripts that call them.
 
 | User action | Proposed behavior |

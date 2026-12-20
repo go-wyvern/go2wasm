@@ -1,7 +1,7 @@
 <section class="hero">
   <div class="wrap hero-grid">
     <div class="intro">
-      <a class="status" href="{{ home }}compatibility.html">Go 1.26.0 · 946 / 946 {% if zh %}运行用例通过{% else %}run fixtures passed{% endif %}</a>
+      <a class="status" href="https://go-wyvern.github.io/go2wasm-bench/{% if zh %}?lang=zh{% endif %}">Go 1.26.0 · {% if zh %}测试结果与 Wasm 体积{% else %}Benchmarks and Wasm sizes{% endif %}</a>
       {% if zh %}
       <h1>从 Go 到<br><span>WebAssembly</span></h1>
       <p>用 CLI 或 SDK 从 Go SSA 直接生成 Wasm。可以独立运行，也可以让多个脚本共享一个宿主。</p>
@@ -49,6 +49,6 @@
   </div>
   <div class="proposal">
     <p>{% if zh %}宿主与脚本共享内存、函数表和 GC。可以只替换一个脚本，保留宿主与其他脚本的状态。{% else %}Guests share the host’s memory, function table and GC. Replace one script while keeping the host and other guests running.{% endif %}</p>
-    <a class="next" href="{{ home }}roadmap.html">{% if zh %}查看开发路线{% else %}View roadmap{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+    <a class="next" href="{{ home }}showcase.html">{% if zh %}试玩双模块游戏{% else %}Play the games{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
   </div>
 </section>

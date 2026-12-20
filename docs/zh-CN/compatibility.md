@@ -69,7 +69,9 @@ go2wasm 用自己的 SSA 后端编译 [Go 官方测试目录](https://github.com
 | 通过 | 946 | 454 | 584 |
 | **通过率** | **100%** | **95.4%** | **95.7%** |
 
-[下载编译与运行明细 CSV](../assets/go1.26.0/testdir.csv) · [下载标准库示例明细 CSV](../assets/go1.26.0/examples.csv)
+[最新基准与 Wasm 体积](https://go-wyvern.github.io/go2wasm-bench/?lang=zh) · [下载运行与编译明细](https://go-wyvern.github.io/go2wasm-bench/api/testdir.csv) · [下载标准库示例明细](https://go-wyvern.github.io/go2wasm-bench/api/examples.csv)
+
+本页保留 `10c1d44` 在 macOS arm64 的基线。上面的 CSV 跟踪最新归档的 CI 提交，基准网站会标明对应版本。
 
 ### 不同目录的表现
 
@@ -160,12 +162,12 @@ CSV 记录原生 Go SDK 的结果。另在 Chrome 159 用 Web SDK 分别从源�
 
 ### 本地复现
 
-在仓库根目录运行。最后一条命令会下载并按 SHA-256 校验 Go 1.26.0 官方源码包，在临时目录解压测试，结束后清理并保留两份 CSV。有可信的本地源码时可把 `GO2WASM_GO_TEST` 指向它的 `test` 目录，跳过源码包下载。日常 `go test ./...` 不会触发这项下载。测试用到当前 Go 1.26.0 工具链的 `runtime.GOROOT()`，请使用包含 `src/all.bat` 的完整安装。脚本检查 80 个指定的运行用例和至少 537 个标准库示例是否通过，要求运行用例通过率达到 100%，并单独检查 `log`、`context`、`encoding/json`、`encoding/xml`、`fmt`、`math/big`、`os`、`reflect`、`runtime` 和 `time` 的最低通过数。查看明细可了解全部结果。
+在与 go2wasm 同级的 [go2wasm-bench](https://github.com/go-wyvern/go2wasm-bench) 仓库根目录运行。最后一条命令会下载并按 SHA-256 校验 Go 1.26.0 官方源码包，在临时目录解压测试，结束后清理并保留两份 CSV。有可信的本地源码时可把 `GO2WASM_GO_TEST` 指向它的 `test` 目录，跳过源码包下载。日常 `go test ./...` 不会触发这项下载。测试用到当前 Go 1.26.0 工具链的 `runtime.GOROOT()`，请使用包含 `src/all.bat` 的完整安装。脚本检查 80 个指定的运行用例和至少 537 个标准库示例是否通过，要求运行用例通过率达到 100%，并单独检查 `log`、`context`、`encoding/json`、`encoding/xml`、`fmt`、`math/big`、`os`、`reflect`、`runtime` 和 `time` 的最低通过数。查看明细可了解全部结果。
 
 ```sh
-CGO_ENABLED=0 go test ./...
-GOTOOLCHAIN=go1.26.0 go run ./internal/stdlib/audit.go
-GO2WASM_REPORT_DIR=./upstream-results sh scripts/test-go.sh
+(cd ../go2wasm && CGO_ENABLED=0 go test ./...)
+sh scripts/test-go.sh ../go2wasm audit
+GO2WASM_REPORT_DIR=./out sh scripts/test-go.sh ../go2wasm
 ```
 
 ## 标准库清单
@@ -248,4 +250,4 @@ GO2WASM_REPORT_DIR=./upstream-results sh scripts/test-go.sh
 
 `archive/tar`, `archive/zip`, `compress/bzip2`, `compress/flate`, `compress/gzip`, `compress/lzw`, `compress/zlib`, `crypto`, `crypto/aes`, `crypto/cipher`, `crypto/des`, `crypto/dsa`, `crypto/ecdh`, `crypto/ecdsa`, `crypto/ed25519`, `crypto/elliptic`, `crypto/fips140`, `crypto/hkdf`, `crypto/hmac`, `crypto/hpke`, `crypto/mlkem`, `crypto/mlkem/mlkemtest`, `crypto/pbkdf2`, `crypto/rand`, `crypto/rc4`, `crypto/rsa`, `crypto/sha1`, `crypto/sha256`, `crypto/sha3`, `crypto/sha512`, `crypto/subtle`, `crypto/tls`, `crypto/x509`, `crypto/x509/pkix`, `database/sql`, `database/sql/driver`, `debug/buildinfo`, `debug/dwarf`, `debug/elf`, `debug/gosym`, `debug/macho`, `debug/pe`, `debug/plan9obj`, `embed`, `encoding/asn1`, `encoding/gob`, `expvar`, `go/build`, `go/build/constraint`, `go/constant`, `go/doc`, `go/doc/comment`, `go/format`, `go/importer`, `go/parser`, `go/printer`, `go/types`, `hash/crc32`, `hash/maphash`, `html`, `html/template`, `image`, `image/color`, `image/color/palette`, `image/draw`, `image/gif`, `image/jpeg`, `image/png`, `index/suffixarray`, `log/slog`, `log/syslog`, `math/rand/v2`, `mime`, `mime/multipart`, `mime/quotedprintable`, `net`, `net/http`, `net/http/cgi`, `net/http/cookiejar`, `net/http/fcgi`, `net/http/httptest`, `net/http/httptrace`, `net/http/httputil`, `net/http/pprof`, `net/mail`, `net/netip`, `net/rpc`, `net/rpc/jsonrpc`, `net/smtp`, `net/textproto`, `net/url`, `os/signal`, `os/user`, `plugin`, `runtime/coverage`, `runtime/metrics`, `runtime/race`, `structs`, `testing/cryptotest`, `testing/fstest`, `testing/iotest`, `testing/quick`, `testing/slogtest`, `testing/synctest`, `text/template`, `text/template/parse`, `time/tzdata`, `unique`, `weak`
 
-在仓库根目录执行 `GOTOOLCHAIN=go1.26.0 go run ./internal/stdlib/audit.go` 可生成英文清单。统计已排除命令行程序、内部包及 vendor 依赖。
+在 go2wasm-bench 根目录执行 `sh scripts/test-go.sh ../go2wasm audit` 可生成英文清单。统计已排除命令行程序、内部包及 vendor 依赖。

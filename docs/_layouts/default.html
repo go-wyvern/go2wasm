@@ -4,7 +4,7 @@
 {% if zh %}{% assign home = cn %}{% assign other = root %}{% else %}{% assign home = root %}{% assign other = cn %}{% endif %}
 {% assign file = page.name | replace: '.md', '.html' | remove: 'index.html' %}
 {% assign repo = 'https://github.com/' | append: site.repository %}
-{% if file == '' %}{% assign title = page.title %}{% else %}{% assign title = content | split: '</h1>' | first | strip_html | strip %}{% endif %}
+{% if file == '' or file == 'showcase.html' %}{% assign title = page.title %}{% else %}{% assign title = content | split: '</h1>' | first | strip_html | strip %}{% endif %}
 <!doctype html>
 <html lang="{{ page.lang }}">
 <head>
@@ -16,6 +16,7 @@
   <link rel="alternate" hreflang="zh-CN" href="{{ site.url }}{{ cn }}{{ file }}">
   <link rel="icon" href="{{ root }}assets/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="{{ root }}assets/site.css">
+  {% if file == 'showcase.html' %}<link rel="stylesheet" href="{{ root }}assets/showcase.css">{% endif %}
   <script defer src="{{ root }}assets/site.js"></script>
 </head>
 <body>
@@ -26,6 +27,7 @@
       <a class="brand" href="{{ home }}"><img alt="" src="{{ root }}assets/mark.svg" width="37" height="37">go2wasm</a>
       <nav id="nav" aria-label="{% if zh %}主导航{% else %}Main{% endif %}">
         <a href="{{ home }}"{% if file == '' %} aria-current="page"{% endif %}>{% if zh %}概览{% else %}Overview{% endif %}</a>
+        <a href="{{ home }}showcase.html"{% if file == 'showcase.html' %} aria-current="page"{% endif %}>{% if zh %}在线示例{% else %}Demos{% endif %}</a>
         <a href="{{ home }}use-cases.html"{% if file == 'use-cases.html' %} aria-current="page"{% endif %}>{% if zh %}应用场景{% else %}Use cases{% endif %}</a>
         <a href="{{ home }}design.html"{% if file == 'design.html' %} aria-current="page"{% endif %}>{% if zh %}技术设计{% else %}Design{% endif %}</a>
         <a href="{{ home }}architecture.html"{% if file == 'architecture.html' %} aria-current="page"{% endif %}>{% if zh %}架构设计{% else %}Architecture{% endif %}</a>
@@ -42,6 +44,8 @@
   <main id="main">
   {% if file == '' %}
     {% include home.html %}
+  {% elsif file == 'showcase.html' %}
+    {% include showcase.html %}
   {% else %}
     {% include guide.html %}
   {% endif %}

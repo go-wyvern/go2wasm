@@ -69,7 +69,9 @@ go2wasm compiles single-file fixtures from the [Go test directory](https://githu
 | Passed | 946 | 454 | 584 |
 | **Pass rate** | **100%** | **95.4%** | **95.7%** |
 
-[Download test directory results (CSV)](assets/go1.26.0/testdir.csv) · [Download library example results (CSV)](assets/go1.26.0/examples.csv)
+[Latest results and Wasm sizes](https://go-wyvern.github.io/go2wasm-bench/) · [Test directory CSV](https://go-wyvern.github.io/go2wasm-bench/api/testdir.csv) · [Library examples CSV](https://go-wyvern.github.io/go2wasm-bench/api/examples.csv)
+
+This page records the macOS arm64 baseline at `10c1d44`. The CSV links track the latest archived CI report. The dashboard identifies its compiler revision.
 
 ### Results by directory
 
@@ -160,12 +162,12 @@ Names are compared against Go 1.26.0 export data for `js/wasm`. Counts do not ve
 
 ### Reproduce locally
 
-Run from the repository root. The last command downloads the Go 1.26.0 source archive, checks its SHA-256 digest, extracts temporary fixtures and leaves two CSV reports. To skip the archive download, point `GO2WASM_GO_TEST` at a trusted Go 1.26.0 source tree's `test` directory. Regular `go test ./...` runs skip the download. The test runner mounts the active Go 1.26.0 toolchain's `runtime.GOROOT()` read-only. Use a full installation with `src/all.bat`. The script requires a 100% pass rate on the 946 eligible run fixtures, 80 specific run fixtures and at least 537 passing examples, with separate minimums for `log`, `context`, `encoding/json`, `encoding/xml`, `fmt`, `math/big`, `os`, `reflect`, `runtime` and `time`. Consult the reports for individual failures.
+Run from a [go2wasm-bench checkout](https://github.com/go-wyvern/go2wasm-bench) alongside go2wasm. The last command downloads the Go 1.26.0 source archive, checks its SHA-256 digest, extracts temporary fixtures and leaves two CSV reports. To skip the archive download, point `GO2WASM_GO_TEST` at a trusted Go 1.26.0 source tree's `test` directory. Regular `go test ./...` runs skip the download. The test runner mounts the active Go 1.26.0 toolchain's `runtime.GOROOT()` read-only. Use a full installation with `src/all.bat`. The script requires a 100% pass rate on the 946 eligible run fixtures, 80 specific run fixtures and at least 537 passing examples, with separate minimums for `log`, `context`, `encoding/json`, `encoding/xml`, `fmt`, `math/big`, `os`, `reflect`, `runtime` and `time`. Consult the reports for individual failures.
 
 ```sh
-CGO_ENABLED=0 go test ./...
-GOTOOLCHAIN=go1.26.0 go run ./internal/stdlib/audit.go
-GO2WASM_REPORT_DIR=./upstream-results sh scripts/test-go.sh
+(cd ../go2wasm && CGO_ENABLED=0 go test ./...)
+sh scripts/test-go.sh ../go2wasm audit
+GO2WASM_REPORT_DIR=./out sh scripts/test-go.sh ../go2wasm
 ```
 
 ## Standard library inventory
@@ -248,4 +250,4 @@ Each probe compiles a blank import and runs an empty main with the offline SDK. 
 
 `archive/tar`, `archive/zip`, `compress/bzip2`, `compress/flate`, `compress/gzip`, `compress/lzw`, `compress/zlib`, `crypto`, `crypto/aes`, `crypto/cipher`, `crypto/des`, `crypto/dsa`, `crypto/ecdh`, `crypto/ecdsa`, `crypto/ed25519`, `crypto/elliptic`, `crypto/fips140`, `crypto/hkdf`, `crypto/hmac`, `crypto/hpke`, `crypto/mlkem`, `crypto/mlkem/mlkemtest`, `crypto/pbkdf2`, `crypto/rand`, `crypto/rc4`, `crypto/rsa`, `crypto/sha1`, `crypto/sha256`, `crypto/sha3`, `crypto/sha512`, `crypto/subtle`, `crypto/tls`, `crypto/x509`, `crypto/x509/pkix`, `database/sql`, `database/sql/driver`, `debug/buildinfo`, `debug/dwarf`, `debug/elf`, `debug/gosym`, `debug/macho`, `debug/pe`, `debug/plan9obj`, `embed`, `encoding/asn1`, `encoding/gob`, `expvar`, `go/build`, `go/build/constraint`, `go/constant`, `go/doc`, `go/doc/comment`, `go/format`, `go/importer`, `go/parser`, `go/printer`, `go/types`, `hash/crc32`, `hash/maphash`, `html`, `html/template`, `image`, `image/color`, `image/color/palette`, `image/draw`, `image/gif`, `image/jpeg`, `image/png`, `index/suffixarray`, `log/slog`, `log/syslog`, `math/rand/v2`, `mime`, `mime/multipart`, `mime/quotedprintable`, `net`, `net/http`, `net/http/cgi`, `net/http/cookiejar`, `net/http/fcgi`, `net/http/httptest`, `net/http/httptrace`, `net/http/httputil`, `net/http/pprof`, `net/mail`, `net/netip`, `net/rpc`, `net/rpc/jsonrpc`, `net/smtp`, `net/textproto`, `net/url`, `os/signal`, `os/user`, `plugin`, `runtime/coverage`, `runtime/metrics`, `runtime/race`, `structs`, `testing/cryptotest`, `testing/fstest`, `testing/iotest`, `testing/quick`, `testing/slogtest`, `testing/synctest`, `text/template`, `text/template/parse`, `time/tzdata`, `unique`, `weak`
 
-Reproduce from the repository root with `GOTOOLCHAIN=go1.26.0 go run ./internal/stdlib/audit.go`. The inventory excludes commands, internal packages and vendored dependencies.
+Reproduce in go2wasm-bench with `sh scripts/test-go.sh ../go2wasm audit`. The inventory excludes commands, internal packages and vendored dependencies.
