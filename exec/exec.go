@@ -20,10 +20,10 @@ type Context struct {
 	host     []byte
 	entry    []byte
 	build    func(map[string][]byte) ([]byte, error)
-	load     func([]byte) (*Interp, error)
+	load     func([]byte) (*Instance, error)
 }
 
-// Prepare loads shared declarations once. LoadFile and LoadFiles also call it
+// Prepare loads shared declarations once. CompileFile and CompileFiles also call it
 // on demand. A context without a compiler can still load precompiled modules.
 func (c *Context) Prepare() error {
 	if c.build != nil {
@@ -40,18 +40,14 @@ func (c *Context) Prepare() error {
 	return nil
 }
 
-// Package is a compiled guest. Its bytes may be saved for the same host.
-type Package struct {
-	Wasm []byte
+// CompileFile compiles one Go source file to guest Wasm bytes.
+func (c *Context) CompileFile(name string, source []byte) ([]byte, error) {
+	return c.CompileFiles(map[string][]byte{name: source})
 }
 
-// LoadFile compiles one Go source file.
-func (c *Context) LoadFile(name string, source []byte) (*Package, error) {
-	return c.LoadFiles(map[string][]byte{name: source})
-}
-
-// LoadFiles compiles a single main package without instantiating it.
-func (c *Context) LoadFiles(files map[string][]byte) (*Package, error) {
+// CompileFiles compiles a single main package to guest Wasm bytes. The result
+// can be saved and instantiated repeatedly against a matching host.
+func (c *Context) CompileFiles(files map[string][]byte) ([]byte, error) {
 	if err := c.Prepare(); err != nil {
 		return nil, err
 	}
@@ -66,40 +62,37 @@ func (c *Context) LoadFiles(files map[string][]byte) (*Package, error) {
 		files = maps.Clone(files)
 		files[name] = c.entry
 	}
-	wasm, err := c.build(files)
-	if err != nil {
-		return nil, err
-	}
-	return &Package{Wasm: wasm}, nil
+	return c.build(files)
 }
 
-// Interp is a single loaded program. Close it if it will not be run.
-type Interp struct {
-	owner *Context
+// Instance is a linked guest. Run it once or call Close to discard it.
+// Serialize all operations on an instance, including Run and Close.
+type Instance struct {
 	run   func() error
 	close func() error
 }
 
-// NewInterp links a compiled or previously saved package to the running host.
-func (c *Context) NewInterp(p *Package) (*Interp, error) {
-	if p == nil || len(p.Wasm) == 0 {
+// Instantiate links compiled guest Wasm to the running host. Package
+// initialization can run here, but the entry point waits for Run.
+func (c *Context) Instantiate(wasm []byte) (*Instance, error) {
+	if len(wasm) == 0 {
 		return nil, errors.New("exec: empty guest")
 	}
 	if c.load == nil {
 		return nil, errors.New("exec: no host")
 	}
-	i, err := c.load(p.Wasm)
+	i, err := c.load(wasm)
 	if err != nil {
 		return nil, fmt.Errorf("exec: load guest: %w", err)
 	}
-	i.owner = c
 	return i, nil
 }
 
-// RunInterp invokes main once on the calling goroutine and releases the guest.
-// It returns the program exit status, or one for a call or release error.
-func (c *Context) RunInterp(i *Interp) (code int, err error) {
-	if i == nil || i.owner != c || i.run == nil {
+// Run invokes the entry point once on the calling goroutine and releases the
+// guest on return. It returns the program exit status, or one for a call or
+// release error. Native execution uses the context supplied at construction.
+func (i *Instance) Run() (code int, err error) {
+	if i == nil || i.run == nil {
 		return 1, errors.New("exec: invalid or already run guest")
 	}
 	run := i.run
@@ -119,12 +112,12 @@ func (c *Context) RunInterp(i *Interp) (code int, err error) {
 }
 
 // Close releases a guest. Subsequent calls are harmless.
-func (i *Interp) Close() error {
+func (i *Instance) Close() error {
 	if i.close == nil {
 		return nil
 	}
 	closeGuest := i.close
-	i.owner, i.run, i.close = nil, nil, nil
+	i.run, i.close = nil, nil
 	return closeGuest()
 }
 

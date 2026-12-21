@@ -7,15 +7,15 @@ import (
 )
 
 // NewWebContext uses the exports of an already running WebAssembly.Instance.
-// The host must share this package with its guests. module is the matching
+// The host must share this package with its guests. hostData is the matching
 // type interface and may be nil when loading only precompiled guests.
-func NewWebContext(host js.Value, module []byte, compiler Compiler) *Context {
-	return &Context{compiler: compiler, host: module, entry: []byte(WebEntry), load: func(wasm []byte) (*Interp, error) {
+func NewWebContext(host js.Value, hostData []byte, compiler Compiler) *Context {
+	return &Context{compiler: compiler, host: hostData, entry: []byte(WebEntry), load: func(wasm []byte) (*Instance, error) {
 		return loadWeb(host, wasm)
 	}}
 }
 
-func loadWeb(host js.Value, wasm []byte) (result *Interp, err error) {
+func loadWeb(host js.Value, wasm []byte) (result *Instance, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("WebAssembly: %v", p)
@@ -47,5 +47,5 @@ func loadWeb(host js.Value, wasm []byte) (result *Interp, err error) {
 	if entry == nil {
 		return nil, errors.New("guest did not register main")
 	}
-	return &Interp{run: func() error { entry(); return nil }, close: closeGuest}, nil
+	return &Instance{run: func() error { entry(); return nil }, close: closeGuest}, nil
 }
