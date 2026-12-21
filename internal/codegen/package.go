@@ -5,6 +5,7 @@ import (
 	"go/types"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/go-wyvern/go2wasm/internal/frontend"
 	"github.com/go-wyvern/go2wasm/internal/linker"
@@ -27,7 +28,7 @@ func (p *program) packages() []*ssa.Package {
 			p.table = true
 			return
 		}
-		if pkg == types.Unsafe || pkg.Path() == "runtime" || (p.guest && pkg.Path() == p.hostPath) {
+		if pkg == types.Unsafe || pkg.Path() == "runtime" || (p.guest && p.sharedPackage(pkg.Path())) {
 			return
 		}
 		deps := slices.Clone(pkg.Imports())
@@ -88,7 +89,15 @@ func adapterSymbol(sel *types.Selection) (*types.Package, string) {
 		// in the host's public API.
 		return nil, ""
 	}
-	return n.Obj().Pkg(), linker.Prefix + "wrapper." + prefix + n.Obj().Name() + "." + sel.Obj().Name()
+	name := linker.Prefix + "wrapper." + prefix + n.Obj().Name() + "." + sel.Obj().Name()
+	if args := n.TypeArgs(); args.Len() != 0 {
+		parts := make([]string, args.Len())
+		for i := range parts {
+			parts[i] = genericTypeName(args.At(i))
+		}
+		name += "[" + strings.Join(parts, ",") + "]"
+	}
+	return n.Obj().Pkg(), name
 }
 
 func adapters(n *types.Named, add func(string, *types.Selection)) {
@@ -105,8 +114,19 @@ func adapters(n *types.Named, add func(string, *types.Selection)) {
 
 func (p *program) importedAdapter(sel *types.Selection) (*types.Package, string) {
 	if p.guest {
-		if pkg, name := adapterSymbol(sel); pkg != nil && pkg.Path() == p.hostPath {
-			return pkg, name
+		if pkg, name := adapterSymbol(sel); pkg != nil && p.sharedPackage(pkg.Path()) {
+			return pkg, p.packageSymbol(pkg.Path(), name)
+		}
+		if fn, ok := sel.Obj().(*types.Func); ok && fn.Signature().Recv() != nil {
+			recv := types.Unalias(fn.Signature().Recv().Type())
+			if ptr, ok := recv.(*types.Pointer); ok {
+				recv = types.Unalias(ptr.Elem())
+			}
+			if named, ok := recv.(*types.Named); ok && !types.IsInterface(named) && named.Obj().Pkg() != nil && p.sharedPackage(named.Obj().Pkg().Path()) {
+				if value := p.root.Prog.FuncValue(fn); value != nil {
+					return named.Obj().Pkg(), p.functionName(value)
+				}
+			}
 		}
 	}
 	return nil, ""
@@ -127,14 +147,14 @@ func (p *program) publicSymbols(pkg *types.Package) []string {
 		switch obj := scope.Lookup(name).(type) {
 		case *types.Func:
 			if obj.Exported() && obj.Signature().TypeParams().Len() == 0 {
-				names = append(names, name)
+				names = append(names, p.packageSymbol(pkg.Path(), name))
 			}
 		case *types.TypeName:
 			if n, ok := obj.Type().(*types.Named); ok && !types.IsInterface(n) && n.TypeParams().Len() == 0 {
-				adapters(n, func(name string, _ *types.Selection) { names = append(names, name) })
+				adapters(n, func(name string, _ *types.Selection) { names = append(names, p.packageSymbol(pkg.Path(), name)) })
 				for i := range n.NumMethods() {
-					if f := n.Method(i); f.Exported() && f.Signature().TypeParams().Len() == 0 {
-						names = append(names, symbol(f))
+					if f := n.Method(i); (f.Exported() || len(p.sharedPaths) != 0) && f.Signature().TypeParams().Len() == 0 {
+						names = append(names, p.functionSymbol(f))
 					}
 				}
 			}
@@ -149,6 +169,9 @@ func (p *program) publicSymbols(pkg *types.Package) []string {
 // but cannot satisfy an interface method. Do not allocate a table entry
 // for its uninstantiated declaration when boxing the receiver.
 func (p *program) interfaceMethods(t types.Type) []*types.Selection {
+	if methods, ok := p.interfaceMethodSets[t]; ok {
+		return methods
+	}
 	set := p.root.Prog.MethodSets.MethodSet(t)
 	var methods []*types.Selection
 	for i := range set.Len() {
@@ -157,27 +180,98 @@ func (p *program) interfaceMethods(t types.Type) []*types.Selection {
 			methods = append(methods, sel)
 		}
 	}
+	if p.interfaceMethodSets == nil {
+		p.interfaceMethodSets = make(map[types.Type][]*types.Selection)
+	}
+	p.interfaceMethodSets[t] = methods
 	return methods
+}
+
+// go/types may produce equivalent fresh pointer selections while describing
+// aliases and recursive field graphs. Retain one exact SSA wrapper for each
+// receiver/method identity so late descriptor emission cannot create a new
+// wrapper after function indices have already been assigned.
+func (p *program) methodValue(sel *types.Selection) *ssa.Function {
+	if fn := p.selectedMethods[sel]; fn != nil {
+		return fn
+	}
+	if p.selectedMethods == nil {
+		p.selectedMethods = make(map[*types.Selection]*ssa.Function)
+	}
+	key := interfaceKey{emitter: &emitter{program: p}}
+	key.typ(sel.Recv())
+	key.WriteByte('.')
+	key.method(sel.Obj().(*types.Func))
+	if fn := p.methodValues[key.String()]; fn != nil {
+		p.selectedMethods[sel] = fn
+		return fn
+	}
+	fn := p.root.Prog.MethodValue(sel)
+	if p.methodValues == nil {
+		p.methodValues = make(map[string]*ssa.Function)
+	}
+	p.methodValues[key.String()] = fn
+	p.selectedMethods[sel] = fn
+	return fn
 }
 
 func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 	p.extern = make(map[string]*ssa.Function)
+	p.externAliases = make(map[*ssa.Function]string)
 	p.exports = make(map[*ssa.Function]string)
 	links := make(map[*ssa.Function]*ssa.Function)
 	seen := map[*ssa.Function]bool{}
 	var funcs []*ssa.Function
-	add := func(fn *ssa.Function) {
+	var add func(*ssa.Function)
+	add = func(fn *ssa.Function) {
 		if fn == nil || seen[fn] {
 			return
 		}
 		seen[fn] = true
+		if p.guest && fn.Pkg != nil && fn.Pkg.Pkg.Path() == "runtime" {
+			if _, shared := slices.BinarySearch(p.sharedRuntimeFunctions, fn.Name()); shared {
+				name := linker.Prefix + "runtime." + fn.Name()
+				p.extern[name] = fn
+				p.externAliases[fn] = name
+				return
+			}
+		}
+		// A generic declaration with free type parameters has no concrete
+		// storage or operation types to lower. SSA may expose the origin beside
+		// a concrete call instance; only emit the latter.
+		if fn.TypeParams().Len() != 0 && len(fn.TypeArgs()) == 0 {
+			return
+		}
+		p.retainGenericReceiver(fn, add)
+		// go/ssa materializes an instantiated generic imported from a host as
+		// a body-bearing clone with Pkg == nil.  It must still be resolved as a
+		// host import; emitting the clone in the guest would duplicate the
+		// package implementation and leaves the call without an ABI index.
+		if p.guest && len(fn.TypeArgs()) != 0 && p.sharedFunction(fn) {
+			name := p.functionName(fn)
+			p.extern[name] = fn
+			p.externAliases[fn] = name
+			return
+		}
 		if fn.Blocks == nil {
+			if p.hostPath != "" {
+				if obj, ok := fn.Object().(*types.Func); ok && obj.Signature().Recv() != nil {
+					if target := fn.Prog.FuncValue(obj); target != nil && target != fn {
+						add(target)
+					}
+				}
+			}
+			if len(fn.TypeArgs()) != 0 && fn.Origin() != nil {
+				fn = fn.Origin()
+			}
 			if p.hostPath == "" && fn.Pkg == p.root && fn.Name() != "_" {
 				// RelString includes the receiver of a method. A package may
 				// declare several methods and a function with the same name.
 				p.extern[fn.RelString(p.root.Pkg)] = fn
-			} else if p.guest && fn.Pkg != nil && fn.Pkg.Pkg.Path() == p.hostPath {
-				p.extern[symbol(fn.Object().(*types.Func))] = fn
+			} else if p.guest && p.sharedFunction(fn) {
+				name := p.functionName(fn)
+				p.extern[name] = fn
+				p.externAliases[fn] = name
 			}
 			return
 		}
@@ -200,7 +294,7 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 			// A dependency contributes its initializer and the functions
 			// reachable from SSA operands, including methods used via
 			// interfaces. Its other exports are not Wasm entry points.
-			if pkg != p.root && pkg != p.hostAPI && name != "init" {
+			if pkg != p.root && !p.sharedPackage(pkg.Pkg.Path()) && !p.publicPackage(pkg) && name != "init" {
 				continue
 			}
 			switch m := pkg.Members[name].(type) {
@@ -208,7 +302,7 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 				// The package contains generic declarations with free type
 				// parameters. Concrete instances are discovered below from
 				// the operands of calls, closures and function values.
-				if m.TypeParams().Len() != 0 {
+				if m.TypeParams().Len() != 0 && len(m.TypeArgs()) == 0 {
 					continue
 				}
 				if name == "init" {
@@ -222,22 +316,26 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 					m = target
 				}
 				add(m)
-				if (pkg == p.root || pkg == p.hostAPI) && exported {
-					if prev, ok := p.exports[m]; ok && prev != name {
-						return nil, fmt.Errorf("cannot export %s as both %s and %s", m, prev, name)
+				if (pkg == p.root || p.publicPackage(pkg)) && exported {
+					export := name
+					if p.publicPackage(pkg) {
+						export = p.packageSymbol(pkg.Pkg.Path(), name)
 					}
-					p.exports[m] = name
+					if prev, ok := p.exports[m]; ok && prev != export {
+						return nil, fmt.Errorf("cannot export %s as both %s and %s", m, prev, export)
+					}
+					p.exports[m] = export
 				}
 			case *ssa.Type:
 				n, ok := m.Type().(*types.Named)
 				if !ok || types.IsInterface(n) || n.TypeParams().Len() != 0 {
 					continue
 				}
-				if pkg == p.hostAPI {
+				if p.publicPackage(pkg) {
 					adapters(n, func(name string, sel *types.Selection) {
-						f := pkg.Prog.MethodValue(sel)
+						f := p.methodValue(sel)
 						add(f)
-						p.exports[f] = name
+						p.exports[f] = p.packageSymbol(pkg.Pkg.Path(), name)
 					})
 				}
 				for i := range n.NumMethods() {
@@ -247,9 +345,29 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 					}
 					f := pkg.Prog.FuncValue(method)
 					add(f)
-					if pkg == p.hostAPI && method.Exported() {
-						p.exports[f] = symbol(method)
+					if p.publicPackage(pkg) && (method.Exported() || len(p.sharedPaths) != 0) {
+						p.exports[f] = p.functionSymbol(method)
 					}
+				}
+			}
+		}
+	}
+	// The host publishes complete descriptors for shared named types, including
+	// aliases that have no separate SSA member. Discover their exact pointer
+	// and value wrappers before assigning any executable or callback indices.
+	for _, pkg := range p.apiPackages() {
+		for _, name := range pkg.Pkg.Scope().Names() {
+			obj, ok := pkg.Pkg.Scope().Lookup(name).(*types.TypeName)
+			if !ok {
+				continue
+			}
+			named, ok := types.Unalias(obj.Type()).(*types.Named)
+			if !ok || named.TypeParams().Len() != 0 || types.IsInterface(named) {
+				continue
+			}
+			for _, typ := range []types.Type{named, types.NewPointer(named)} {
+				for _, sel := range p.interfaceMethods(typ) {
+					add(p.methodValue(sel))
 				}
 			}
 		}
@@ -263,7 +381,7 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 			if !unwind || p.panicFn != nil {
 				break
 			}
-			pkg, err := frontend.PanicRuntime(p.root.Prog)
+			pkg, err := frontend.PanicRuntime(p.root.Prog, p.layout)
 			if err != nil {
 				return nil, err
 			}
@@ -274,8 +392,17 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 			add(pkg.Func("newAssertionPanic"))
 			add(pkg.Func("newMethodPanic"))
 			add(pkg.Func("newBoundsPanic"))
-			if arrayConversion {
+			if arrayConversion || !p.guest && len(p.sharedPaths) != 0 {
 				add(pkg.Func("newArrayPanic"))
+			}
+			if !p.guest && len(p.sharedPaths) != 0 {
+				for _, name := range []string{"newArrayPanic", "newAssertionPanic", "newBoundsPanic", "newFault", "newMethodPanic", "newPanic"} {
+					p.exports[pkg.Func(name)] = linker.Prefix + "runtime." + name
+					p.runtimeFunctions = append(p.runtimeFunctions, name)
+				}
+			}
+			if i == len(funcs) {
+				break
 			}
 		}
 		fn := funcs[i]
@@ -326,7 +453,7 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 					}
 					for _, sel := range p.interfaceMethods(x.X.Type()) {
 						if _, name := p.importedAdapter(sel); name == "" {
-							add(fn.Prog.MethodValue(sel))
+							add(p.methodValue(sel))
 						}
 					}
 				}
@@ -338,6 +465,20 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 				var ops [6]*ssa.Value
 				for _, op := range inst.Operands(ops[:0]) {
 					if f, ok := (*op).(*ssa.Function); ok {
+						if f.Pkg == nil {
+							if obj, ok := f.Object().(*types.Func); ok {
+								if p.hostPath != "" && obj.Signature().Recv() != nil {
+									if target := f.Prog.FuncValue(obj); target != nil {
+										// SSA uses bodyless thunk values for method
+										// expressions. Normalize the operand as well as
+										// adding the declaring method, otherwise the
+										// emitter looks up the thunk and cannot find the
+										// linked function index.
+										add(target)
+									}
+								}
+							}
+						}
 						if target, ok := links[f]; ok {
 							f = target
 							*op = target
@@ -368,7 +509,7 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 								}
 								p.profile = true
 								p.observeHeap = true
-							case "ReadMemStats":
+							case "ReadMemStats", "RegisterWeakPointer", "MakeStrongFromWeak":
 								p.observeHeap = true
 							case "NumGoroutine":
 								p.table = true
@@ -398,4 +539,34 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 		}
 	}
 	return funcs, nil
+}
+
+func (p *program) sharedFunction(fn *ssa.Function) bool {
+	if fn == nil {
+		return false
+	}
+	if len(fn.FreeVars) != 0 || strings.HasSuffix(fn.Name(), "$bound") {
+		return false
+	}
+	if fn.Pkg != nil {
+		return p.sharedPackage(fn.Pkg.Pkg.Path())
+	}
+	if recv := fn.Signature.Recv(); recv != nil {
+		t := types.Unalias(recv.Type())
+		if ptr, ok := t.(*types.Pointer); ok {
+			t = types.Unalias(ptr.Elem())
+		}
+		if n, ok := t.(*types.Named); ok && n.Obj().Pkg() != nil {
+			return p.sharedPackage(n.Obj().Pkg().Path())
+		}
+	}
+	if obj, ok := fn.Object().(*types.Func); ok && obj.Pkg() != nil {
+		return p.sharedPackage(obj.Pkg().Path())
+	}
+	if origin := fn.Origin(); origin != nil {
+		if obj, ok := origin.Object().(*types.Func); ok && obj.Pkg() != nil {
+			return p.sharedPackage(obj.Pkg().Path())
+		}
+	}
+	return false
 }

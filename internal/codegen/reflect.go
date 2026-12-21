@@ -2,12 +2,14 @@ package codegen
 
 import (
 	"encoding/binary"
+	"fmt"
 	"go/types"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/go-wyvern/go2wasm/internal/abi"
+	"github.com/go-wyvern/go2wasm/internal/linker"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
 )
@@ -17,6 +19,26 @@ import (
 type typeRecord struct {
 	info, desc int
 	boxed      bool
+	external   bool
+	canonical  bool
+	methods    []int
+}
+
+func (e *emitter) canonicalTypeKey(t types.Type, record *typeRecord) {
+	if record.external || record.canonical || e.typeMetadata < linker.TypeMetadataKeys {
+		return
+	}
+	record.canonical = true
+	key := interfaceKey{emitter: e}
+	key.typ(t)
+	e.metaString(record.info-e.reflectOffset(132), key.String())
+	if key.local {
+		init := emitter{program: e.program}
+		init.address(record.info - e.reflectOffset(140))
+		init.Code.Op(wasm.GlobalGet, tableBase)
+		init.Code.Mem(wasm.I32Store, 2, 0)
+		e.typeInit = append(e.typeInit, init.Code...)
+	}
 }
 
 func (e *emitter) typeStorage(n int) int {
@@ -53,7 +75,7 @@ func (e *emitter) metaRef(off, target int) {
 func (e *emitter) metaString(off int, s string) {
 	if len(s) > 0 {
 		e.metaRef(off, e.literal([]byte(s)))
-		e.metaWord(off-4, len(s))
+		e.metaWord(off-e.layout.LenOffset(), len(s))
 	}
 }
 
@@ -63,8 +85,8 @@ func (e *emitter) metaSlice(off, n, stride int) int {
 	}
 	a := e.typeStorage(n * stride)
 	e.metaRef(off, a)
-	e.metaWord(off-4, n)
-	e.metaWord(off-8, n)
+	e.metaWord(off-e.layout.LenOffset(), n)
+	e.metaWord(off-e.layout.CapOffset(), n)
 	return a
 }
 
@@ -73,19 +95,19 @@ func (e *emitter) metaDescriptor(t types.Type, r *typeRecord, boxed bool) error 
 	// allocation would exceed the heap limit. Describing it does not copy
 	// a value. Keep the ordinary storage checks on actual value operations.
 	var k byte
-	if elem, size := largeHeapArray(t); elem != nil {
-		if _, err := storageSize(elem); err != nil {
+	if elem, size := e.largeHeapArray(t); elem != nil {
+		if _, err := e.storageSize(elem); err != nil {
 			return err
 		}
 		k = wasm.I32
-		e.metaWord(r.info-4, size)
+		e.metaWord(r.info-e.reflectOffset(4), size)
 	} else {
 		var err error
-		k, err = representation(t)
+		k, err = e.representation(t)
 		if err != nil {
 			return err
 		}
-		e.metaWord(r.info-4, abi.Size(t))
+		e.metaWord(r.info-e.reflectOffset(4), e.layout.Size(t))
 	}
 	var methods []*types.Selection
 	if boxed {
@@ -100,8 +122,22 @@ func (e *emitter) metaDescriptor(t types.Type, r *typeRecord, boxed bool) error 
 	e.metaRef(prefix-4, r.info)
 	e.metaRef(r.info, r.desc)
 	init := emitter{program: e.program}
-	if err := init.writeDescriptor(t, k, methods, func() { init.address(r.desc) }); err != nil {
+	if err := init.writeDescriptor(t, k, methods, func() { init.address(r.desc) }, r.desc); err != nil {
 		return err
+	}
+	if !e.guest && e.typeMetadata >= linker.TypeMetadataAncestors {
+		for _, sel := range methods {
+			fn := e.methodValue(sel)
+			index, ok := e.indices[fn]
+			if !ok {
+				return fmt.Errorf("missing host method %v", sel)
+			}
+			slot := slices.Index(e.module.Declared, index)
+			if slot < 0 {
+				return fmt.Errorf("missing host method callback %v", sel)
+			}
+			r.methods = append(r.methods, slot+1)
+		}
 	}
 	e.typeInit = append(e.typeInit, init.Code...)
 	return nil
@@ -240,6 +276,23 @@ func (e *emitter) reflectName(t types.Type, argument bool) string {
 	return name
 }
 
+func (e *emitter) methodSignature(receiver types.Type, sig *types.Signature) *types.Signature {
+	params := []*types.Var{types.NewParam(0, nil, "", receiver)}
+	for i := range sig.Params().Len() {
+		params = append(params, sig.Params().At(i))
+	}
+	return types.NewSignatureType(nil, nil, nil, types.NewTuple(params...), sig.Results(), sig.Variadic())
+}
+
+func (e *emitter) methodTemplate(receiver types.Type, sig *types.Signature) (*types.Signature, error) {
+	kind, err := e.representation(receiver)
+	if err != nil {
+		return nil, err
+	}
+	representative := map[byte]types.BasicKind{wasm.I32: types.Uint32, wasm.I64: types.Int64, wasm.F32: types.Float32, wasm.F64: types.Float64}[kind]
+	return e.methodSignature(types.Typ[representative], sig), nil
+}
+
 // Layout matches rtype and field in the bundled reflect package. Use the
 // same target Sizes and canonical type key as unsafe and type assertions.
 func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
@@ -253,19 +306,34 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 	k := interfaceKey{emitter: e}
 	k.typ(t)
 	if r := e.reflection[k.String()]; r != nil {
-		if boxed && !r.boxed {
+		if boxed && !r.boxed && !r.external {
 			if err := e.metaDescriptor(t, r, true); err != nil {
 				return nil, err
 			}
 		}
 		return r, nil
 	}
-	base := e.typeStorage(136)
+	// Host type descriptors live in the shared linear memory and are already
+	// fully initialized by the owner module.  Reuse the exact records instead
+	// of constructing a guest-local copy: reflect.Value.Method and Call rely
+	// on the host invoke handles embedded in the descriptor.  The marker keeps
+	// address() from relocating these absolute host addresses by guest dataBase.
+	if e.guest {
+		if shared, ok := e.sharedTypes[k.String()]; ok && shared.Info > 0 && shared.Descriptor > 0 {
+			r := &typeRecord{info: hostAddress + shared.Info, desc: hostAddress + shared.Descriptor, boxed: shared.Boxed, external: true}
+			e.reflection[k.String()] = r
+			return r, nil
+		}
+	}
+	base := e.typeStorage(e.reflectSize())
 	r := &typeRecord{info: base}
 	e.reflection[k.String()] = r
+	if e.guest && len(e.interfaceMethods(t)) != 0 {
+		e.canonicalTypeKey(t, r)
+	}
 	if e.reflectList != 0 {
 		init := emitter{program: e.program}
-		init.address(base - 128)
+		init.address(base - e.reflectOffset(128))
 		init.address(e.reflectList)
 		init.Code.Mem(wasm.I32Load, 2, 0)
 		init.Code.Mem(wasm.I32Store, 2, 0)
@@ -307,22 +375,22 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 			e.metaRef(at, c.info)
 		}
 	}
-	e.metaWord(base-8, int(abi.Sizes.Alignof(t)))
+	e.metaWord(base-e.reflectOffset(8), int(e.layout.Alignof(t)))
 	text := e.reflectName(t, false)
-	e.metaString(base-20, text)
+	e.metaString(base-e.reflectOffset(20), text)
 	if n, ok := t.(*types.Named); ok {
 		name := n.Obj().Name()
 		if i := strings.IndexByte(text, '['); i >= 0 {
 			name += text[i:]
 		}
-		e.metaString(base-28, name)
-		e.metaString(base-36, pkgPath(n.Obj().Pkg()))
+		e.metaString(base-e.reflectOffset(28), name)
+		e.metaString(base-e.reflectOffset(36), pkgPath(n.Obj().Pkg()))
 	} else if _, ok := t.(*types.Basic); ok {
 		if isUnsafePointer(t) {
-			e.metaString(base-28, "Pointer")
-			e.metaString(base-36, "unsafe")
+			e.metaString(base-e.reflectOffset(28), "Pointer")
+			e.metaString(base-e.reflectOffset(36), "unsafe")
 		} else {
-			e.metaString(base-28, text)
+			e.metaString(base-e.reflectOffset(28), text)
 		}
 	}
 	flags := 0
@@ -332,7 +400,7 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 	if types.Comparable(t) {
 		flags |= 2
 		init := emitter{program: e.program}
-		init.address(base - 116)
+		init.address(base - e.reflectOffset(116))
 		if err := init.mapKeyKind(t); err != nil {
 			return nil, err
 		}
@@ -351,23 +419,23 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 		}
 	case *types.Array:
 		kind = reflect.Array
-		child(base-44, u.Elem())
-		e.metaWord(base-52, int(u.Len()))
+		child(base-e.reflectOffset(44), u.Elem())
+		e.metaWord(base-e.reflectOffset(52), int(u.Len()))
 	case *types.Slice:
 		kind = reflect.Slice
-		child(base-44, u.Elem())
+		child(base-e.reflectOffset(44), u.Elem())
 	case *types.Pointer:
 		kind = reflect.Pointer
-		child(base-44, u.Elem())
+		child(base-e.reflectOffset(44), u.Elem())
 	case *types.Interface:
 		kind = reflect.Interface
 	case *types.Map:
 		kind = reflect.Map
-		child(base-44, u.Elem())
-		child(base-48, u.Key())
+		child(base-e.reflectOffset(44), u.Elem())
+		child(base-e.reflectOffset(48), u.Key())
 	case *types.Chan:
 		kind = reflect.Chan
-		child(base-44, u.Elem())
+		child(base-e.reflectOffset(44), u.Elem())
 		d := reflect.BothDir
 		if u.Dir() == types.SendOnly {
 			d = reflect.SendDir
@@ -375,22 +443,23 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 		if u.Dir() == types.RecvOnly {
 			d = reflect.RecvDir
 		}
-		e.metaWord(base-52, int(d))
+		e.metaWord(base-e.reflectOffset(52), int(d))
 	case *types.Struct:
 		kind = reflect.Struct
-		fields := e.metaSlice(base-56, u.NumFields(), 36)
+		fields := e.metaSlice(base-e.reflectOffset(56), u.NumFields(), e.reflectFieldSize())
+		offsets := e.structOffsets(u)
 		for i := range u.NumFields() {
 			f := u.Field(i)
-			off := fields - 36*i
+			off := fields - e.reflectFieldSize()*i
 			e.metaString(off, f.Name())
-			child(off-8, f.Type())
-			e.metaString(off-12, u.Tag(i))
+			child(off-e.reflectFieldOffset(8), f.Type())
+			e.metaString(off-e.reflectFieldOffset(12), u.Tag(i))
 			if !f.Exported() {
-				e.metaString(off-20, pkgPath(f.Pkg()))
+				e.metaString(off-e.reflectFieldOffset(20), pkgPath(f.Pkg()))
 			}
-			e.metaWord(off-28, abi.FieldOffset(u, i))
+			e.metaWord(off-e.reflectFieldOffset(28), int(offsets[i]))
 			if f.Embedded() {
-				e.metaWord(off-32, 1)
+				e.metaWord(off-e.reflectFieldOffset(32), 1)
 			}
 		}
 	case *types.Signature:
@@ -402,21 +471,21 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 			flags |= 4
 		}
 		for j, tuple := range []*types.Tuple{u.Params(), u.Results()} {
-			arr := e.metaSlice(base-68-12*j, tuple.Len(), 4)
+			arr := e.metaSlice(base-e.reflectOffset(68)-e.layout.SliceSize()*j, tuple.Len(), 4)
 			for i := range tuple.Len() {
 				child(arr-4*i, tuple.At(i).Type())
 			}
 		}
 	}
-	e.metaWord(base-12, int(kind))
-	e.metaWord(base-16, flags)
+	e.metaWord(base-e.reflectOffset(12), int(kind))
+	e.metaWord(base-e.reflectOffset(16), flags)
 	if err != nil {
 		return nil, err
 	}
 	// The underlying key governs assignment between a named and an
 	// unnamed type. It still preserves the identities of nested names.
 	init := emitter{program: e.program}
-	init.address(base - 120)
+	init.address(base - e.reflectOffset(120))
 	init.typeID(t.Underlying())
 	init.Code.Mem(wasm.I64Store, 3, 0)
 	e.typeInit = append(e.typeInit, init.Code...)
@@ -425,39 +494,124 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 		if err != nil {
 			return nil, err
 		}
-		e.metaRef(el.info-112, base)
+		if !el.external {
+			e.metaRef(el.info-e.reflectOffset(112), base)
+		}
 	} else if e.wantPointers {
-		child(base-112, types.NewPointer(t))
+		child(base-e.reflectOffset(112), types.NewPointer(t))
 	}
 	methods := e.interfaceMethods(t)
-	a := e.metaSlice(base-92, len(methods), 40)
+	// Reflected method records are immutable. Promoted method sets can be
+	// identical for many unrelated enclosing types. Share their complete arrays
+	// whenever every emitted field matches; signatures that include a concrete
+	// receiver keep separately reflected receivers distinct.
+	methodKey := interfaceKey{emitter: e}
+	if e.wantMethods {
+		methodKey.WriteString("callable:")
+	}
+	fullSignatures := make([]*types.Signature, len(methods))
+	methodSources := make([]*reflectionCopy, len(methods))
 	for i, sel := range methods {
-		pos := a - 40*i
+		methodKey.method(sel.Obj().(*types.Func))
+		if e.wantMethods {
+			adjusted := false
+			if kind != reflect.Interface && e.guest && len(e.sharedReflectCalls) != 0 {
+				if _, name := e.importedAdapter(sel); name != "" {
+					path, err := e.receiverAdjustment(sel)
+					if err != nil {
+						return nil, err
+					}
+					adjusted = path != 0
+					if adjusted {
+						if source, ok := e.hostMethodRecord(sel); ok {
+							// A copied record already contains both signatures.
+							// Its exact source and method identity determine every
+							// immutable field; avoid reconstructing unused types.
+							methodSources[i] = &source
+							methodKey.WriteString("host:")
+							methodKey.WriteString(strconv.Itoa(source.sourceInfo))
+							methodKey.WriteByte('/')
+							methodKey.WriteString(strconv.Itoa(source.sourceIndex))
+							methodKey.WriteByte(';')
+							continue
+						}
+					}
+				}
+			}
+			sig := sel.Type().(*types.Signature)
+			full := sig
+			if kind != reflect.Interface {
+				if adjusted {
+					full, err = e.methodTemplate(t, sig)
+					if err != nil {
+						return nil, err
+					}
+				} else {
+					full = e.methodSignature(t, sig)
+				}
+			}
+			fullSignatures[i] = full
+			methodKey.typ(full)
+		}
+		methodKey.WriteByte(';')
+	}
+	if a, ok := e.reflectMethods[methodKey.String()]; ok {
+		if len(methods) != 0 {
+			e.metaRef(base-e.reflectOffset(92), a)
+			e.metaWord(base-e.reflectOffset(92)-e.layout.LenOffset(), len(methods))
+			e.metaWord(base-e.reflectOffset(92)-e.layout.CapOffset(), len(methods))
+		}
+		return r, nil
+	}
+	a := e.metaSlice(base-e.reflectOffset(92), len(methods), e.reflectMethodSize())
+	if e.reflectMethods == nil {
+		e.reflectMethods = make(map[string]int)
+	}
+	e.reflectMethods[methodKey.String()] = a
+	for i, sel := range methods {
+		pos := a - e.reflectMethodSize()*i
+		if source := methodSources[i]; source != nil {
+			copy := *source
+			copy.destination, copy.index = pos, i
+			e.reflectionCopies = append(e.reflectionCopies, copy)
+			continue
+		}
 		m := sel.Obj().(*types.Func)
 		init := emitter{program: e.program}
 		init.address(pos)
 		init.methodID(m)
 		init.Code.Mem(wasm.I64Store, 3, 0)
 		e.typeInit = append(e.typeInit, init.Code...)
-		e.metaString(pos-8, m.Name())
+		e.metaString(pos-e.reflectMethodOffset(8), m.Name())
 		if !m.Exported() {
-			e.metaString(pos-16, pkgPath(m.Pkg()))
+			e.metaString(pos-e.reflectMethodOffset(16), pkgPath(m.Pkg()))
 		}
-		e.metaWord(pos-28, i)
+		e.metaWord(pos-e.reflectMethodOffset(28), i)
 		if !e.wantMethods {
 			continue
 		}
 		sig := sel.Type().(*types.Signature)
-		params := sig.Params()
-		child(pos-32, types.NewSignatureType(nil, nil, nil, params, sig.Results(), sig.Variadic()))
-		if kind != reflect.Interface {
-			args := []*types.Var{types.NewParam(0, nil, "", t)}
-			for i := range params.Len() {
-				args = append(args, params.At(i))
-			}
-			params = types.NewTuple(args...)
+		bound := types.NewSignatureType(nil, nil, nil, sig.Params(), sig.Results(), sig.Variadic())
+		boundRecord, boundErr := e.reflectType(bound, false)
+		if boundErr != nil {
+			return nil, boundErr
 		}
-		child(pos-24, types.NewSignatureType(nil, nil, nil, params, sig.Results(), sig.Variadic()))
+		if !e.guest && len(e.sharedPaths) != 0 {
+			e.canonicalTypeKey(bound, boundRecord)
+		}
+		e.metaRef(pos-e.reflectMethodOffset(32), boundRecord.info)
+		child(pos-e.reflectMethodOffset(24), fullSignatures[i])
+		if !e.guest && len(e.sharedPaths) != 0 && kind != reflect.Interface {
+			// Future guests use this receiver-independent record for promoted
+			// methods, materializing their apparent receiver type on demand.
+			template, templateErr := e.methodTemplate(t, sig)
+			if templateErr != nil {
+				return nil, templateErr
+			}
+			if _, templateErr = e.reflectType(template, false); templateErr != nil {
+				return nil, templateErr
+			}
+		}
 	}
 	return r, err
 }
@@ -484,12 +638,14 @@ func (p *program) retainReflected(t types.Type, add func(*ssa.Function)) {
 	// and pointer methods, including synthetic receiver wrappers.
 	if n, ok := t.(*types.Named); ok {
 		for _, sel := range p.interfaceMethods(types.NewPointer(n)) {
-			add(p.root.Prog.MethodValue(sel))
+			if _, name := p.importedAdapter(sel); name == "" {
+				add(p.methodValue(sel))
+			}
 		}
 	}
 	for _, sel := range p.interfaceMethods(t) {
 		if _, name := p.importedAdapter(sel); name == "" {
-			add(p.root.Prog.MethodValue(sel))
+			add(p.methodValue(sel))
 		}
 	}
 	switch u := t.Underlying().(type) {
@@ -509,4 +665,117 @@ func (p *program) retainReflected(t types.Type, add func(*ssa.Function)) {
 		p.retainReflected(u.Key(), add)
 		p.retainReflected(u.Elem(), add)
 	}
+}
+
+func (e *emitter) reflectOffset(off int) int {
+	if !e.layout.Wide() {
+		return off
+	}
+	switch off {
+	case 0:
+		return 0
+	case 4:
+		return 4
+	case 8:
+		return 8
+	case 12:
+		return 16
+	case 16:
+		return 24
+	case 20:
+		return 32
+	case 28:
+		return 48
+	case 36:
+		return 64
+	case 44:
+		return 80
+	case 48:
+		return 84
+	case 52:
+		return 88
+	case 56:
+		return 96
+	case 68:
+		return 120
+	case 80:
+		return 144
+	case 92:
+		return 168
+	case 104:
+		return 192
+	case 108:
+		return 196
+	case 112:
+		return 200
+	case 116:
+		return 204
+	case 120:
+		return 208
+	case 128:
+		return 216
+	case 132:
+		return 224
+	case 140:
+		return 240
+	}
+	panic("reflect offset")
+}
+func (e *emitter) reflectSize() int {
+	if e.layout.Wide() {
+		return 248
+	}
+	return 144
+}
+func (e *emitter) reflectFieldSize() int {
+	if e.layout.Wide() {
+		return 64
+	}
+	return 36
+}
+func (e *emitter) reflectFieldOffset(off int) int {
+	if !e.layout.Wide() {
+		return off
+	}
+	switch off {
+	case 0:
+		return 0
+	case 8:
+		return 16
+	case 12:
+		return 24
+	case 20:
+		return 40
+	case 28:
+		return 56
+	case 32:
+		return 60
+	}
+	panic("reflect field offset")
+}
+func (e *emitter) reflectMethodSize() int {
+	if e.layout.Wide() {
+		return 64
+	}
+	return 40
+}
+func (e *emitter) reflectMethodOffset(off int) int {
+	if !e.layout.Wide() {
+		return off
+	}
+	switch off {
+	case 0:
+		return 0
+	case 8:
+		return 8
+	case 16:
+		return 24
+	case 24:
+		return 40
+	case 28:
+		return 48
+	case 32:
+		return 56
+	}
+	panic("reflect method offset")
 }

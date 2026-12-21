@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"go/types"
 
-	"github.com/go-wyvern/go2wasm/internal/abi"
 	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
@@ -14,7 +13,7 @@ func (e *emitter) makeChan(x *ssa.MakeChan) error {
 	if err := e.checkedCount(x.Size, runtime.FaultMakeChan); err != nil {
 		return err
 	}
-	if abi.Size(x.Type().Underlying().(*types.Chan).Elem()) == 0 {
+	if e.layout.Size(x.Type().Underlying().(*types.Chan).Elem()) == 0 {
 		e.i32(1)
 	} else {
 		e.i32(0)
@@ -26,9 +25,17 @@ func (e *emitter) makeChan(x *ssa.MakeChan) error {
 func (e *emitter) channelBuiltin(name string, ch ssa.Value) error {
 	switch name {
 	case "len":
-		return e.sliceWord(ch, runtime.ChanLen)
+		if err := e.sliceWord(ch, runtime.ChanLen); err != nil {
+			return err
+		}
+		e.widenInt()
+		return nil
 	case "cap":
-		return e.sliceWord(ch, runtime.ChanCap)
+		if err := e.sliceWord(ch, runtime.ChanCap); err != nil {
+			return err
+		}
+		e.widenInt()
+		return nil
 	case "close":
 		if err := e.load(ch); err != nil {
 			return err
@@ -59,7 +66,7 @@ func (e *emitter) communicate(states []*ssa.SelectState, blocking bool) (int, er
 			e.local(wasm.LocalGet, op)
 			e.i32(1)
 			e.Code.Mem(wasm.I32Store, 2, base+runtime.CaseSend)
-			kind, err := representation(s.Send.Type())
+			kind, err := e.representation(s.Send.Type())
 			if err != nil {
 				return 0, err
 			}
@@ -98,7 +105,7 @@ func (e *emitter) received(op int) {
 
 func (e *emitter) receivedValue(op, index int, ch ssa.Value) error {
 	t := ch.Type().Underlying().(*types.Chan).Elem()
-	kind, err := representation(t)
+	kind, err := e.representation(t)
 	if err != nil {
 		return err
 	}
@@ -111,7 +118,7 @@ func (e *emitter) receivedValue(op, index int, ch ssa.Value) error {
 	case *types.Struct, *types.Array:
 		ptr := e.scratch()
 		e.local(wasm.LocalTee, ptr)
-		e.zeroSize = max(e.zeroSize, abi.Size(t), 1)
+		e.zeroSize = max(e.zeroSize, e.layout.Size(t), 1)
 		e.address(e.zeroBase)
 		e.local(wasm.LocalGet, ptr)
 		e.Code.Op(wasm.Select)
@@ -142,6 +149,9 @@ func (e *emitter) selectOp(x *ssa.Select) error {
 	}
 	e.local(wasm.LocalGet, op)
 	e.Code.Mem(wasm.I32Load, 2, runtime.CommIndex)
+	if e.layout.Wide() {
+		e.Code.Op(wasm.I64ExtendI32S)
+	}
 	e.received(op)
 	for i, s := range x.States {
 		if s.Dir == types.RecvOnly {
@@ -208,6 +218,9 @@ func (e *emitter) reflectSelect(cases, blocking ssa.Value) error {
 	e.Code.Op(wasm.End)
 	e.local(wasm.LocalGet, op)
 	e.Code.Mem(wasm.I32Load, 2, runtime.CommIndex)
+	if e.layout.Wide() {
+		e.Code.Op(wasm.I64ExtendI32S)
+	}
 	e.received(op)
 	return nil
 }

@@ -5,14 +5,49 @@ import (
 	"go/token"
 	"go/types"
 
-	"github.com/go-wyvern/go2wasm/internal/abi"
 	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
 )
 
+func isGenericSequence(t types.Type) bool {
+	if _, ok := t.(*types.TypeParam); !ok {
+		return false
+	}
+	r := genericRepresentative(t)
+	if isString(r) {
+		return true
+	}
+	_, ok := r.Underlying().(*types.Slice)
+	return ok
+}
+
 // Word offsets in the in-memory slice header are data=0, len=4, cap=8.
 func (e *emitter) sliceWord(v ssa.Value, offset int) error {
+	if e.layout.Wide() {
+		switch v.Type().Underlying().(type) {
+		case *types.Slice:
+			if offset == 4 {
+				offset = e.layout.LenOffset()
+			} else if offset == 8 {
+				offset = e.layout.CapOffset()
+			}
+		case *types.Basic:
+			if isString(v.Type()) && offset == 4 {
+				offset = e.layout.LenOffset()
+			}
+		case *types.TypeParam:
+			// Generic string and slice headers use the same length/capacity
+			// offsets in both models. The concrete instantiation supplies the
+			// actual data pointer while the generic body keeps a TypeParam.
+			if offset == 4 {
+				offset = e.layout.LenOffset()
+			} else if offset == 8 {
+				offset = e.layout.CapOffset()
+			}
+		}
+	}
+
 	if err := e.load(v); err != nil {
 		return err
 	}
@@ -27,7 +62,7 @@ func (e *emitter) makeSlice(x *ssa.MakeSlice) error {
 	if err := e.checkedCount(x.Cap, runtime.FaultMakeSliceCap); err != nil {
 		return err
 	}
-	e.i32(abi.Size(x.Type().Underlying().(*types.Slice).Elem()))
+	e.i32(e.layout.Size(x.Type().Underlying().(*types.Slice).Elem()))
 	e.helper("makeSlice")
 	return nil
 }
@@ -37,10 +72,15 @@ func (e *emitter) slice(x *ssa.Slice) error {
 		e.local(wasm.LocalGet, e.frame)
 		e.local(wasm.LocalGet, e.locals[x.X])
 		e.Code.Mem(wasm.I32Store, 2, e.tempOffset)
-		for _, offset := range []int{4, 8} {
+		for _, offset := range []int{e.layout.LenOffset(), e.layout.CapOffset()} {
 			e.local(wasm.LocalGet, e.frame)
-			e.i32(int(array.Len()))
-			e.Code.Mem(wasm.I32Store, 2, e.tempOffset+offset)
+			if e.layout.Wide() {
+				e.integer(wasm.I64, array.Len())
+				e.Code.Mem(wasm.I64Store, 3, e.tempOffset+offset)
+			} else {
+				e.i32(int(array.Len()))
+				e.Code.Mem(wasm.I32Store, 2, e.tempOffset+offset)
+			}
 		}
 		e.tempAddress(0)
 		return nil
@@ -98,7 +138,7 @@ func (e *emitter) slice(x *ssa.Slice) error {
 			}
 		}
 	}
-	e.i32(abi.Size(x.Type().Underlying().(*types.Slice).Elem()))
+	e.i32(e.layout.Size(x.Type().Underlying().(*types.Slice).Elem()))
 	e.helper("subSlice")
 	return e.sliceFault(x)
 }
@@ -123,7 +163,8 @@ func (e *emitter) sliceToArray(x *ssa.SliceToArrayPointer) error {
 	if err := e.sliceWord(x.X, 4); err != nil {
 		return err
 	}
-	e.i32(n)
+	e.widenInt()
+	e.goInt(n)
 	e.Code.Op(wasm.Call)
 	e.Code.Index(e.indices[e.panicFn.Pkg.Func("newArrayPanic")])
 	e.Code.Mem(wasm.I32Store, 2, 0)
@@ -155,29 +196,54 @@ func (e *emitter) builtin(name string, args []ssa.Value) error {
 	if isMap(args[0].Type()) {
 		return e.mapBuiltin(name, args)
 	}
-	if name == "len" && isString(args[0].Type()) {
-		return e.sliceWord(args[0], 4)
+	if name == "len" && (isString(args[0].Type()) || isGenericSequence(args[0].Type())) {
+
+		if err := e.sliceWord(args[0], 4); err != nil {
+			return err
+		}
+		e.widenInt()
+		return nil
 	}
 	if name == "min" || name == "max" {
 		return e.minMax(name, args)
 	}
 	t, ok := args[0].Type().Underlying().(*types.Slice)
 	if !ok {
+		if _, generic := args[0].Type().Underlying().(*types.TypeParam); generic && name == "cap" {
+			if err := e.sliceWord(args[0], 8); err != nil {
+				return err
+			}
+			e.widenInt()
+			return nil
+		}
+	}
+	if !ok {
 		return fmt.Errorf("unsupported builtin %s on %s", name, args[0].Type())
 	}
 	switch name {
 	case "len":
-		return e.sliceWord(args[0], 4)
+		if err := e.sliceWord(args[0], 4); err != nil {
+			return err
+		}
+		e.widenInt()
+		return nil
 	case "cap":
-		return e.sliceWord(args[0], 8)
+		if err := e.sliceWord(args[0], 8); err != nil {
+			return err
+		}
+		e.widenInt()
+		return nil
 	case "copy", "append", "clear":
 		for _, v := range args {
 			if err := e.load(v); err != nil {
 				return err
 			}
 		}
-		e.i32(abi.Size(t.Elem()))
+		e.i32(e.layout.Size(t.Elem()))
 		e.helper(name + "Slice")
+		if name == "copy" {
+			e.widenInt()
+		}
 		return nil
 	}
 	return fmt.Errorf("unsupported builtin %s", name)
@@ -187,19 +253,19 @@ func (e *emitter) builtin(name string, args []ssa.Value) error {
 // pointer. Field indices include the path through promoted fields.
 func (e *emitter) unsafeLayout(name string, args []ssa.Value) error {
 	t := args[0].Type().Underlying().(*types.Pointer).Elem()
-	n, err := storageSize(t)
+	n, err := e.storageSize(t)
 	if err != nil {
 		return err
 	}
 	switch name {
 	case "Alignof":
-		n = int(abi.Sizes.Alignof(t))
+		n = int(e.layout.Alignof(t))
 	case "Offsetof":
 		n = 0
 		for _, index := range args[1:] {
 			s := t.Underlying().(*types.Struct)
 			i := int(index.(*ssa.Const).Int64())
-			n += abi.FieldOffset(s, i)
+			n += e.layout.FieldOffset(s, i)
 			t = s.Field(i).Type()
 		}
 	}
@@ -216,7 +282,7 @@ func (e *emitter) unsafeAdd(p, offset ssa.Value) error {
 	if err := e.load(offset); err != nil {
 		return err
 	}
-	if abi.Size(offset.Type()) == 8 {
+	if e.layout.Size(offset.Type()) == 8 {
 		e.Code.Op(wasm.I32WrapI64)
 	}
 	e.Code.Op(wasm.I32Add)
@@ -231,7 +297,7 @@ func (e *emitter) unsafeView(name string, p, length ssa.Value) error {
 	stride := 1
 	badLen, badNil := runtime.FaultUnsafeStringLen, runtime.FaultUnsafeStringNil
 	if name == "Slice" {
-		stride = abi.Size(p.Type().Underlying().(*types.Pointer).Elem())
+		stride = e.layout.Size(p.Type().Underlying().(*types.Pointer).Elem())
 		badLen, badNil = runtime.FaultUnsafeSliceLen, runtime.FaultUnsafeSliceNil
 	}
 	if err := e.checkedCount(length, badLen); err != nil {
@@ -279,7 +345,7 @@ func (e *emitter) boundIndex(v ssa.Value) error {
 	if err := e.load(v); err != nil {
 		return err
 	}
-	if t, _ := scalar(v.Type()); t == wasm.I64 {
+	if t, _ := e.scalar(v.Type()); t == wasm.I64 {
 		e.Code.Op(wasm.I32WrapI64)
 		e.i32(-1)
 		if err := e.load(v); err != nil {
@@ -334,6 +400,7 @@ func (e *emitter) boundsFault(v ssa.Value, indices ...ssa.Value) error {
 	} else if err := loadSize(4); err != nil {
 		return err
 	}
+	e.widenInt()
 	for i := 0; i < 3; i++ {
 		if i >= len(indices) || indices[i] == nil {
 			if i == 1 && len(indices) > 1 {
@@ -354,7 +421,7 @@ func (e *emitter) boundsFault(v ssa.Value, indices ...ssa.Value) error {
 		if signed {
 			flags |= 8 << i
 		}
-		if bt, _ := scalar(b.Type()); bt == wasm.I32 {
+		if bt, _ := e.scalar(b.Type()); bt == wasm.I32 {
 			if signed {
 				e.Code.Op(wasm.I64ExtendI32S)
 			} else {
@@ -362,7 +429,7 @@ func (e *emitter) boundsFault(v ssa.Value, indices ...ssa.Value) error {
 			}
 		}
 	}
-	e.i32(flags)
+	e.goInt(flags)
 	e.Code.Op(wasm.Call)
 	e.Code.Index(e.indices[e.panicFn.Pkg.Func("newBoundsPanic")])
 	e.Code.Mem(wasm.I32Store, 2, 0)
@@ -512,7 +579,7 @@ func (e *emitter) matchSliceTemp(a *ssa.Alloc, rest []ssa.Instruction) {
 		return
 	}
 	array := a.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Array)
-	size := abi.Size(array)
+	size := e.layout.Size(array)
 	if size <= 0 || size > maxTempBytes {
 		return
 	}
@@ -531,7 +598,7 @@ func (e *emitter) matchSliceTemp(a *ssa.Alloc, rest []ssa.Instruction) {
 		}
 	}
 	e.sliceTemps[a], e.sliceTemps[s], e.sliceTemps[call] = array, array, array
-	e.tempSize = max(e.tempSize, 12+(size+3)&^3)
+	e.tempSize = max(e.tempSize, e.layout.SliceSize()+(size+3)&^3)
 }
 
 func (e *emitter) tempAddress(off int) {

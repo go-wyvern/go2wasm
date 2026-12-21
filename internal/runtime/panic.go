@@ -89,6 +89,8 @@ func faultMessage(code int) errorString {
 		return "close of closed channel"
 	case faultShift:
 		return prefix + "negative shift amount"
+	case faultBubbleChannel:
+		return "synctest: channel operation from outside its bubble"
 	default:
 		return prefix + "invalid memory address or nil pointer dereference"
 	}

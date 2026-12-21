@@ -9,6 +9,7 @@ package httptest
 import "bufio"
 import "bytes"
 import "context"
+import "crypto/tls"
 import "fmt"
 import "io"
 import "net/http"
@@ -60,6 +61,14 @@ func NewRequestWithContext(ctx context.Context, method, target string, body io.R
 
 	if req.Host == "" {
 		req.Host = "example.com"
+	}
+
+	if strings.HasPrefix(target, "https://") {
+		req.TLS = &tls.ConnectionState{
+			Version:           tls.VersionTLS12,
+			HandshakeComplete: true,
+			ServerName:        req.Host,
+		}
 	}
 
 	return req

@@ -26,7 +26,16 @@ func makeChan(capacity, empty uint32) uint32 {
 	c := alloc(size)
 	store(c+ChanCap, capacity)
 	store(c+chanEmpty, empty)
+	store(c+channelBubble, currentBubble())
 	return c
+}
+
+func channelAllowed(c uint32) bool {
+	if bubble := load(c + channelBubble); bubble != 0 && bubble != currentBubble() {
+		store(fault, faultBubbleChannel)
+		return false
+	}
+	return true
 }
 
 // One record holds a whole operation, even for a multi-way select.
@@ -172,6 +181,9 @@ func closeChan(c uint32) {
 		store(fault, faultCloseNil)
 		return
 	}
+	if !channelAllowed(c) {
+		return
+	}
 	if load(c+chanClosed) != 0 {
 		store(fault, faultCloseClosed)
 		return
@@ -247,6 +259,11 @@ func tryRecv(c, node uint32) bool {
 
 func selectCases(op, blocking uint32) {
 	n := load(op + CommCount)
+	for i := uint32(0); i < n; i++ {
+		if c := load(caseAt(op, i) + CaseChannel); c != 0 && !channelAllowed(c) {
+			return
+		}
+	}
 	store(op+CommIndex, ^uint32(0)) // default
 	shuffle(op, n)
 	for i := uint32(0); i < n; i++ {
@@ -285,9 +302,10 @@ func selectCases(op, blocking uint32) {
 	}
 	// A synchronous caller must finish now. The shadow frame roots the
 	// result even if the peer unlinks it and triggers GC before returning.
-	queue := ownerQueue()
+	nextReady := uint32(0)
 	for load(op+CommStatus) == commPending {
-		if !runReady(queue) {
+		nextReady = runReadyShared(nextReady)
+		if nextReady == 0 {
 			trap() // deadlock: synchronous entries cannot await external events
 		}
 	}
@@ -342,7 +360,7 @@ func communicate(op, blocking uint32) uint32 {
 		store(Phase, 0)
 	} else {
 		selectCases(op, blocking)
-		if load(Phase) != Yielding && load(op+CommStatus) != commPanic {
+		if load(fault) == 0 && load(Phase) != Yielding && load(op+CommStatus) != commPanic {
 			channelTick(op)
 		}
 		if op < load(heapBase) {

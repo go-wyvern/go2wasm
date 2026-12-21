@@ -54,6 +54,31 @@ func TestScalarModule(t *testing.T) {
 	}
 }
 
+func TestImportedFunctionExportAlias(t *testing.T) {
+	ctx := t.Context()
+	rt := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfigInterpreter())
+	defer rt.Close(ctx)
+	_, err := rt.NewHostModuleBuilder("service").NewFunctionBuilder().
+		WithFunc(func(value uint32) uint32 { return value + 1 }).Export("original").Instantiate(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	module, err := rt.Instantiate(ctx, Encode(Module{Imports: []Function{{
+		Module: "service", Export: "original", ReExport: true, ReExportName: "$1",
+		Params: []byte{I32}, Results: []byte{I32},
+	}}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := module.ExportedFunction("$1").Call(ctx, 41)
+	if err != nil || len(result) != 1 || result[0] != 42 {
+		t.Fatalf("aliased import = %v, %v", result, err)
+	}
+	if module.ExportedFunction("original") != nil {
+		t.Fatal("service name leaked as a second public export")
+	}
+}
+
 func TestMemoryAndStart(t *testing.T) {
 	// Initialize two words in the start function, then use the exported
 	// function to read one. Offset 128 exercises a multi-byte memarg.

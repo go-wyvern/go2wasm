@@ -16,10 +16,28 @@ func init() { *(*uint32)(unsafe.Pointer(uintptr(228))) = 0x54494d45 }
 // Unix epoch unless its embedder sets a different origin. A single clock
 // serves the host and guests, advancing cooperatively at timer deadlines.
 func clock() *int64 {
+	if bubble := runtime.BubbleClock(); bubble != nil {
+		return (*int64)(bubble)
+	}
 	return (*int64)(unsafe.Pointer(uintptr(232)))
 }
 
-func Now() Time { return Unix(0, *clock()) }
+// wallNow is replaced with a system-clock import only when WallClock is
+// requested. Raw Wasm and the default compiler keep the virtual fallback.
+func wallNow() int64 { return *clock() }
+
+func Now() Time {
+	if runtime.CurrentBubble() != 0 {
+		return Unix(0, *clock())
+	}
+	now := wallNow()
+	if *clock() > now {
+		now = *clock()
+	} else {
+		*clock() = now
+	}
+	return Unix(0, now)
+}
 
 func Since(t Time) Duration { return Now().Sub(t) }
 func Until(t Time) Duration { return t.Sub(Now()) }
@@ -38,13 +56,57 @@ type alarm struct {
 	ch     chan Time
 	f      func()
 	next   *alarm
+	queue  *alarmQueue
 }
 
-var first *alarm
-var running bool
+type alarmQueue struct {
+	first   *alarm
+	running bool
+	bubble  uintptr
+}
+
+var defaultQueue alarmQueue
+var bubbleQueues map[uintptr]*alarmQueue
+
+func timerQueue() *alarmQueue {
+	bubble := runtime.CurrentBubble()
+	if bubble == 0 {
+		return &defaultQueue
+	}
+	if bubbleQueues == nil {
+		bubbleQueues = make(map[uintptr]*alarmQueue)
+	}
+	q := bubbleQueues[bubble]
+	if q == nil {
+		q = &alarmQueue{bubble: bubble}
+		bubbleQueues[bubble] = q
+	}
+	return q
+}
+
+func (q *alarmQueue) clock() *int64 {
+	if q.bubble != 0 {
+		return (*int64)(unsafe.Pointer(q.bubble))
+	}
+	return (*int64)(unsafe.Pointer(uintptr(232)))
+}
+
+func (a *alarm) checkBubble() {
+	if a.queue.bubble != 0 && a.queue.bubble != runtime.CurrentBubble() {
+		panic("time: timer operation from outside its bubble")
+	}
+}
+
+// ReleaseBubble is called after a synctest root and all its goroutines have
+// exited. Timer values kept by the caller retain their original association.
+func ReleaseBubble(bubble uintptr) {
+	delete(bubbleQueues, bubble)
+}
 
 func (a *alarm) schedule(d Duration) {
-	now := *clock()
+	a.checkBubble()
+	q := a.queue
+	now := *q.clock()
 	if d <= 0 && a.ch != nil {
 		a.ch <- Unix(0, now)
 		return
@@ -56,20 +118,26 @@ func (a *alarm) schedule(d Duration) {
 			a.when = 1<<63 - 1
 		}
 	}
-	p := &first
+	p := &q.first
 	for *p != nil && (*p).when <= a.when {
 		p = &(*p).next
 	}
 	a.next, *p = *p, a
-	if !running {
-		running = true
-		go deliver()
+	if !q.running {
+		q.running = true
+		var bubble uintptr
+		if q.bubble == 0 {
+			bubble = runtime.LeaveBubble()
+		}
+		go q.deliver()
+		runtime.RestoreBubble(bubble)
 	}
 }
 
 func (a *alarm) cancel() bool {
+	a.checkBubble()
 	active := false
-	for p := &first; *p != nil; p = &(*p).next {
+	for p := &a.queue.first; *p != nil; p = &(*p).next {
 		if *p == a {
 			*p, a.next = a.next, nil
 			active = true
@@ -84,14 +152,29 @@ func (a *alarm) cancel() bool {
 	return active
 }
 
-func deliver() {
-	for first != nil {
+func (q *alarmQueue) deliver() {
+	if q.bubble != 0 {
+		runtime.BubbleTimerTask()
+	}
+	for q.first != nil {
+		if q.bubble != 0 {
+			next := q.first
+			for next != nil && len(next.ch) != 0 {
+				next = next.next
+			}
+			due := next != nil && next.when <= *q.clock()
+			runtime.BubbleTimerReady(due)
+			if runtime.BubbleFinished() && !due {
+				q.first = nil
+				break
+			}
+		}
 		// Other ready goroutines can install earlier deadlines or cancel
 		// this one before the virtual clock advances.
 		runtime.Gosched()
 		// Pending ticks stay readable. Skip full ticker channels so a
 		// long Sleep need not simulate every intervening dropped tick.
-		p := &first
+		p := &q.first
 		for *p != nil && len((*p).ch) != 0 {
 			p = &(*p).next
 		}
@@ -99,16 +182,19 @@ func deliver() {
 		if a == nil {
 			continue
 		}
+		if q.bubble != 0 && a.when > *q.clock() && !runtime.BubbleCanAdvance() {
+			continue
+		}
 		*p, a.next = a.next, nil
 		when := a.when
-		if *clock() < when {
-			*clock() = when
+		if *q.clock() < when {
+			*q.clock() = when
 		}
 		if a.period > 0 {
 			// Coalesce overdue ticks while preserving the original phase.
-			missed := uint64(*clock()) - uint64(when)
+			missed := uint64(*q.clock()) - uint64(when)
 			late := Duration(missed % uint64(a.period))
-			when = *clock() - int64(late)
+			when = *q.clock() - int64(late)
 			a.schedule(a.period - late)
 		}
 		if a.ch == nil {
@@ -121,7 +207,7 @@ func deliver() {
 			}
 		}
 	}
-	running = false
+	q.running = false
 }
 
 type Timer struct {
@@ -130,7 +216,7 @@ type Timer struct {
 }
 
 func NewTimer(d Duration) *Timer {
-	a := &alarm{ch: make(chan Time, 1)}
+	a := &alarm{ch: make(chan Time, 1), queue: timerQueue()}
 	a.schedule(d)
 	return &Timer{C: a.ch, a: a}
 }
@@ -138,7 +224,7 @@ func NewTimer(d Duration) *Timer {
 func After(d Duration) <-chan Time { return NewTimer(d).C }
 
 func AfterFunc(d Duration, f func()) *Timer {
-	a := &alarm{f: f}
+	a := &alarm{f: f, queue: timerQueue()}
 	a.schedule(d)
 	return &Timer{a: a}
 }
@@ -168,7 +254,7 @@ func NewTicker(d Duration) *Ticker {
 	if d <= 0 {
 		panic("non-positive interval for NewTicker")
 	}
-	a := &alarm{ch: make(chan Time, 1), period: d}
+	a := &alarm{ch: make(chan Time, 1), period: d, queue: timerQueue()}
 	a.schedule(d)
 	return &Ticker{C: a.ch, a: a}
 }

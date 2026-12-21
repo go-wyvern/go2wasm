@@ -5,17 +5,22 @@
 // See internal/stdlib/LICENSE.go.txt and LICENSE.math.txt for license terms.
 package rand
 
+import "crypto/internal/fips140/drbg"
 import "crypto/internal/randutil"
-import "crypto/internal/sysrand"
 import "internal/godebug"
 import "io"
 
 // rand.go
-type reader struct{}
+type reader struct{ drbg.DefaultReader }
 
-func (reader) Read(b []byte) (int, error) { sysrand.Read(b); return len(b), nil }
+func (reader) Read(b []byte) (int, error) { drbg.Read(b); return len(b), nil }
 
 var Reader io.Reader = reader{}
+
+func SetTestingReader(r io.Reader) {
+	drbg.SetTestingReader(r)
+}
+
 var cryptocustomrand = godebug.New("cryptocustomrand")
 
 func CustomReader(r io.Reader) io.Reader {
@@ -29,6 +34,6 @@ func CustomReader(r io.Reader) io.Reader {
 	return Reader
 }
 func IsDefaultReader(r io.Reader) bool {
-	_, ok := r.(reader)
+	_, ok := r.(drbg.DefaultReader)
 	return ok
 }

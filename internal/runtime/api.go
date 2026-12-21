@@ -394,7 +394,9 @@ func runFinalizers() {
 			f := *link
 			*link = f.next
 			table.count--
+			bubble := LeaveBubble()
 			go f.fn(f.ready)
+			RestoreBubble(bubble)
 			if word(104) == 0 {
 				Gosched()
 			}
@@ -457,11 +459,61 @@ func runCleanups() {
 		}
 		f := *link
 		*link = f.next
+		bubble := LeaveBubble()
 		go f.call()
+		RestoreBubble(bubble)
 		if word(104) == 0 {
 			Gosched()
 		}
 	}
+}
+
+// Weak records contain only complemented words. The registry must not keep
+// either its records or their subjects alive; a weak.Pointer owns the record
+// through its ordinary unsafe.Pointer handle. Holding a dead record preserves
+// identity even if the subject address is allocated to another object later.
+type weakRecord struct {
+	next   uintptr
+	target uintptr
+}
+
+func RegisterWeakPointer(ptr unsafe.Pointer) unsafe.Pointer {
+	if ptr == nil {
+		return nil
+	}
+	if word(weakHead)&1 == 0 {
+		panic("weak: host runtime does not support weak pointers")
+	}
+	encoded := ^uintptr(ptr)
+	for r := (*weakRecord)(unsafe.Pointer(uintptr(word(weakHead) &^ 7))); r != nil; r = (*weakRecord)(unsafe.Pointer(^r.next)) {
+		if r.target == encoded {
+			KeepAlive(ptr)
+			return unsafe.Pointer(r)
+		}
+	}
+	// Allocate before reading the current registry head. Allocation may
+	// collect and unlink unused records, so an earlier encoded head could
+	// become stale before this record is published.
+	r := new(weakRecord)
+	r.next = ^uintptr(word(weakHead) &^ 7)
+	r.target = encoded
+	*(*uint32)(unsafe.Pointer(uintptr(weakHead))) = uint32(uintptr(unsafe.Pointer(r))) | word(weakHead)&7
+	KeepAlive(ptr)
+	return unsafe.Pointer(r)
+}
+
+func MakeStrongFromWeak(handle unsafe.Pointer) unsafe.Pointer {
+	if handle == nil {
+		return nil
+	}
+	if word(weakHead)&1 == 0 {
+		panic("weak: host runtime does not support weak pointers")
+	}
+	target := (*weakRecord)(handle).target
+	if target == 0 {
+		return nil
+	}
+	return unsafe.Pointer(^target)
 }
 
 // Collection is a scheduler safe point. Give runnable goroutines a turn

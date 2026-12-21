@@ -78,7 +78,7 @@ func (e *emitter) complexBuiltin(name string, args []ssa.Value) error {
 	case "imag":
 		return e.component(args[0], 1)
 	case "complex":
-		k, err := scalar(args[0].Type())
+		k, err := e.scalar(args[0].Type())
 		if err != nil {
 			return err
 		}

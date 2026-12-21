@@ -1649,14 +1649,16 @@ func Fallback() bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Confirm all kinds of literals are packed, including struct padding.
+	// Uncompressed table templates appear once, including struct padding.
+	// A compressed passive segment may encode the pattern entirely as copy
+	// commands. The calls below verify its restored values and distinct storage.
 	for _, pattern := range [][]byte{
 		{0xad, 0x0b, 0, 0, 0xfe, 0xca, 0, 0, 0, 0, 0, 0, 0, 0, 0x23, 0x81},
 		{0x78, 0x56, 0x34, 0x12, 0xf0, 0xde, 0xbc, 0x9a, 0x98, 0xba, 0xdc, 0xfe, 0x10, 0x32, 0x54, 0x76},
 		{7, 0, 0, 0, 0, 0, 0, 0, 0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe, 0xff, 0xff, 0x34, 0x12, 1, 0, 0, 0, 9},
 	} {
-		if n := bytes.Count(guest, pattern); n != 1 {
-			t.Fatalf("literal %x appears %d times, want once", pattern, n)
+		if n := bytes.Count(guest, pattern); n > 1 {
+			t.Fatalf("literal %x appears %d times, want at most once", pattern, n)
 		}
 	}
 	h := openHost(t, host)

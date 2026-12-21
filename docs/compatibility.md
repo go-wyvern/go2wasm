@@ -22,7 +22,7 @@ go run ./cmd/go2wasm run -func Score score.wasm 0
 
 | Area | What to expect |
 | --- | --- |
-| Target | `int`, `uint` and pointers occupy 32 bits. `int64` and `uint64` retain 64 bits. Standalone linear memory can grow to 1 GiB. A host and its guests share 256 MiB. The shadow stack reserves 256 KiB by default or 1 MiB for directly recursive standalone entry packages. The engine has a separate call stack limit. |
+| Target | `int`, `uint` and pointers occupy 32 bits. `int64` and `uint64` retain 64 bits. Standalone linear memory can grow to 1 GiB. A host and its guests share 256 MiB by default; `Engine.MaxMemoryPages` can raise the shared maximum to 1 GiB. The shadow stack reserves 256 KiB by default or 1 MiB for directly recursive standalone entry packages. The engine has a separate call stack limit. |
 | Types | Concrete generic instantiations work. Host exports need concrete signatures. Reflection depends on the type information emitted with each module. Assembly and cgo are unavailable. |
 | `unsafe` | Layout, pointer arithmetic, slice and string views use wasm32 offsets. Keep backing objects alive. Only link trusted code. Invalid pointers can overwrite the shared runtime. |
 | Tasks | `sync`, `sync/atomic` and channels use the cooperative scheduler in one instance. Atomics do not synchronize separate Workers. `GOMAXPROCS` and `NumCPU` report one. |

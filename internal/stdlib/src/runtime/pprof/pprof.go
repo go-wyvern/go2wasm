@@ -17,6 +17,13 @@ type Profile struct{ name string }
 
 var goroutine = &Profile{"goroutine"}
 
+// StartCPUProfile reports that this cooperative runtime has no asynchronous
+// stack sampler. Callers can still serve the supported profiles and user trace
+// annotations without silently producing a native CPU profile.
+func StartCPUProfile(w io.Writer) error { return errors.ErrUnsupported }
+
+func StopCPUProfile() {}
+
 func Profiles() []*Profile { return []*Profile{goroutine} }
 func Lookup(name string) *Profile {
 	if name == goroutine.name {

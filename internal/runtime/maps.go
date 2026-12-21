@@ -223,7 +223,7 @@ func mapWalk(kind, a, b uint32, hashing bool) (uint32, bool) {
 			return 0, compareString(a, b) == 0
 		}
 		h := uint32(2166136261)
-		p, n := load(a), load(a+4)
+		p, n := load(a), load(a+valueLenOffset)
 		for i := uint32(0); i < n; i++ {
 			h = mapMix(h, loadByte(p+i))
 		}

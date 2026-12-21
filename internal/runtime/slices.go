@@ -24,7 +24,7 @@ func nonnull(p uint32) uint32 {
 }
 
 func index(base, length, i, stride uint32) uint32 {
-	if i >= length {
+	if i >= length || base > heapMax || stride != 0 && i > (heapMax-base)/stride {
 		store(fault, faultBounds)
 		return 0
 	}
@@ -41,15 +41,15 @@ func snapshot(p, size uint32) uint32 {
 // address zero, whose first three words are reserved and always zero.
 func header(p, base, length, capacity uint32) uint32 {
 	store(p, base)
-	store(p+4, length)
-	store(p+8, capacity)
+	store(p+valueLenOffset, length)
+	store(p+valueCapOffset, capacity)
 	return p
 }
 
 func makeSlice(length, capacity, stride uint32) uint32 {
 	limit := uint32(0x7fffffff)
 	if stride != 0 {
-		limit = (heapMax - heapHeader - 16) / stride
+		limit = (heapMax - heapHeader - valueSliceData) / stride
 	}
 	if length > limit {
 		store(fault, faultMakeSlice)
@@ -65,8 +65,8 @@ func makeSlice(length, capacity, stride uint32) uint32 {
 	if size == 0 {
 		size = 8
 	}
-	p := alloc(16 + size)
-	return header(p, p+16, length, capacity)
+	p := alloc(valueSliceData + size)
+	return header(p, p+valueSliceData, length, capacity)
 }
 
 func subSlice(base, capacity, lo, hi, max, stride uint32) uint32 {
@@ -80,11 +80,11 @@ func subSlice(base, capacity, lo, hi, max, stride uint32) uint32 {
 	if lo != max {
 		base += lo * stride
 	}
-	return header(alloc(12), base, hi-lo, max-lo)
+	return header(alloc(valueSliceBytes), base, hi-lo, max-lo)
 }
 
 func asArray(s, length uint32) uint32 {
-	if load(s+4) < length {
+	if load(s+valueLenOffset) < length {
 		store(fault, faultSlice)
 		return 0
 	}
@@ -92,21 +92,21 @@ func asArray(s, length uint32) uint32 {
 }
 
 func copySlice(dst, src, stride uint32) uint32 {
-	n := load(dst + 4)
-	if load(src+4) < n {
-		n = load(src + 4)
+	n := load(dst + valueLenOffset)
+	if load(src+valueLenOffset) < n {
+		n = load(src + valueLenOffset)
 	}
 	move(load(dst), load(src), n*stride)
 	return n
 }
 
 func clearSlice(dst, stride uint32) {
-	zero(load(dst), load(dst+4)*stride)
+	zero(load(dst), load(dst+valueLenOffset)*stride)
 }
 
 func appendSlice(dst, src, stride uint32) uint32 {
-	n := load(dst + 4)
-	add := load(src + 4)
+	n := load(dst + valueLenOffset)
+	add := load(src + valueLenOffset)
 	if add == 0 {
 		return dst
 	}
@@ -114,10 +114,10 @@ func appendSlice(dst, src, stride uint32) uint32 {
 		store(fault, faultMakeSlice)
 		return 0
 	}
-	capacity := load(dst + 8)
+	capacity := load(dst + valueCapOffset)
 	var out uint32
 	if n+add <= capacity {
-		out = header(alloc(12), load(dst), n+add, capacity)
+		out = header(alloc(valueSliceBytes), load(dst), n+add, capacity)
 	} else {
 		capacity *= 2
 		if capacity < n+add || capacity > 0x7fffffff {

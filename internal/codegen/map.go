@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"go/types"
 
-	"github.com/go-wyvern/go2wasm/internal/abi"
 	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
@@ -14,22 +13,39 @@ import (
 func (e *emitter) makeMap(x *ssa.MakeMap) error {
 	if x.Reserve == nil {
 		e.i32(0)
-	} else {
-		if err := e.load(x.Reserve); err != nil {
-			return err
-		}
-		if abi.Size(x.Reserve.Type()) == 8 {
-			e.Code.Op(wasm.I32WrapI64)
-		}
+	} else if err := e.mapHint(x.Reserve); err != nil {
+		return err
 	}
 	e.helper("makeMap")
+	return nil
+}
+
+// The map capacity hint does not limit its eventual size. Match makeMap's
+// handling of negative and unrepresentable hints without wrapping a wide
+// integer into a small, unrelated allocation request.
+func (e *emitter) mapHint(v ssa.Value) error {
+	if err := e.load(v); err != nil {
+		return err
+	}
+	if kind, err := e.scalar(v.Type()); err != nil {
+		return err
+	} else if kind == wasm.I64 {
+		e.integer(wasm.I64, 1<<32-1)
+		e.Code.Op(wasm.I64GtU, wasm.If, wasm.I32)
+		e.i32(-1)
+		e.Code.Op(wasm.Else)
+		if err := e.load(v); err != nil {
+			return err
+		}
+		e.Code.Op(wasm.I32WrapI64, wasm.End)
+	}
 	return nil
 }
 
 // A scalar kind fits in one immediate. For composite keys pass a pointer to
 // a static layout shared by hashing and equality, including boxed values.
 func (e *emitter) mapKeyKind(t types.Type) error {
-	kind, data, err := keyLayout(t)
+	kind, data, err := e.keyLayout(t)
 	if err != nil {
 		return err
 	}
@@ -41,7 +57,7 @@ func (e *emitter) mapKeyKind(t types.Type) error {
 	return nil
 }
 
-func keyLayout(t types.Type) (int, []byte, error) {
+func (p *program) keyLayout(t types.Type) (int, []byte, error) {
 	type field struct {
 		offset, count, stride int
 		typ                   types.Type
@@ -61,7 +77,7 @@ func keyLayout(t types.Type) (int, []byte, error) {
 		case types.Float64:
 			return runtime.MapF64, nil, nil
 		}
-		switch abi.Size(t) {
+		switch p.layout.Size(t) {
 		case 1:
 			return runtime.MapByte, nil, nil
 		case 2:
@@ -79,12 +95,12 @@ func keyLayout(t types.Type) (int, []byte, error) {
 	case *types.Struct:
 		for i := range u.NumFields() {
 			if f := u.Field(i); f.Name() != "_" {
-				fields = append(fields, field{abi.FieldOffset(u, i), 1, 0, f.Type()})
+				fields = append(fields, field{p.layout.FieldOffset(u, i), 1, 0, f.Type()})
 			}
 		}
 	case *types.Array:
-		if abi.Size(t) != 0 {
-			fields = append(fields, field{0, int(u.Len()), abi.Size(u.Elem()), u.Elem()})
+		if p.layout.Size(t) != 0 {
+			fields = append(fields, field{0, int(u.Len()), p.layout.Size(u.Elem()), u.Elem()})
 		}
 	default:
 		return 0, nil, fmt.Errorf("unsupported map key %s", t)
@@ -94,7 +110,7 @@ func keyLayout(t types.Type) (int, []byte, error) {
 	layout := make([]byte, 4+16*len(fields))
 	binary.LittleEndian.PutUint32(layout, uint32(len(fields)))
 	for i, f := range fields {
-		kind, sub, err := keyLayout(f.typ)
+		kind, sub, err := p.keyLayout(f.typ)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -112,7 +128,7 @@ func keyLayout(t types.Type) (int, []byte, error) {
 // The runtime compares the key by address. Put the SSA slot in a temporary
 // shadow frame so insertion and growth can collect without losing the key.
 func (e *emitter) mapSlot(m, key ssa.Value, op int) error {
-	kind, err := representation(key.Type())
+	kind, err := e.representation(key.Type())
 	if err != nil {
 		return err
 	}
@@ -148,7 +164,7 @@ func (e *emitter) mapUpdate(x *ssa.MapUpdate) error {
 	if err := e.load(x.Value); err != nil {
 		return err
 	}
-	kind, err := representation(x.Value.Type())
+	kind, err := e.representation(x.Value.Type())
 	if err != nil {
 		return err
 	}
@@ -158,7 +174,7 @@ func (e *emitter) mapUpdate(x *ssa.MapUpdate) error {
 }
 
 func (e *emitter) mapRead(entry, offset int, t types.Type) error {
-	kind, err := representation(t)
+	kind, err := e.representation(t)
 	if err != nil {
 		return err
 	}
@@ -212,6 +228,7 @@ func (e *emitter) mapBuiltin(name string, args []ssa.Value) error {
 	switch name {
 	case "len":
 		e.Code.Mem(wasm.I32Load, 2, 0)
+		e.widenInt()
 	case "clear":
 		e.helper("clearMap")
 	default:
@@ -229,16 +246,20 @@ func (e *emitter) mapRange(x *ssa.Range) error {
 }
 
 // SSA records an omitted range key or value as an invalid type. These
-// unused results still need locals; the string iterator always returns
-// two i32s and mapRead emits an i32 placeholder for unused components.
+// unused results still need locals. String iteration returns an int key and
+// a rune value; mapRead emits an i32 placeholder for unused components.
 func nextTuple(x *ssa.Next) *types.Tuple {
 	tuple := x.Type().(*types.Tuple)
 	k, v := tuple.At(1), tuple.At(2)
 	if k.Type() == types.Typ[types.Invalid] {
-		k = types.NewVar(k.Pos(), k.Pkg(), k.Name(), types.Typ[types.Int])
+		t := types.Typ[types.Uint32]
+		if x.IsString {
+			t = types.Typ[types.Int]
+		}
+		k = types.NewVar(k.Pos(), k.Pkg(), k.Name(), t)
 	}
 	if v.Type() == types.Typ[types.Invalid] {
-		v = types.NewVar(v.Pos(), v.Pkg(), v.Name(), types.Typ[types.Int])
+		v = types.NewVar(v.Pos(), v.Pkg(), v.Name(), types.Typ[types.Int32])
 	}
 	return types.NewTuple(tuple.At(0), k, v)
 }

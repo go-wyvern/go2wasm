@@ -7,9 +7,9 @@
 // See internal/stdlib/LICENSE.go.txt and LICENSE.math.txt for license terms.
 package rand
 
+import "crypto/internal/fips140/drbg"
 import "crypto/internal/fips140only"
 import "crypto/internal/rand"
-import "crypto/internal/sysrand"
 import "errors"
 import "io"
 import "math/big"
@@ -22,7 +22,7 @@ func fatal(msg string) { println(msg); runtime.Breakpoint() }
 func Read(b []byte) (n int, err error) {
 
 	if rand.IsDefaultReader(Reader) {
-		sysrand.Read(b)
+		drbg.Read(b)
 	} else {
 		bb := make([]byte, len(b))
 		_, err = io.ReadFull(Reader, bb)

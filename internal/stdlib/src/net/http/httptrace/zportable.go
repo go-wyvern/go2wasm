@@ -6,6 +6,7 @@
 package httptrace
 
 import "context"
+import "crypto/tls"
 import "internal/nettrace"
 import "net"
 import "net/textproto"
@@ -75,6 +76,10 @@ type ClientTrace struct {
 	ConnectStart func(network, addr string)
 
 	ConnectDone func(network, addr string, err error)
+
+	TLSHandshakeStart func()
+
+	TLSHandshakeDone func(tls.ConnectionState, error)
 
 	WroteHeaderField func(key string, value []string)
 

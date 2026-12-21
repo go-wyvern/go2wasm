@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/go-wyvern/go2wasm/internal/runtime"
@@ -36,7 +37,13 @@ func (p *program) prepareTrace(funcs []*ssa.Function) []*ssa.Function {
 				p.exports[entry] = "main"
 				funcs = append(funcs, entry)
 			}
-			p.trace = makeTrace(funcs)
+			traceFuncs := funcs
+			if p.guest && len(p.sharedRuntimeFunctions) != 0 && p.panicFn != nil {
+				// The panic helper executes in the host, while the explicit
+				// fault frame retains its source identity in this module.
+				traceFuncs = append(slices.Clone(funcs), p.panicFn)
+			}
+			p.trace = makeTrace(traceFuncs)
 			e := emitter{program: p}
 			p.trace.address = e.literal(p.trace.data)
 			break
@@ -130,6 +137,9 @@ func makeTrace(funcs []*ssa.Function) *traceInfo {
 				if !ins.Pos().IsValid() {
 					continue
 				}
+				if tracePureScalar(ins) {
+					continue
+				}
 				switch ins.(type) {
 				case *ssa.Alloc, *ssa.MakeSlice, *ssa.MakeMap, *ssa.MakeChan, *ssa.Call, *ssa.Send, *ssa.Panic, *ssa.Store, *ssa.FieldAddr, *ssa.Index, *ssa.IndexAddr, *ssa.Lookup, *ssa.MapUpdate, *ssa.SliceToArrayPointer, *ssa.UnOp, *ssa.BinOp, *ssa.Slice, *ssa.TypeAssert:
 					t.sites[ins] = add(ins.Pos())
@@ -159,6 +169,31 @@ func makeTrace(funcs []*ssa.Function) *traceInfo {
 	return t
 }
 
+// A stack can only be inspected at calls, allocations and faults. Plain
+// scalar arithmetic has none of these effects, including float NaNs. Keep
+// divide, shifts, memory operations, strings and interface comparisons at
+// their exact source position because they can fault or allocate.
+func tracePureScalar(ins ssa.Instruction) bool {
+	scalar := func(t types.Type) bool {
+		b, ok := t.Underlying().(*types.Basic)
+		return ok && b.Info()&(types.IsBoolean|types.IsInteger|types.IsFloat) != 0
+	}
+	switch x := ins.(type) {
+	case *ssa.BinOp:
+		if !scalar(x.X.Type()) || !scalar(x.Y.Type()) {
+			return false
+		}
+		switch x.Op {
+		case token.ADD, token.SUB, token.MUL, token.AND, token.OR, token.XOR, token.AND_NOT,
+			token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
+			return true
+		}
+	case *ssa.UnOp:
+		return scalar(x.X.Type()) && (x.Op == token.SUB || x.Op == token.XOR || x.Op == token.NOT)
+	}
+	return false
+}
+
 // Trace records occupy three extra words at the end of an existing shadow
 // frame. Suspended tasks rebuild their frames on resume, as for other roots.
 func (e *emitter) enterTrace(pc int) {
@@ -177,6 +212,10 @@ func (e *emitter) enterTrace(pc int) {
 	e.Code.Mem(wasm.I32Store, 2, len(e.roots)*4+8)
 }
 func (e *emitter) tracePC(pc int) {
+	if e.tracedPC == pc {
+		return
+	}
+	e.tracedPC = pc
 	e.local(wasm.LocalGet, e.frame)
 	e.integer(wasm.I32, runtime.Named|int64(pc))
 	e.Code.Mem(wasm.I32Store, 2, len(e.roots)*4+4)

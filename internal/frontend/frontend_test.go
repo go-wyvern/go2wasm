@@ -1,6 +1,9 @@
 package frontend
 
 import (
+	"go/constant"
+	"go/token"
+	"go/types"
 	"strings"
 	"testing"
 
@@ -92,10 +95,124 @@ func TestHostDeclarationErrors(t *testing.T) {
 			t.Errorf("type %s: got %v", typ, err)
 		}
 	}
-	for _, decl := range []string{"package wrong", "package host; var X int", "package host; func X() {}", "package host; func X(Missing)"} {
+	for _, decl := range []string{"package wrong", "package host; var hidden int", "package host; var X = 1", "package host; const hidden = 1", "package host; func X() {}", "package host; func X(Missing)"} {
 		if _, err := BuildGuest(map[string][]byte{"guest.go": []byte("package guest")}, decl); err == nil {
 			t.Errorf("accepted %s", decl)
 		}
+	}
+}
+
+func TestHostConstants(t *testing.T) {
+	const src = `package library
+type mode uint8
+type Label string
+const (
+    hidden = 99
+    Enabled = true
+    Text = "hello\x00世界"
+    Integer = 1 << 100
+    Rune = '世'
+    NegativeRune = '\x00' - 1
+    Floating = 1.0
+    Fraction = 1.0 / 3
+    Huge = 1e1000
+    Tiny = 1e-1000
+    Imaginary = 2i / 3
+    Complex = (1.0 / 3) + (2i / 7)
+    Unsigned uint64 = 1<<64 - 1
+    Signed int64 = -1 << 63
+    Float32 float32 = 1.0 / 3
+    Float64 float64 = 1.0 / 7
+    Complex64 complex64 = 1.0/3 + 2i/7
+    Complex128 complex128 = 1.0/3 + 2i/7
+    Selected mode = 7
+    Name Label = "label"
+)
+func Accept(mode) {}
+`
+	host, err := Build(source(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	api, err := HostAPI(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := BuildGuest(source(`package guest
+import "host"
+func Run(){host.Accept(host.Selected)}
+`), api)
+	if err != nil {
+		t.Fatalf("guest type check: %v\n%s", err, api)
+	}
+	imported := guest.Prog.ImportedPackage("host").Pkg.Scope()
+	for _, name := range host.Pkg.Scope().Names() {
+		original, ok := host.Pkg.Scope().Lookup(name).(*types.Const)
+		if !ok {
+			continue
+		}
+		if !original.Exported() {
+			if imported.Lookup(name) != nil {
+				t.Errorf("private constant %s exported", name)
+			}
+			continue
+		}
+		got, ok := imported.Lookup(name).(*types.Const)
+		if !ok {
+			t.Errorf("constant %s absent from host declarations", name)
+			continue
+		}
+		if !constant.Compare(original.Val(), token.EQL, got.Val()) {
+			t.Errorf("%s changed from %s to %s", name, original.Val().ExactString(), got.Val().ExactString())
+		}
+		qualifier := func(*types.Package) string { return "" }
+		if before, after := types.TypeString(original.Type(), qualifier), types.TypeString(got.Type(), qualifier); before != after {
+			t.Errorf("%s type changed from %s to %s", name, before, after)
+		}
+	}
+	if changed := hostAPI(t, "changed.go", strings.Replace(src, "Selected mode = 7", "Selected mode = 8", 1)); changed == api {
+		t.Fatal("constant value change did not affect host ABI")
+	}
+}
+
+func TestHostVariables(t *testing.T) {
+	api := hostAPI(t, "host.go", `package library
+type count int32
+var Counter count = 42
+var Queue chan int
+var Lookup map[string][]byte
+var hidden int
+`)
+	const guest = `package guest
+import "host"
+func Run() {
+    host.Counter++
+    _ = &host.Counter
+    host.Queue = make(chan int, 1)
+    host.Lookup = map[string][]byte{"ok": {1}}
+}`
+	if _, err := BuildGuest(source(guest), api); err != nil {
+		t.Fatalf("guest type check: %v\n%s", err, api)
+	}
+	if strings.Contains(api, "hidden") || strings.Contains(api, "= 42") {
+		t.Fatalf("private variable or initializer leaked into declarations:\n%s", api)
+	}
+	if _, err := BuildGuest(source(`package guest; import "host"; var p = host.hidden`), api); err == nil {
+		t.Fatal("guest resolved private host variable")
+	}
+}
+
+func TestHostBooleanConstantWithShadowedName(t *testing.T) {
+	api := hostAPI(t, "host.go", `package library
+type true bool
+type false bool
+const Yes true = 0 == 0
+const No false = 0 != 0
+`)
+	if _, err := BuildGuest(source(`package guest
+import "host"
+func Run() bool {return bool(host.Yes) && !bool(host.No)}`), api); err != nil {
+		t.Fatalf("guest type check: %v\n%s", err, api)
 	}
 }
 

@@ -15,7 +15,13 @@ import (
 type tableInit struct {
 	data    []byte
 	strings []tableString
+	boxes   []tableBox
 	skip    int
+}
+
+type tableBox struct {
+	off   int
+	value *ssa.Const
 }
 
 // Each nonempty string needs its address fixed up after the loader
@@ -40,14 +46,14 @@ func (e *emitter) matchTable(a *ssa.Alloc, rest []ssa.Instruction) int {
 	if !ok || t.Len() < 2 {
 		return 0
 	}
-	size := abi.Size(t)
+	size := e.layout.Size(t)
 	// Bound temporary storage by the number of SSA instructions, even for
 	// sparse literals of arrays with very large nested fields.
 	if size <= 0 || int64(size) > 8*int64(len(rest)) {
 		return 0
 	}
 	data := make([]byte, size)
-	r := tableReader{rest: rest, data: data}
+	r := tableReader{layout: e.layout, rest: rest, data: data}
 	if !r.aggregate(a, 0, false) {
 		return 0
 	}
@@ -59,17 +65,17 @@ func (e *emitter) matchTable(a *ssa.Alloc, rest []ssa.Instruction) int {
 	if e.tables == nil {
 		e.tables = make(map[*ssa.Alloc]tableInit)
 	}
-	e.tables[a] = tableInit{data, r.strings, n}
+	e.tables[a] = tableInit{data: data, strings: r.strings, boxes: r.boxes, skip: n}
 	return n
 }
 
-func (e *emitter) copyTable(a *ssa.Alloc) int {
+func (e *emitter) copyTable(a *ssa.Alloc) (int, error) {
 	t, ok := e.tables[a]
 	if !ok {
-		return 0
+		return 0, nil
 	}
 	var off int
-	if len(t.strings) == 0 {
+	if len(t.strings) == 0 && len(t.boxes) == 0 {
 		off = e.literal(t.data)
 	} else {
 		// Never intern an unrelocated template. Equal lengths and scalar
@@ -79,20 +85,39 @@ func (e *emitter) copyTable(a *ssa.Alloc) int {
 		for _, field := range t.strings {
 			e.metaString(off-field.off, field.text)
 		}
+		for _, field := range t.boxes {
+			box, err := e.constantInterface(field.value)
+			if err != nil {
+				return 0, err
+			}
+			descriptor := box - 16
+			if e.reflection != nil {
+				record, err := e.reflectType(field.value.Type(), true)
+				if err != nil {
+					return 0, err
+				}
+				descriptor = record.desc
+			}
+			e.metaRef(off-field.off, box-8)
+			e.metaRef(off-field.off-4, descriptor)
+		}
 	}
 	e.local(wasm.LocalGet, e.locals[a])
 	e.address(off)
 	e.i32(len(t.data))
 	e.Code.Copy()
-	return t.skip
+	return t.skip, nil
 }
 
 // No side effect, branch or other instruction may intervene. Any mismatch
 // leaves the SSA untouched and falls back to ordinary instruction lowering.
 type tableReader struct {
+	layout abi.Model
+
 	rest    []ssa.Instruction
 	data    []byte
 	strings []tableString
+	boxes   []tableBox
 }
 
 func (r *tableReader) next() ssa.Instruction {
@@ -143,7 +168,7 @@ func (r *tableReader) aggregate(a *ssa.Alloc, base int, temporary bool) bool {
 				return false
 			}
 			i = int(idx.Int64())
-			size = abi.Size(u.Elem())
+			size = r.layout.Size(u.Elem())
 			addr, off = x, i*size
 		case *types.Struct:
 			x, ok := r.rest[0].(*ssa.FieldAddr)
@@ -154,7 +179,7 @@ func (r *tableReader) aggregate(a *ssa.Alloc, base int, temporary bool) bool {
 			if i <= previous || i >= n {
 				return false
 			}
-			addr, off, size = x, abi.FieldOffset(u, i), abi.Size(u.Field(i).Type())
+			addr, off, size = x, r.layout.FieldOffset(u, i), r.layout.Size(u.Field(i).Type())
 		}
 		previous = i
 		r.next()
@@ -166,6 +191,17 @@ func (r *tableReader) aggregate(a *ssa.Alloc, base int, temporary bool) bool {
 
 func (r *tableReader) store(addr ssa.Value, off, size int) bool {
 	switch x := r.next().(type) {
+	case *ssa.MakeInterface:
+		value, ok := x.X.(*ssa.Const)
+		if !ok || value.Value == nil || size != 8 || len(*x.Referrers()) != 1 {
+			return false
+		}
+		store, ok := r.next().(*ssa.Store)
+		if !ok || store.Addr != addr || store.Val != x {
+			return false
+		}
+		r.boxes = append(r.boxes, tableBox{off, value})
+		return true
 	case *ssa.Store:
 		c, ok := x.Val.(*ssa.Const)
 		if x.Addr != addr || !ok || c.Value == nil {
@@ -174,7 +210,7 @@ func (r *tableReader) store(addr ssa.Value, off, size int) bool {
 		var bits uint64
 		switch c.Value.Kind() {
 		case constant.String:
-			if size != 8 || !isString(c.Type()) {
+			if size != r.layout.StringSize() || !isString(c.Type()) {
 				return false
 			}
 			if s := constant.StringVal(c.Value); s != "" {

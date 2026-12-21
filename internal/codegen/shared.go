@@ -1,0 +1,103 @@
+package codegen
+
+import (
+	"go/types"
+	"slices"
+	"strconv"
+
+	"github.com/go-wyvern/go2wasm/internal/linker"
+	"golang.org/x/tools/go/ssa"
+)
+
+// HostPackageSymbols fixes callback positions before the host is lowered.
+// The same list accompanies type metadata when compiling future guests.
+func HostPackageSymbols(root *ssa.Package, paths []string) []string {
+	p := program{root: root, sharedPaths: paths}
+	var symbols []string
+	for _, path := range paths {
+		if pkg := root.Prog.ImportedPackage(path); pkg != nil {
+			symbols = append(symbols, p.publicSymbols(pkg.Pkg)...)
+		}
+	}
+	slices.Sort(symbols)
+	return slices.Compact(symbols)
+}
+
+func (p *program) sharedPackage(path string) bool {
+	if len(p.sharedPaths) != 0 {
+		_, ok := slices.BinarySearch(p.sharedPaths, path)
+		return ok
+	}
+	return p.hostPath != "" && path == p.hostPath
+}
+
+func (p *program) publicPackage(pkg *ssa.Package) bool {
+	if pkg == nil || pkg == p.hostAPI {
+		return pkg != nil
+	}
+	if p.guest || len(p.sharedPaths) == 0 {
+		return false
+	}
+	return p.sharedPackage(pkg.Pkg.Path())
+}
+
+func (p *program) apiPackages() []*ssa.Package {
+	if p.guest {
+		return nil
+	}
+	if len(p.sharedPaths) == 0 {
+		if p.hostAPI != nil {
+			return []*ssa.Package{p.hostAPI}
+		}
+		return nil
+	}
+	var packages []*ssa.Package
+	for _, path := range p.sharedPaths {
+		if pkg := p.root.Prog.ImportedPackage(path); pkg != nil {
+			packages = append(packages, pkg)
+		}
+	}
+	return packages
+}
+
+func (p *program) packageSymbol(path, name string) string {
+	if len(p.sharedPaths) != 0 {
+		return linker.Prefix + "package." + strconv.Itoa(len(path)) + "." + path + "." + name
+	}
+	return name
+}
+
+func (p *program) functionSymbol(fn *types.Func) string {
+	return p.packageSymbol(fn.Pkg().Path(), symbol(fn))
+}
+
+func (p *program) globalSymbol(g *ssa.Global) string {
+	return p.packageSymbol(g.Pkg.Pkg.Path(), linker.Prefix+"global."+g.Name())
+}
+
+func (p *program) callbackSlot(pkg *types.Package, name string) (int, bool) {
+	symbols := p.hostCallbacks
+	if len(p.sharedPaths) == 0 {
+		symbols = p.publicSymbols(pkg)
+	}
+	i, ok := slices.BinarySearch(symbols, name)
+	return i + 1, ok
+}
+
+func functionPackage(fn *ssa.Function) *types.Package {
+	if fn == nil {
+		return nil
+	}
+	if fn.Pkg != nil {
+		return fn.Pkg.Pkg
+	}
+	if obj, ok := fn.Object().(*types.Func); ok {
+		return obj.Pkg()
+	}
+	if origin := fn.Origin(); origin != nil {
+		if obj, ok := origin.Object().(*types.Func); ok {
+			return obj.Pkg()
+		}
+	}
+	return nil
+}

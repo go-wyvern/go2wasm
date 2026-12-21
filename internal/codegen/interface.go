@@ -8,7 +8,7 @@ import (
 	"go/token"
 	"go/types"
 	"math"
-	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/go-wyvern/go2wasm/internal/runtime"
@@ -22,6 +22,11 @@ import (
 type interfaceKey struct {
 	*emitter
 	strings.Builder
+	local bool
+}
+
+type typeKey struct {
+	text  string
 	local bool
 }
 
@@ -40,7 +45,8 @@ func (k *interfaceKey) path(pkg *types.Package) string {
 
 func (k *interfaceKey) name(obj types.Object) {
 	if !obj.Exported() {
-		fmt.Fprintf(&k.Builder, "%q.", k.path(obj.Pkg()))
+		k.WriteString(strconv.Quote(k.path(obj.Pkg())))
+		k.WriteByte('.')
 	}
 	k.WriteString(obj.Name())
 }
@@ -51,12 +57,36 @@ func (k *interfaceKey) method(m *types.Func) {
 }
 
 func (k *interfaceKey) typ(t types.Type) {
-	switch u := types.Unalias(t).(type) {
+	t = types.Unalias(t)
+	if cached, ok := k.typeKeys[t]; ok {
+		k.WriteString(cached.text)
+		k.local = k.local || cached.local
+		return
+	}
+	// Go type identity is immutable throughout one lowering. Cache a fragment
+	// with its own locality flag so an earlier private parameter cannot mark
+	// an unrelated shared type as guest-owned.
+	fragment := interfaceKey{emitter: k.emitter}
+	fragment.uncachedType(t)
+	if k.typeKeys == nil {
+		k.typeKeys = make(map[types.Type]typeKey)
+	}
+	key := typeKey{text: fragment.String(), local: fragment.local}
+	k.typeKeys[t] = key
+	k.WriteString(key.text)
+	k.local = k.local || key.local
+}
+
+func (k *interfaceKey) uncachedType(t types.Type) {
+	switch u := t.(type) {
 	case *types.Named:
 		obj := u.Origin().Obj()
-		fmt.Fprintf(&k.Builder, "%q.%s", k.path(obj.Pkg()), obj.Name())
+		k.WriteString(strconv.Quote(k.path(obj.Pkg())))
+		k.WriteByte('.')
+		k.WriteString(obj.Name())
 		if pkg := obj.Pkg(); pkg != nil && obj.Parent() != pkg.Scope() {
-			fmt.Fprintf(&k.Builder, "@%d", obj.Pos())
+			k.WriteByte('@')
+			k.WriteString(strconv.Itoa(int(obj.Pos())))
 			// SSA clones function-local type declarations for each
 			// instantiation, retaining the position but no parent scope.
 			// Assign distinct IDs in deterministic emission order.
@@ -67,7 +97,8 @@ func (k *interfaceKey) typ(t types.Type) {
 				if k.localTypeIDs[obj] == 0 {
 					k.localTypeIDs[obj] = len(k.localTypeIDs) + 1
 				}
-				fmt.Fprintf(&k.Builder, "#%d", k.localTypeIDs[obj])
+				k.WriteByte('#')
+				k.WriteString(strconv.Itoa(k.localTypeIDs[obj]))
 				k.local = k.local || k.guest
 			}
 		}
@@ -80,15 +111,20 @@ func (k *interfaceKey) typ(t types.Type) {
 			k.WriteByte(']')
 		}
 	case *types.Basic:
-		fmt.Fprintf(&k.Builder, "b%d", u.Kind())
+		k.WriteByte('b')
+		k.WriteString(strconv.Itoa(int(u.Kind())))
 	case *types.Pointer:
 		k.WriteByte('*')
 		k.typ(u.Elem())
 	case *types.Array:
-		fmt.Fprintf(&k.Builder, "[%d]", u.Len())
+		k.WriteByte('[')
+		k.WriteString(strconv.FormatInt(u.Len(), 10))
+		k.WriteByte(']')
 		k.typ(u.Elem())
 	case *types.Chan:
-		fmt.Fprintf(&k.Builder, "chan%d:", u.Dir())
+		k.WriteString("chan")
+		k.WriteString(strconv.Itoa(int(u.Dir())))
+		k.WriteByte(':')
 		k.typ(u.Elem())
 	case *types.Map:
 		k.WriteString("map[")
@@ -108,7 +144,8 @@ func (k *interfaceKey) typ(t types.Type) {
 			k.name(f)
 			k.WriteByte(' ')
 			k.typ(f.Type())
-			fmt.Fprintf(&k.Builder, "%q;", u.Tag(i))
+			k.WriteString(strconv.Quote(u.Tag(i)))
+			k.WriteByte(';')
 		}
 		k.WriteByte('}')
 	case *types.Interface:
@@ -212,7 +249,7 @@ func (e *emitter) makeInterface(x *ssa.MakeInterface) error {
 		return e.load(x.X)
 	}
 
-	kind, err := representation(t)
+	kind, err := e.representation(t)
 	if err != nil {
 		return err
 	}
@@ -226,19 +263,9 @@ func (e *emitter) makeInterface(x *ssa.MakeInterface) error {
 	// Constants have immutable payloads and no pointers into the heap.
 	// Build each box once in the module's relocatable literal segment.
 	if c, ok := x.X.(*ssa.Const); ok && c.Value != nil {
-		key := boxKey{types.Unalias(t), c.Value.ExactString()}
-		if e.constantBoxes == nil {
-			e.constantBoxes = make(map[boxKey]int)
-		}
-		off, found := e.constantBoxes[key]
-		if !found {
-			off = e.typeStorage(size)
-			init := emitter{program: e.program}
-			if err := init.writeBox(x.X, kind, rec, methods, func() { init.address(off) }); err != nil {
-				return err
-			}
-			e.typeInit = append(e.typeInit, init.Code...)
-			e.constantBoxes[key] = off
+		off, err := e.constantInterface(c)
+		if err != nil {
+			return err
 		}
 		e.address(off)
 		return nil
@@ -255,6 +282,45 @@ func (e *emitter) makeInterface(x *ssa.MakeInterface) error {
 		}
 	}
 	return e.heapBox(x.X, kind, rec, methods, size)
+}
+
+// Constant interface payloads are immutable and may be shared by ordinary
+// boxing and static aggregate templates. Their containing Go arrays remain
+// freshly allocated and independently mutable.
+func (e *emitter) constantInterface(c *ssa.Const) (int, error) {
+	key := boxKey{types.Unalias(c.Type()), c.Value.ExactString()}
+	if off, ok := e.constantBoxes[key]; ok {
+		return off, nil
+	}
+	if e.constantBoxes == nil {
+		e.constantBoxes = make(map[boxKey]int)
+	}
+	var rec *typeRecord
+	var err error
+	if e.reflection != nil {
+		rec, err = e.reflectType(c.Type(), true)
+		if err != nil {
+			return 0, err
+		}
+	}
+	kind, err := e.representation(c.Type())
+	if err != nil {
+		return 0, err
+	}
+	size := 16
+	var methods []*types.Selection
+	if rec == nil {
+		methods = e.interfaceMethods(c.Type())
+		size += 24 + 16*len(methods)
+	}
+	off := e.typeStorage(size)
+	init := emitter{program: e.program}
+	if err := init.writeBox(c, kind, rec, methods, func() { init.address(off) }); err != nil {
+		return 0, err
+	}
+	e.typeInit = append(e.typeInit, init.Code...)
+	e.constantBoxes[key] = off
+	return off, nil
 }
 
 func (e *emitter) heapBox(v ssa.Value, kind byte, rec *typeRecord, methods []*types.Selection, size int) error {
@@ -285,6 +351,9 @@ func (p *program) prepareNumericBoxes(funcs []*ssa.Function) error {
 					continue
 				}
 				t, _ := types.Unalias(x.X.Type()).(*types.Basic)
+				if p.layout.Wide() && t == types.Typ[types.Int] {
+					continue
+				}
 				if t != types.Typ[types.Int] && t != types.Typ[types.Float64] {
 					continue
 				}
@@ -313,7 +382,7 @@ func (p *program) prepareNumericBoxes(funcs []*ssa.Function) error {
 // Aliases share their underlying type, but named types keep distinct boxes.
 func (e *emitter) numericBox(v ssa.Value, t *types.Basic) error {
 	const count = 16
-	kind, err := scalar(t)
+	kind, err := e.scalar(t)
 	if err != nil {
 		return err
 	}
@@ -406,7 +475,7 @@ func (e *emitter) writeBox(v ssa.Value, kind byte, rec *typeRecord, methods []*t
 
 // A descriptor holds a type ID, representation kind and method count,
 // followed by 16-byte method entries and the aggregate key layout.
-func (e *emitter) writeDescriptor(t types.Type, kind byte, methods []*types.Selection, get func()) error {
+func (e *emitter) writeDescriptor(t types.Type, kind byte, methods []*types.Selection, get func(), bases ...int) error {
 	get()
 	e.typeID(t)
 	e.Code.Mem(wasm.I64Store, 3, 0)
@@ -443,18 +512,28 @@ func (e *emitter) writeDescriptor(t types.Type, kind byte, methods []*types.Sele
 	e.i32(len(methods))
 	e.Code.Mem(wasm.I32Store, 2, 12)
 	for i, sel := range methods {
+		if len(bases) != 0 && bases[0] < 0 {
+			if ancestor, ok := e.firstSharedAncestor(sel); ok {
+				path, err := e.receiverAdjustment(sel)
+				if err != nil {
+					return err
+				}
+				e.descriptorCopies = append(e.descriptorCopies, descriptorCopy{destination: bases[0] - 16 - 16*i, sourceDescriptor: ancestor.metadata.Descriptor, sourceIndex: ancestor.source.sourceIndex, path: path})
+				continue
+			}
+		}
 		get()
 		e.methodID(sel.Obj().(*types.Func))
 		e.Code.Mem(wasm.I64Store, 3, 16+i*16)
 		get()
 		if pkg, name := e.importedAdapter(sel); name != "" {
-			index, found := slices.BinarySearch(e.publicSymbols(pkg), name)
+			index, found := e.callbackSlot(pkg, name)
 			if !found {
 				return fmt.Errorf("missing host wrapper %s", name)
 			}
-			e.i32(index + 1)
+			e.i32(index)
 		} else {
-			fn := e.root.Prog.MethodValue(sel)
+			fn := e.methodValue(sel)
 			if fn == nil {
 				return fmt.Errorf("missing concrete method %v", sel)
 			}
@@ -463,6 +542,17 @@ func (e *emitter) writeDescriptor(t types.Type, kind byte, methods []*types.Sele
 			}
 		}
 		e.Code.Mem(wasm.I32Store, 2, 24+i*16)
+		if _, name := e.importedAdapter(sel); name != "" {
+			path, err := e.receiverAdjustment(sel)
+			if err != nil {
+				return err
+			}
+			if path != 0 {
+				get()
+				e.address(path)
+				e.Code.Mem(wasm.I32Store, 2, 28+i*16)
+			}
+		}
 	}
 	return nil
 }
@@ -484,10 +574,12 @@ func (e *emitter) descriptor(v ssa.Value) (int, error) {
 
 // Look up a method from the end of the descriptor. A missing method (or
 // a nil interface with a zero descriptor) yields handle zero.
-func (e *emitter) lookupMethod(desc int, m *types.Func) int {
-	n, row, handle := e.scratch(), e.scratch(), e.scratch()
+func (e *emitter) lookupMethod(desc int, m *types.Func) (int, int) {
+	n, row, handle, path := e.scratch(), e.scratch(), e.scratch(), e.scratch()
 	e.i32(0)
 	e.local(wasm.LocalSet, handle)
+	e.i32(0)
+	e.local(wasm.LocalSet, path)
 	e.local(wasm.LocalGet, desc)
 	e.Code.Mem(wasm.I32Load, 2, 12)
 	e.local(wasm.LocalSet, n)
@@ -504,12 +596,15 @@ func (e *emitter) lookupMethod(desc int, m *types.Func) int {
 	e.local(wasm.LocalGet, row)
 	e.Code.Mem(wasm.I32Load, 2, 8)
 	e.local(wasm.LocalSet, handle)
+	e.local(wasm.LocalGet, row)
+	e.Code.Mem(wasm.I32Load, 2, 12)
+	e.local(wasm.LocalSet, path)
 	e.Code.Op(wasm.Br, 2, wasm.End)
 	e.local(wasm.LocalGet, n)
 	e.Code.Op(wasm.I32Const, 1, wasm.I32Sub)
 	e.local(wasm.LocalSet, n)
 	e.Code.Op(wasm.Br, 0, wasm.End, wasm.End)
-	return handle
+	return handle, path
 }
 
 func (e *emitter) wrapNilCheck(args []ssa.Value) error {
@@ -574,7 +669,7 @@ func (e *emitter) assertionPanic(x *ssa.TypeAssert, desc int, target *types.Inte
 	if target != nil {
 		for i := target.NumMethods() - 1; i >= 0; i-- {
 			m := target.Method(i)
-			handle := e.lookupMethod(desc, m)
+			handle, _ := e.lookupMethod(desc, m)
 			e.stringLiteral(m.Name())
 			e.local(wasm.LocalGet, handle)
 			e.Code.Op(wasm.Select)
@@ -595,7 +690,7 @@ func (e *emitter) typeAssert(x *ssa.TypeAssert) error {
 			return err
 		}
 	}
-	kind, err := representation(t)
+	kind, err := e.representation(t)
 	if err != nil {
 		return err
 	}
@@ -624,7 +719,7 @@ func (e *emitter) typeAssert(x *ssa.TypeAssert) error {
 	target, iface := t.Underlying().(*types.Interface)
 	if iface {
 		for i := range target.NumMethods() {
-			handle := e.lookupMethod(desc, target.Method(i))
+			handle, _ := e.lookupMethod(desc, target.Method(i))
 			e.local(wasm.LocalGet, handle)
 			e.Code.Op(wasm.I32Eqz, wasm.I32Eqz, wasm.I32And)
 		}
@@ -672,7 +767,7 @@ func (e *emitter) assertionZero(t types.Type, kind byte) error {
 // Select the right Wasm receiver type before the checked indirect call. The
 // remaining arguments and results are fixed by the interface method.
 func (e *emitter) invoke(c *ssa.CallCommon) error {
-	sig, err := signature(c.Signature())
+	sig, err := e.signature(c.Signature())
 	if err != nil {
 		return err
 	}
@@ -685,7 +780,18 @@ func (e *emitter) invoke(c *ssa.CallCommon) error {
 		e.Code.Op(wasm.I32Eqz)
 		e.guard(runtime.FaultNil)
 	}
-	handle := e.lookupMethod(desc, c.Method)
+	handle, receiverPath := e.lookupMethod(desc, c.Method)
+	adjusted := e.scratch()
+	e.local(wasm.LocalGet, receiverPath)
+	e.Code.Op(wasm.If, wasm.Empty)
+	if err := e.load(c.Value); err != nil {
+		return err
+	}
+	e.Code.Mem(wasm.I32Load, 2, 0)
+	e.Code.Mem(wasm.I32Load, 2, 0)
+	e.local(wasm.LocalSet, adjusted)
+	e.adjustReceiver(adjusted, receiverPath, adjusted)
+	e.Code.Op(wasm.End)
 	results := make([]int, len(sig.Results))
 	for i, t := range sig.Results {
 		results[i] = e.temp(t)
@@ -693,15 +799,26 @@ func (e *emitter) invoke(c *ssa.CallCommon) error {
 	e.Code.Op(wasm.Block, wasm.Empty)
 	for _, kind := range boxKinds {
 		load, _, align := slotOps(kind)
+		e.local(wasm.LocalGet, receiverPath)
+		e.Code.Op(wasm.If, wasm.I32)
+		e.local(wasm.LocalGet, receiverPath)
+		e.Code.Mem(wasm.I32Load8U, 0, 0)
+		e.Code.Op(wasm.Else)
 		e.local(wasm.LocalGet, desc)
 		e.Code.Mem(wasm.I32Load8U, 0, 8)
+		e.Code.Op(wasm.End)
 		e.i32(int(kind))
 		e.Code.Op(wasm.I32Eq, wasm.If, wasm.Empty)
+		e.local(wasm.LocalGet, receiverPath)
+		e.Code.Op(wasm.If, kind)
+		e.loadAdjustedReceiver(kind, receiverPath, adjusted)
+		e.Code.Op(wasm.Else)
 		if err := e.load(c.Value); err != nil {
 			return err
 		}
 		e.Code.Mem(wasm.I32Load, 2, 0)
 		e.Code.Mem(load, align, 0)
+		e.Code.Op(wasm.End)
 		for _, v := range c.Args {
 			if err := e.load(v); err != nil {
 				return err

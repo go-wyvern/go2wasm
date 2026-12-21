@@ -123,9 +123,11 @@ Standalone modules export public Go functions and the main package entry point. 
 
 ### Optional services
 
-Only reachable service calls add imports. A program can combine services. The runtime cache is keyed by the number of function imports and the JavaScript sweep index so that the emitted function indices stay aligned. The v4 host can use JavaScript. A guest calls through the host API. Random bytes and GOROOT mounts are available to standalone modules only.
+Reachable service calls add imports. A program can combine services; the explicit wall-clock capability is also available to future guests. The runtime cache is keyed by the number of function imports and the JavaScript sweep index so that the emitted function indices stay aligned. The v4 host can use JavaScript. A guest calls through the host API. Random bytes and GOROOT mounts are available to standalone modules only.
 
 **Random bytes** come from the host through `go2wasm.random.fill(ptr, size)`. Native runs use Go's `crypto/rand.Read`. Browser Workers call Web Crypto's `getRandomValues` in chunks of at most 65,536 bytes, without enabling `javascript: true`. The SDK calls `__go2wasm_start` after instantiation so package initializers can request randomness. Missing or failed entropy sources stop execution. Custom embedders must fill the entire requested range in the instance's exported memory or trap.
+
+**System clock**. Set `Engine.WallClock = true`, use CLI `-wallclock`, or pass `wallClock: true` to browser source compilation to make `time.Now` sample `go2wasm.clock.now() -> i64` on each call. Native runs use `time.Now().UnixNano()`; browsers combine a Unix epoch with `performance.now()`. This lets long-running code observe elapsed time before it returns to JavaScript. A linked Host supplies `__go2wasm_clock_now` to its Guests, including a Guest that imports `time` when the Host does not. The option is part of the Host fingerprint. The default keeps the shared virtual clock and adds no clock import. Timer deadlines still use the cooperative virtual-time implementation.
 
 **Read-only Go tree**. Supply `-goroot` in the native CLI or set `engine.GOROOT` before both compilation and execution in the Go SDK. The default is empty. With a mount, `runtime.GOROOT()` returns the virtual path `/goroot`. The `go2wasm.fs.read` import takes relative paths. It uses `os.OpenRoot` to confine reads of file data, metadata and directory entries to the selected directory. Directory listings are limited to 16 MiB and read offsets to 2³¹−1. The module embeds neither the files nor the host path. Saved Wasm can use another tree on the next run. Loading fails if a required mount is missing. Browsers cannot mount a local GOROOT.
 
@@ -198,7 +200,7 @@ The CLI and Go SDK let wazero choose the native execution backend on supported p
 | `complex64` and `complex128` | Real and imaginary components in that order, totaling 8 and 16 bytes respectively. |
 | Interface | Two 32-bit addresses point to the payload and a descriptor containing the concrete type ID, representation and method entries. |
 | Function | A 32-bit tagged table handle for a named function, or an environment address for a closure. The environment stores a handle and captures. |
-| Linear memory | The first 256 bytes reserve zeros and metadata, followed by static data, a shadow stack and the heap. Standalone modules grow up to 1 GiB. A v4 host and its guests share a 256 MiB limit. Neither limit is an initial allocation. |
+| Linear memory | The first 256 bytes reserve zeros and metadata, followed by static data, a shadow stack and the heap. Standalone modules grow up to 1 GiB. A v4 host and its guests default to a 256 MiB limit; `Engine.MaxMemoryPages` can select a limit up to 1 GiB in 64 KiB pages, inherited and checked by every guest. Neither limit is an initial allocation. |
 
 Programs can allocate with `new` and `make` and manipulate slices with `append`, `copy` and `clear`. Growth copies existing elements. Overlapping copies use `memory.copy`. Nil dereferences and invalid indices or slice bounds can be recovered. Memory exhaustion traps. Discard an externally managed instance after a trap because normal stack cleanup can be interrupted.
 
@@ -224,7 +226,7 @@ Ordinary channel operations stage their records on the shadow stack. Suspension 
 
 Each task can reuse up to 16 KiB of saved frames and one small channel operation buffer. Restoring locals clears references in the cached frames. Older v4 guests leave these slots intact, so the host drops unused guest frames when a task yields control.
 
-When a **synchronous entry point** blocks on a channel, the scheduler runs ready tasks from the same owner’s queue until the operation completes. This lets `Pipeline` finish without calling `Dispatch`. A blocked synchronous call cannot wait for a future external event. If no task can run, the module traps. A send or receive on a nil channel can never complete. For work that spans external calls, use a scheduled task or event handler.
+When a **synchronous entry point** blocks on a channel, the scheduler runs ready tasks from all live linked queues in round-robin order until the operation completes. This lets `Pipeline` finish without calling `Dispatch`. A blocked synchronous call cannot wait for a future external event. If no task can run, the module traps. A send or receive on a nil channel can never complete. For work that spans external calls, use a scheduled task or event handler.
 
 ### Deferred calls, unwinding and recovery
 
@@ -321,7 +323,7 @@ The host and every guest have separate Wasm instances. All instances refer to on
 
 | Stage | Implementation |
 |---|---|
-| Build the host | The `go2wasm.link` custom section holds ABI v4, the Go import path, public function, method and type declarations, and a contract fingerprint. |
+| Build the host | The `go2wasm.link` custom section holds ABI v4, the Go import path, public function, method, type, constant and variable declarations, and a contract fingerprint. |
 | Build the guest | Type check against the saved contract. The Go import path defaults to `host` and can be set with `-hostpath` or `engine.HostPath`. The Wasm import namespace remains `host`. |
 | Load | Check the contract and resolve imports. Each guest receives its own globals, event queue and table slots. Global addresses are relative to that guest's base. |
 | Call | A direct method call passes the receiver first. Interface calls look up a method handle by ID, validate the slot and instance generation and use `call_indirect`. |
@@ -345,6 +347,10 @@ guest, err := go2wasm.New().CompileGuest(scriptFiles, host)
 ```
 
 The application and scripts share the same initialized package state. The application’s exported functions remain callable as Wasm exports and must have distinct names from the selected package’s functions. Only the selected package determines the guest declarations, fingerprint and public callback order. Existing guests built against that package can load unchanged when its API and table layout match. Compile guests without a source override for the selected path so they use the host declarations.
+
+Guests can use the selected package's exported constants and variables directly. Constants retain their Go types and exact values. A variable access calls a host address accessor and reads or writes the original storage in shared memory. Taking its address, assigning a slice or interface, and storing a guest allocation preserve ordinary Go behavior. The host initializes this storage once, and reachable allocations survive guest unloading and garbage collection. These accessors leave the public callback table order unchanged.
+
+Exported constants and variables now participate in the contract fingerprint. Rebuild hosts and guests for packages that expose these declarations when upgrading from a compiler that omitted them. Contracts containing only functions and types retain their existing ABI. Other dependency packages compiled separately into a guest still have separate initialization and globals. Sharing several original packages requires further linker support, described in [the SPX architecture review](spx-host-guest-review.md).
 
 ### How a callback waits for an event
 
@@ -491,7 +497,7 @@ b.__go2wasm_close()
 
 ### Limits and lifecycle
 
-- The host and its guests share a 256 MiB linear memory limit. The function table has 64 groups of 256 slots by default. Each guest uses one group with 255 usable slots. The host owns the first group and reserves more contiguous groups as needed for public functions, methods and internal callbacks. A host with 256 callbacks occupies two groups, leaving room for 62 simultaneous guests. At least one group must remain available for a guest.
+- The host and its guests share a 256 MiB linear memory limit by default. `Engine.MaxMemoryPages` selects an explicit maximum up to 1 GiB in 64 KiB pages; the host contract fingerprints the limit and guests import the same maximum. The function table has 64 groups of 256 slots by default. Each guest uses one group with 255 usable slots. The host owns the first group and reserves more contiguous groups as needed for public functions, methods and internal callbacks. A host with 256 callbacks occupies two groups, leaving room for 62 simultaneous guests. At least one group must remain available for a guest.
 - Build both sides with a compiler built using `go build -tags go2wasm_wide ./cmd/go2wasm` for 4,096 slots per group and 4,095 usable slots per guest. This reserves 262,144 entries in the shared table. The two table layouts cannot be linked together.
 - The Go SDK serializes calls, loading and unloading. Incompatible imports leave the existing host usable. A trap or interruption during execution closes the group. In a browser, discard the group after a trap.
 - The Go SDK reuses the last detached VM for identical bytes, allocates fresh globals and repeats initialization. wazero 1.10.1 retains references to table participants. Reloading different binaries can increase Go process memory until the host closes. Linear memory figures exclude engine overhead.

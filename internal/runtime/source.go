@@ -3,6 +3,7 @@
 package runtime
 
 import (
+	"bytes"
 	_ "embed"
 	"strconv"
 )
@@ -73,6 +74,8 @@ func PanicSources() map[string][]byte {
 	return map[string][]byte{
 		"runtime.go": []byte(`package runtime
 
+import "unsafe"
+
 const GOARCH = "wasm"
 const GOOS = "js"
 const Compiler = "go2wasm"
@@ -81,6 +84,12 @@ const Compiler = "go2wasm"
 func NumCPU() int { return 1 }
 func GOMAXPROCS(n int) int { return 1 }
 func KeepAlive(x any) {}
+func memmove(dst, src unsafe.Pointer, n uintptr) {
+	if n == 0 {
+		return
+	}
+	copy(unsafe.Slice((*byte)(dst), n), unsafe.Slice((*byte)(src), n))
+}
 func Breakpoint()
 func forceCollect()
 func Gosched()`),
@@ -92,6 +101,9 @@ func Gosched()`),
 //go:embed api.go
 var api []byte
 
+//go:embed bubble_api.go
+var bubbleAPI []byte
+
 //go:embed layout.go
 var layout []byte
 
@@ -99,6 +111,7 @@ var layout []byte
 func PublicSources() map[string][]byte {
 	files := PanicSources()
 	files["api.go"] = api
+	files["bubble_api.go"] = bubbleAPI
 	files["layout.go"] = layout
 	return files
 }
@@ -130,9 +143,13 @@ func move(dst, src, n uint32)
 func trap()
 `
 
+//go:embed values.go
+var valuesLayout []byte
+
 func Sources() map[string][]byte {
 	return map[string][]byte{
 		"heap.go":       heap,
+		"values.go":     valuesLayout,
 		"profile.go":    profile,
 		"layout.go":     layout,
 		"fault.go":      faults,
@@ -179,3 +196,15 @@ var events []byte
 
 //go:embed channels.go
 var channels []byte
+
+// WithIntBits supplies value headers for the requested Go integer width.
+func WithIntBits(files map[string][]byte, bits int) map[string][]byte {
+	if bits == 64 {
+		files["values.go"] = bytes.ReplaceAll(valuesLayout, []byte("valueIntBytes = 4"), []byte("valueIntBytes = 8"))
+		if src, ok := files["strings.go"]; ok {
+			src = bytes.ReplaceAll(src, []byte("func stringNext(it uint32) (bool, uint32, uint32)"), []byte("func stringNext(it uint32) (bool, uint64, uint32)"))
+			files["strings.go"] = bytes.ReplaceAll(src, []byte("return true, i, r"), []byte("return true, uint64(i), r"))
+		}
+	}
+	return files
+}

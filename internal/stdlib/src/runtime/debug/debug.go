@@ -15,15 +15,16 @@ import (
 func gcBudget() *uint32 { return (*uint32)(unsafe.Pointer(uintptr(96))) }
 
 func SetGCPercent(percent int) int {
-	p := (*int)(unsafe.Pointer(uintptr(204)))
-	old := *p
-	if percent < 0 {
-		percent = -1
+	p := (*int32)(unsafe.Pointer(uintptr(204)))
+	old := int(*p)
+	setting := int32(percent)
+	if setting < 0 {
+		setting = -1
 	}
-	*p = percent
-	if percent < 0 && *(*int64)(unsafe.Pointer(uintptr(208))) >= 1<<30 {
+	*p = setting
+	if setting < 0 && *(*int64)(unsafe.Pointer(uintptr(208))) >= 1<<30 {
 		*gcBudget() = 1 << 30
-	} else if old != percent {
+	} else if old != int(setting) {
 		// Use the next allocation as a safe point for recalculating the budget.
 		*gcBudget() = 0
 	}
@@ -43,9 +44,9 @@ func SetMemoryLimit(limit int64) int64 {
 // SetMaxStack limits the shadow stack. The Wasm engine independently
 // bounds its own call stack. The reserved shadow region cannot grow.
 func SetMaxStack(bytes int) int {
-	p := (*int)(unsafe.Pointer(uintptr(216)))
-	old := *p
-	capacity := *(*int)(unsafe.Pointer(uintptr(60)))
+	p := (*int32)(unsafe.Pointer(uintptr(216)))
+	old := int(*p)
+	capacity := int(*(*uint32)(unsafe.Pointer(uintptr(60))))
 	if capacity == 0 {
 		capacity = 256 << 10
 	}
@@ -55,7 +56,7 @@ func SetMaxStack(bytes int) int {
 	if bytes < 0 {
 		bytes = 0
 	}
-	*p = bytes
+	*p = int32(bytes)
 	return old
 }
 

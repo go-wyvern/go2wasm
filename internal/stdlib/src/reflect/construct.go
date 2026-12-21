@@ -3,6 +3,7 @@
 package reflect
 
 import (
+	sha256 "internal/reflecthash"
 	"strconv"
 	"unsafe"
 )
@@ -12,21 +13,69 @@ import (
 var knownTypes *rtype
 
 func sameType(a, b *rtype) bool {
-	if a.kind != b.kind || a.name != b.name || a.elem != b.elem || a.key != b.key || a.n != b.n || len(a.fields) != len(b.fields) {
+	if a.name != "" || b.name != "" {
+		return sameIdentity(a, b)
+	}
+	if a.kind != b.kind || a.name != b.name || a.pkg != b.pkg || !sameIdentity(a.elem, b.elem) || !sameIdentity(a.key, b.key) || a.n != b.n || len(a.fields) != len(b.fields) {
 		return false
 	}
 	for i, f := range a.fields {
-		if f != b.fields[i] {
+		g := b.fields[i]
+		if f.name != g.name || f.tag != g.tag || f.pkg != g.pkg || f.off != g.off || f.embedded != g.embedded || !sameIdentity(f.typ, g.typ) {
 			return false
 		}
 	}
+	if a.kind == Func {
+		if a.flags&4 != b.flags&4 || len(a.in) != len(b.in) || len(a.out) != len(b.out) {
+			return false
+		}
+		for i, t := range a.in {
+			if !sameIdentity(t, b.in[i]) {
+				return false
+			}
+		}
+		for i, t := range a.out {
+			if !sameIdentity(t, b.out[i]) {
+				return false
+			}
+		}
+	}
 	return true
+}
+
+func sameIdentity(a, b *rtype) bool {
+	if a == b {
+		return true
+	}
+	return a != nil && b != nil && a.desc != nil && b.desc != nil && *(*uint64)(a.desc) == *(*uint64)(b.desc)
+}
+
+// Function records can be materialized lazily by Method while an equivalent
+// static record originates in another module. Canonicalize their reflected
+// pointers without changing the static node's existing registration links.
+func canonicalFunc(t *rtype) *rtype {
+	if t == nil || t.kind != Func {
+		return t
+	}
+	for u := knownTypes; u != nil; u = u.next {
+		if sameType(t, u) {
+			return u
+		}
+	}
+	copy := *t
+	copy.next = nil
+	return internType(&copy)
 }
 func internType(t *rtype) *rtype {
 	for u := knownTypes; u != nil; u = u.next {
 		if sameType(t, u) {
 			return u
 		}
+	}
+	if t.desc != nil {
+		t.next = knownTypes
+		knownTypes = t
+		return t
 	}
 	// A new unnamed type has no methods. Keep the same descriptor prefix
 	// as the compiler and use a module-local identity for the dynamic node.
@@ -49,6 +98,72 @@ func internType(t *rtype) *rtype {
 	t.next = knownTypes
 	knownTypes = t
 	return t
+}
+
+// A promoted method's apparent receiver differs from its declaring method.
+// The compiler supplies the exact Go identity while the immutable template
+// supplies the shared Wasm invocation and binding handles.
+func methodType(template, receiver *rtype, id uint64, bound *rtype) *rtype {
+	t := *template
+	t.in = append([]*rtype(nil), template.in...)
+	t.in[0] = receiver
+	t.next = nil
+	for u := knownTypes; u != nil; u = u.next {
+		if sameType(&t, u) {
+			return u
+		}
+	}
+	if bound != nil {
+		key := bound.canonicalKey
+		if key == "" || receiver.canonicalKey == "" {
+			panic("reflect: missing canonical method type key")
+		}
+		i := 0
+		for i < len(key) && key[i] != '(' {
+			i++
+		}
+		if i == len(key) {
+			panic("reflect: invalid canonical function key")
+		}
+		t.canonicalKey = key[:i+1] + receiver.canonicalKey + "," + key[i+1:]
+		t.generation = receiver.generation
+		sum := sha256.Sum256([]byte(t.canonicalKey))
+		id = *(*uint64)(unsafe.Pointer(&sum[0])) ^ uint64(receiver.generation)
+	}
+	t.underlying = id
+	t.text = "func("
+	for i, param := range t.in {
+		if i != 0 {
+			t.text += ", "
+		}
+		if t.IsVariadic() && i == len(t.in)-1 {
+			t.text += "..." + param.elem.text
+		} else {
+			t.text += param.text
+		}
+	}
+	t.text += ")"
+	if len(t.out) == 1 {
+		t.text += " " + t.out[0].text
+	}
+	if len(t.out) > 1 {
+		t.text += " ("
+		for i, result := range t.out {
+			if i != 0 {
+				t.text += ", "
+			}
+			t.text += result.text
+		}
+		t.text += ")"
+	}
+	d := &struct {
+		magic                  uint32
+		node                   *rtype
+		id                     uint64
+		flags, methods, layout uint32
+	}{magic: 0x52545950, node: &t, id: id, flags: 0x17f}
+	t.desc = unsafe.Pointer(&d.id)
+	return internType(&t)
 }
 
 // Match the compact relative composite layouts in internal/runtime/maps.go.
@@ -91,7 +206,7 @@ func keyLayout(t *rtype) []uint32 {
 
 func SliceOf(t Type) Type {
 	u := t.(*rtype)
-	return internType(&rtype{kind: Slice, elem: u, text: "[]" + u.text, size: 12, align: 4, flags: 1})
+	return internType(&rtype{kind: Slice, elem: u, text: "[]" + u.text, size: unsafe.Sizeof([]int{}), align: int(unsafe.Alignof([]int{})), flags: 1})
 }
 func ArrayOf(n int, t Type) Type {
 	u := t.(*rtype)

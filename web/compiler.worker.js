@@ -16,11 +16,12 @@ self.onmessage = async ({ data: { id, ...request } }) => {
       const go = new Go()
       await go.run(await WebAssembly.instantiate(module, go.importObject))
     } else {
-      const { javascriptImports, randomImports } = await import('./javascript.js')
+      const { javascriptImports, randomImports, clockImports } = await import('./javascript.js')
       const current = () => instance.exports
       const instance = await WebAssembly.instantiate(module, {
         'go2wasm.js': javascriptImports(current),
-        'go2wasm.random': randomImports(current)
+        'go2wasm.random': randomImports(current),
+        'go2wasm.clock': clockImports()
       })
       instance.exports.__go2wasm_start?.()
       instance.exports.main()

@@ -5,22 +5,29 @@ import (
 	"go/token"
 	"go/types"
 
-	"github.com/go-wyvern/go2wasm/internal/abi"
 	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
 )
 
 type emitter struct {
-	inlineCells   map[*ssa.Alloc]bool
-	registerCells map[*ssa.Alloc]bool
-	frameCells    map[*ssa.Alloc]int
-	frameBytes    int
-	deferEnv      map[*ssa.Defer]int
-	unboxed       map[*ssa.MakeInterface]bool
-	byteViews     map[*ssa.Convert]bool
-	dead          map[ssa.Instruction][]int
-	edgeDrops     map[[2]int][]int
+	inlineCells     map[*ssa.Alloc]bool
+	inlineScalars   map[ssa.Value]bool
+	checkedPointers map[ssa.Value]bool
+	registerCells   map[*ssa.Alloc]bool
+	frameCells      map[*ssa.Alloc]int
+	frameBytes      int
+	stackSnapshots  map[ssa.Value]int
+	currentSnapshot int
+	resultPlan      *resultCellPlan
+	resultParam     int
+	resultCalls     map[*ssa.Call]resultFrameCell
+	resultRootSlots map[int]resultFrameCell
+	deferEnv        map[*ssa.Defer]int
+	unboxed         map[*ssa.MakeInterface]bool
+	byteViews       map[*ssa.Convert]bool
+	dead            map[ssa.Instruction][]int
+	edgeDrops       map[[2]int][]int
 	wasm.Function
 	unwindState
 	*program
@@ -39,12 +46,20 @@ type emitter struct {
 	roots             map[int]int // Wasm local index → byte offset in this shadow frame
 	frame, pc, caller int
 	traced            bool
+	tracedPC          int          // last explicit PC within this uninterrupted block
 	live              []savedLocal // typed registers saved at suspension
 	starts            []int
 	cases, current    int
 }
 
 func (e *emitter) function(fn *ssa.Function) error {
+	if e.resultPlan != nil {
+		e.borrowed = make(map[*ssa.UnOp]bool, len(e.resultPlan.loads))
+		for load := range e.resultPlan.loads {
+			e.borrowed[load] = true
+		}
+	}
+	e.findInlineScalars(fn)
 	if e.guest {
 		// A JavaScript caller may still hold an export or table reference after close.
 		e.Code.Op(wasm.GlobalGet, dataBase)
@@ -60,6 +75,11 @@ func (e *emitter) function(fn *ssa.Function) error {
 		e.locals[p] = id
 		e.addRoot(id, p.Type())
 		e.Params = append(e.Params, t)
+	}
+	if e.resultPlan != nil {
+		e.resultParam = len(e.Params)
+		e.addRoot(e.resultParam, types.NewPointer(types.Typ[types.Byte]))
+		e.Params = append(e.Params, wasm.I32)
 	}
 	results := fn.Signature.Results()
 	for i := 0; i < results.Len(); i++ {
@@ -87,7 +107,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 				e.byteViews[x] = true
 			}
 			if x, ok := inst.(*ssa.UnOp); ok && i+1 < len(block.Instrs) &&
-				(borrowHeader(x, block.Instrs[i+1]) || e.borrowArgument(x, block.Instrs[i+1:])) {
+				(borrowHeader(x, block.Instrs[i+1]) || e.borrowArgument(x, block.Instrs[i+1:]) || e.borrowReadOnlyAggregate(x, block.Instrs[i+1:])) {
 				if e.borrowed == nil {
 					e.borrowed = make(map[*ssa.UnOp]bool)
 				}
@@ -108,6 +128,10 @@ func (e *emitter) function(fn *ssa.Function) error {
 				}
 			}
 			if alloc, ok := inst.(*ssa.Alloc); ok {
+				if e.resultPlan != nil && e.resultPlan.allocs[alloc] {
+					e.locals[alloc] = e.scratch()
+					continue
+				}
 				if scalarCell(alloc) {
 					id, err := e.addLocal(alloc.Type().Underlying().(*types.Pointer).Elem())
 					if err != nil {
@@ -120,7 +144,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 					e.locals[alloc] = id
 					continue
 				}
-				if inlineCapture(alloc, block.Instrs[i+1:]) {
+				if e.inlineCapture(alloc, block.Instrs[i+1:]) {
 					if e.inlineCells == nil {
 						e.inlineCells = make(map[*ssa.Alloc]bool)
 					}
@@ -129,7 +153,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 				if !e.suspends[fn] && e.promoteFields(alloc) {
 					continue
 				}
-				if store := readOnlyParam(alloc, block.Instrs[i+1:]); store != nil {
+				if store := readonlyParameter(alloc, block.Instrs[i+1:]); store != nil {
 					if e.paramInits == nil {
 						e.paramInits = make(map[*ssa.Alloc]*ssa.Store)
 					}
@@ -139,12 +163,12 @@ func (e *emitter) function(fn *ssa.Function) error {
 						e.borrowed = make(map[*ssa.UnOp]bool)
 					}
 					e.borrowed[load] = true
-					if init := wrapperInit(alloc, block.Instrs[i+1:]); init != nil {
+					if init := e.wrapperInit(alloc, block.Instrs[i+1:]); init != nil {
 						if e.wrappers == nil {
 							e.wrappers = make(map[*ssa.Alloc]*ssa.Store)
 						}
 						e.wrappers[alloc] = init
-					} else if !e.suspends[fn] && copiedSnapshot(load) && e.frameCell(alloc) {
+					} else if !e.suspends[fn] && e.copiedSnapshot(load) && e.frameCell(alloc) {
 						e.locals[alloc] = e.scratch()
 						continue
 					}
@@ -159,6 +183,9 @@ func (e *emitter) function(fn *ssa.Function) error {
 			}
 			v, ok := inst.(ssa.Value)
 			if !ok {
+				continue
+			}
+			if e.inlineScalars[v] {
 				continue
 			}
 			if e.sliceTemps[v] != nil {
@@ -192,6 +219,18 @@ func (e *emitter) function(fn *ssa.Function) error {
 				}
 				continue
 			}
+			if !e.suspends[fn] {
+				e.matchSnapshot(v)
+				if call, ok := v.(*ssa.Call); ok {
+					e.matchResultCall(call)
+				}
+			}
+			if e.stackSnapshots[v] != 0 {
+				// This pointer-free value lives in the current shadow frame.
+				// Mirroring its address cannot add a heap root.
+				e.locals[v] = e.scratch()
+				continue
+			}
 			typ := v.Type()
 			if box, ok := v.(*ssa.MakeInterface); ok && localInterface(box) {
 				if e.unboxed == nil {
@@ -209,6 +248,22 @@ func (e *emitter) function(fn *ssa.Function) error {
 				return fmt.Errorf("%s: %w", inst, err)
 			}
 			e.locals[v] = id
+			if call, ok := v.(*ssa.Call); ok {
+				if slot, ok := e.resultCalls[call]; ok && !pointerFree(call.Type()) {
+					if e.resultRootSlots == nil {
+						e.resultRootSlots = make(map[int]resultFrameCell)
+					}
+					e.resultRootSlots[id] = slot
+				}
+			}
+		}
+	}
+	e.elideTemporaryRoots(fn)
+	// Pointer-bearing result regions need the same last-use information as
+	// their address registers, even inside an uninterrupted scalar region.
+	for id := range e.resultRootSlots {
+		if _, rooted := e.roots[id]; !rooted {
+			e.roots[id] = len(e.roots) * 4
 		}
 	}
 	e.prepareUnwind(fn)
@@ -251,6 +306,10 @@ func (e *emitter) function(fn *ssa.Function) error {
 			e.normalize(p.Type())
 			e.set(i)
 		}
+	}
+	if e.resultPlan != nil {
+		e.local(wasm.LocalGet, e.resultParam)
+		e.set(e.resultParam)
 	}
 	e.enterUnwind()
 	e.captures(fn)
@@ -335,6 +394,9 @@ func (e *emitter) set(id int) {
 }
 
 func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error {
+	if value, ok := inst.(ssa.Value); ok && e.inlineScalars[value] {
+		return nil
+	}
 	if e.traced {
 		if pc := e.trace.sites[inst]; pc != 0 {
 			e.tracePC(pc)
@@ -342,6 +404,15 @@ func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error
 	}
 	switch x := inst.(type) {
 	case *ssa.Alloc:
+		if e.resultPlan != nil && e.resultPlan.allocs[x] {
+			e.local(wasm.LocalGet, e.resultParam)
+			e.i32(0)
+			e.i32(e.resultPlan.size)
+			e.Code.Fill()
+			e.local(wasm.LocalGet, e.resultParam)
+			e.set(e.locals[x])
+			return nil
+		}
 		if e.registerCells[x] {
 			// Wasm locals start at zero, but a loop can execute an allocation repeatedly.
 			if block.Index != 0 {
@@ -439,8 +510,13 @@ func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error
 			if err := e.checkedPointer(x.Addr); err != nil {
 				return err
 			}
-			e.i32(0)
-			e.Code.Mem(wasm.I32Store, 2, 4)
+			if e.layout.Wide() {
+				e.integer(wasm.I64, 0)
+				e.Code.Mem(wasm.I64Store, 3, e.layout.LenOffset())
+			} else {
+				e.i32(0)
+				e.Code.Mem(wasm.I32Store, 2, e.layout.LenOffset())
+			}
 			return nil
 		}
 		return e.store(x)
@@ -449,9 +525,11 @@ func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error
 	if !ok {
 		return fmt.Errorf("unsupported SSA instruction %T", inst)
 	}
+	e.currentSnapshot = e.stackSnapshots[v]
 	if err := e.value(v); err != nil {
 		return err
 	}
+	e.currentSnapshot = 0
 	if ids, ok := e.tuples[v]; ok {
 		for i := len(ids) - 1; i >= 0; i-- {
 			e.set(ids[i])
@@ -459,6 +537,14 @@ func (e *emitter) instruction(block *ssa.BasicBlock, inst ssa.Instruction) error
 	} else if id, ok := e.locals[v]; ok {
 		e.normalize(v.Type())
 		e.set(id)
+	}
+	if field, ok := v.(*ssa.FieldAddr); ok {
+		structure := field.X.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Struct)
+		// Wide address lowering checks before adding an offset. A zero
+		// offset preserves a checked address in either integer model.
+		if e.layout.Wide() || e.structOffsets(structure)[field.Field] == 0 {
+			e.noteCheckedPointer(v)
+		}
 	}
 	return nil
 }
@@ -547,9 +633,9 @@ func (e *emitter) value(v ssa.Value) error {
 		}
 		if array := e.sliceTemps[x]; array != nil {
 			// Do not pin arguments in the caller's scanned scratch area.
-			e.tempAddress(12)
+			e.tempAddress(e.layout.SliceSize())
 			e.i32(0)
-			e.i32(abi.Size(array))
+			e.i32(e.layout.Size(array))
 			e.Code.Fill()
 		}
 	case *ssa.Extract:
@@ -559,7 +645,7 @@ func (e *emitter) value(v ssa.Value) error {
 			e.tempAddress(-off)
 			if x.Block().Index != 0 {
 				e.i32(0)
-				e.i32(abi.Size(x.Type().Underlying().(*types.Pointer).Elem()))
+				e.i32(e.layout.Size(x.Type().Underlying().(*types.Pointer).Elem()))
 				e.Code.Fill()
 				e.tempAddress(-off)
 			}
@@ -584,7 +670,7 @@ func (e *emitter) value(v ssa.Value) error {
 			return nil
 		}
 		if e.sliceTemps[x] != nil {
-			e.tempAddress(12)
+			e.tempAddress(e.layout.SliceSize())
 			return nil
 		}
 		if init := e.paramInits[x]; init != nil {
@@ -664,7 +750,7 @@ func borrowHeader(x *ssa.UnOp, next ssa.Instruction) bool {
 }
 
 // A single-field aggregate parameter consumes an immutable SSA snapshot.
-// readOnlyParam rules out writes and escaping field addresses. The field
+// readonlyParameter rules out writes and escaping field addresses. The field
 // starts at offset zero, so forwarding its header also cannot pin siblings.
 // For a slice loaded from mutable storage, only let a nonescaping consumer
 // borrow the header across a proven read-only call.
@@ -819,26 +905,6 @@ func testPath(x *ssa.UnOp, test *ssa.TypeAssert) bool {
 		block = block.Preds[0]
 	}
 	return false
-}
-
-// An SSA struct parameter is already an immutable snapshot. A value
-// receiver often gets a local address just to read its fields. Forward
-// the snapshot when neither the address nor a subaddress can escape.
-func readOnlyParam(a *ssa.Alloc, after []ssa.Instruction) *ssa.Store {
-	if a.Heap || len(after) == 0 {
-		return nil
-	}
-	s, ok := after[0].(*ssa.Store)
-	if !ok || s.Addr != a {
-		return nil
-	}
-	if _, ok := s.Val.(*ssa.Parameter); !ok {
-		return nil
-	}
-	if _, ok := s.Val.Type().Underlying().(*types.Struct); !ok || !readOnlyAfter(a, s) {
-		return nil
-	}
-	return s
 }
 
 // A freshly constructed struct can itself serve as the immutable SSA

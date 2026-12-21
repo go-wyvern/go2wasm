@@ -4,9 +4,13 @@ package compiler
 
 import (
 	"fmt"
+	"go/types"
+	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 
+	"github.com/go-wyvern/go2wasm/internal/abi"
 	"github.com/go-wyvern/go2wasm/internal/codegen"
 	"github.com/go-wyvern/go2wasm/internal/frontend"
 	"github.com/go-wyvern/go2wasm/internal/linker"
@@ -22,6 +26,16 @@ const EmbedPrefix = frontend.EmbedPrefix
 
 // Engine selects sources and compile-time options.
 type Engine struct {
+	IntBits int
+
+	// WallClock binds time.Now to the optional system-clock service.
+	WallClock bool
+
+	// MaxMemoryPages overrides the linear memory maximum in 64 KiB pages.
+	// Zero keeps the default: 1 GiB standalone, 256 MiB for linked modules.
+	// A guest always inherits its host's maximum.
+	MaxMemoryPages int
+
 	// Packages maps import paths to their selected input files.
 	Packages map[string]map[string][]byte
 	// HostPath defaults to "host".
@@ -33,6 +47,13 @@ type Engine struct {
 
 // New returns an engine with default options. The zero value is usable.
 func New() *Engine { return &Engine{} }
+
+func (e *Engine) validateMemoryPages() error {
+	if e.MaxMemoryPages < 0 || e.MaxMemoryPages > wasm.MaxMemoryPages {
+		return fmt.Errorf("unsupported maximum memory pages %d (limit %d)", e.MaxMemoryPages, wasm.MaxMemoryPages)
+	}
+	return nil
+}
 
 // HostInterface extracts just the public type and link metadata of a host.
 // Pass the result to CompileGuest or PrepareGuests when the compiler runs
@@ -59,16 +80,34 @@ func (e *Engine) Compile(filename string, src []byte) ([]byte, error) {
 // imports. A Wasm host must provide them before instantiation. The built-in
 // runner does not supply implementations of external declarations.
 func (e *Engine) CompileFiles(files map[string][]byte) ([]byte, error) {
-	pkg, err := frontend.BuildStandalone(files, e.Packages)
+	if err := e.validateMemoryPages(); err != nil {
+		return nil, err
+	}
+	if e.IntBits != 0 && e.IntBits != 32 && e.IntBits != 64 {
+		return nil, fmt.Errorf("unsupported Go integer width %d", e.IntBits)
+	}
+	model := abi.Model{IntBits: e.IntBits}
+	pkg, err := frontend.BuildStandaloneModel(files, e.Packages, model)
 	if err != nil {
 		return nil, err
 	}
-	return emit(pkg, nil, linker.Contract{}, e.GOROOT != "")
+	m, err := codegen.LowerModel(pkg, nil, linker.Contract{}, e.GOROOT != "", model, e.WallClock)
+	if err != nil {
+		return nil, err
+	}
+	if e.MaxMemoryPages != 0 && m.MemoryPages > e.MaxMemoryPages {
+		return nil, fmt.Errorf("initial memory requires %d pages, maximum is %d", m.MemoryPages, e.MaxMemoryPages)
+	}
+	m.MaxMemoryPages = e.MaxMemoryPages
+	return wasm.Encode(m), nil
 }
 
 // CompileHost builds an independent host with a versioned public API.
 func (e *Engine) CompileHost(files map[string][]byte) ([]byte, error) {
-	pkg, err := frontend.BuildPackage(files, e.Packages, "", "")
+	if err := e.validateMemoryPages(); err != nil {
+		return nil, err
+	}
+	pkg, err := frontend.BuildPackageModel(files, e.Packages, "", "", abi.Model{IntBits: e.IntBits})
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +115,7 @@ func (e *Engine) CompileHost(files map[string][]byte) ([]byte, error) {
 	if path == "" {
 		path = linker.Host
 	}
-	return emitHost(pkg, pkg, path)
+	return emitHost(pkg, pkg, path, abi.Model{IntBits: e.IntBits}, e.WallClock, e.MaxMemoryPages)
 }
 
 // CompileHostPackage builds an application host exposing one of its imported
@@ -85,7 +124,10 @@ func (e *Engine) CompileHost(files map[string][]byte) ([]byte, error) {
 // selected package determines the guest ABI. Their export names must be disjoint.
 // Use a guest Engine without a source override for path when compiling scripts.
 func (e *Engine) CompileHostPackage(files map[string][]byte, path string) ([]byte, error) {
-	root, err := frontend.BuildPackage(files, e.Packages, "", "")
+	if err := e.validateMemoryPages(); err != nil {
+		return nil, err
+	}
+	root, err := frontend.BuildPackageModel(files, e.Packages, "", "", abi.Model{IntBits: e.IntBits})
 	if err != nil {
 		return nil, err
 	}
@@ -93,10 +135,65 @@ func (e *Engine) CompileHostPackage(files map[string][]byte, path string) ([]byt
 	if public == nil {
 		return nil, fmt.Errorf("host does not import package %q", path)
 	}
-	return emitHost(root, public, path)
+	return emitHost(root, public, path, abi.Model{IntBits: e.IntBits}, e.WallClock, e.MaxMemoryPages)
 }
 
-func emitHost(root, public *ssa.Package, path string) ([]byte, error) {
+func (e *Engine) CompileHostPackages(files map[string][]byte, paths ...string) ([]byte, error) {
+	if err := e.validateMemoryPages(); err != nil {
+		return nil, err
+	}
+	if len(paths) == 0 {
+		return nil, fmt.Errorf("host requires at least one shared package")
+	}
+	root, err := frontend.BuildPackageModel(files, e.Packages, "", "", abi.Model{IntBits: e.IntBits})
+	if err != nil {
+		return nil, err
+	}
+	shared := make(map[string]*types.Package)
+	var visit func(*types.Package) error
+	visit = func(pkg *types.Package) error {
+		path := pkg.Path()
+		if pkg == types.Unsafe || path == "runtime" || path == frontend.EventPath || path == frontend.ConsolePath {
+			return nil
+		}
+		if _, ok := shared[path]; ok {
+			return nil
+		}
+		if err := module.CheckImportPath(path); err != nil {
+			return err
+		}
+		shared[path] = pkg
+		for _, dep := range pkg.Imports() {
+			if err := visit(dep); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, path := range paths {
+		pkg := root.Prog.ImportedPackage(path)
+		if pkg == nil {
+			return nil, fmt.Errorf("host does not import package %q", path)
+		}
+		if err := visit(pkg.Pkg); err != nil {
+			return nil, err
+		}
+	}
+	sharedPaths := slices.Sorted(maps.Keys(shared))
+	packages := make([]*types.Package, 0, len(shared))
+	for _, path := range sharedPaths {
+		packages = append(packages, shared[path])
+	}
+	exports, err := frontend.ExportPackages(nil, packages)
+	if err != nil {
+		return nil, err
+	}
+	// Every imported declaration supplied by the host must have the same
+	// executable ownership, including functions taken as values by guests.
+	return emitModel(root, nil, linker.NewHostPackages(paths[0], exports, codegen.HostPackageSymbols(root, sharedPaths)).WithMaxMemoryPages(e.MaxMemoryPages).WithSymbolEncoding(1).WithTypeMetadata(linker.TypeMetadataAncestors), false, abi.Model{IntBits: e.IntBits}, e.WallClock)
+}
+
+func emitHost(root, public *ssa.Package, path string, model abi.Model, wallClock bool, maxMemoryPages int) ([]byte, error) {
 	if err := module.CheckImportPath(path); err != nil {
 		return nil, err
 	}
@@ -107,7 +204,7 @@ func emitHost(root, public *ssa.Package, path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return emit(root, public, linker.NewHost(path, api), false)
+	return emitModel(root, public, linker.NewHost(path, api).WithMaxMemoryPages(maxMemoryPages), false, model, wallClock)
 }
 
 // CompileGuest checks imports of the Go package declared by the saved host.
@@ -132,7 +229,12 @@ func (e *Engine) PrepareGuest(host []byte, imports ...string) (func(map[string][
 	if err != nil {
 		return nil, err
 	}
-	root, err := frontend.PrepareGuest(e.Packages, c.Path, c.API, imports)
+	var root func(map[string][]byte) (*ssa.Package, error)
+	if len(c.Packages) != 0 {
+		root, err = frontend.PrepareGuestPackagesModel(e.Packages, c.Packages, imports, abi.Model{IntBits: c.GoIntBits})
+	} else {
+		root, err = frontend.PrepareGuestModel(e.Packages, c.Path, c.API, imports, abi.Model{IntBits: e.IntBits})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +248,7 @@ func (e *Engine) PrepareGuest(host []byte, imports ...string) (func(map[string][
 		if err != nil {
 			return nil, err
 		}
-		return emit(pkg, nil, c.Guest(), false)
+		return emitModel(pkg, nil, c.Guest(), false, abi.Model{IntBits: c.GoIntBits}, c.WallClock)
 	}, nil
 }
 
@@ -159,7 +261,12 @@ func (e *Engine) PrepareGuests(host []byte, imports ...string) (func(map[string]
 	if err != nil {
 		return nil, err
 	}
-	root, err := frontend.PrepareGuests(e.Packages, c.Path, c.API, imports)
+	var root func(map[string][]byte) (*ssa.Package, error)
+	if len(c.Packages) != 0 {
+		root, err = frontend.PrepareGuestsPackagesModel(e.Packages, c.Packages, imports, abi.Model{IntBits: c.GoIntBits})
+	} else {
+		root, err = frontend.PrepareGuestsModel(e.Packages, c.Path, c.API, imports, abi.Model{IntBits: e.IntBits})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +278,7 @@ func (e *Engine) PrepareGuests(host []byte, imports ...string) (func(map[string]
 		if err != nil {
 			return nil, err
 		}
-		return emit(pkg, nil, c.Guest(), false)
+		return emitModel(pkg, nil, c.Guest(), false, abi.Model{IntBits: c.GoIntBits}, c.WallClock)
 	}, nil
 }
 
@@ -182,9 +289,16 @@ func HostImportPath(host []byte) (string, error) {
 }
 
 func emit(pkg, public *ssa.Package, c linker.Contract, mountRoot bool) ([]byte, error) {
-	module, err := codegen.Lower(pkg, public, c, mountRoot)
+	return emitModel(pkg, public, c, mountRoot, abi.Model{})
+}
+
+func emitModel(pkg, public *ssa.Package, c linker.Contract, mountRoot bool, model abi.Model, clock ...bool) ([]byte, error) {
+	module, err := codegen.LowerModel(pkg, public, c, mountRoot, model, clock...)
 	if err != nil {
 		return nil, err
+	}
+	if module.MaxMemoryPages != 0 && module.MemoryPages > module.MaxMemoryPages {
+		return nil, fmt.Errorf("initial memory requires %d pages, maximum is %d", module.MemoryPages, module.MaxMemoryPages)
 	}
 	return wasm.Encode(module), nil
 }

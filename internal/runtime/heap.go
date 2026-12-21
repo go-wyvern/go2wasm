@@ -33,6 +33,7 @@ func initHeapLayout(staticEnd, globalsEnd, stackSize uint32) {
 	store(shadowLimit, stackSize)
 	store(shadowCapacity, stackSize)
 	store(staticRoots, globalsEnd)
+	store(weakHead, 3) // weak pointers + bubbles; record addresses are aligned
 }
 
 func heapEnsure(end uint32) bool {
@@ -306,6 +307,7 @@ func collect() {
 		block := pending
 		pending = heapScan(block+heapHeader, block+(load(block)&^7), load(block+4))
 	}
+	heapWeak(top)
 	if load(finalizerHead) != 0 {
 		heapFinalizers(top)
 	}
@@ -320,6 +322,42 @@ func collect() {
 	}
 	heapSweep(base, top)
 	traceGC(1)
+}
+
+// Actual weak values mark their identity record during the ordinary root
+// traversal. The registry links themselves are complemented, so an unused
+// record can be removed even while its subject remains live. Clear subjects
+// before finalizer marking: a queued or resurrectable object must not make an
+// existing weak reference strong again.
+func heapWeak(top uint32) {
+	base := load(heapBase)
+	var previous uint32
+	for record := load(weakHead) &^ 7; record != 0; {
+		next := ^load(record)
+		keep := load(heapOwner(top, record))&heapMarked != 0
+		if encoded := load(record + 4); keep && encoded != 0 {
+			ptr := ^encoded
+			if ptr >= base && ptr < top {
+				block := heapOwner(top, ptr)
+				header := load(block)
+				if ptr < block+heapHeader || header&(heapUsed|heapMarked) != heapUsed|heapMarked {
+					store(record+4, 0)
+					keep = false
+				}
+			}
+		}
+		if keep {
+			previous = record
+		} else {
+			if previous == 0 {
+				store(weakHead, next|load(weakHead)&7)
+			} else {
+				store(previous, ^next)
+			}
+			store(record, ^uint32(0))
+		}
+		record = next
+	}
 }
 
 func heapIndexBlocks(base, top uint32) {
@@ -424,7 +462,7 @@ func heapSweep(base, top uint32) {
 // A queued subject stays alive even if another GC precedes dispatch.
 func heapFinalizers(top uint32) {
 	meta := load(finalizerHead)
-	table, count := load(meta), load(meta+4)
+	table, count := load(meta), load(meta+valueLenOffset)
 	pending := heapScan(finalizerHead, finalizerHead+4, 0)
 	for i := uint32(0); i < count; i++ {
 		for f := load(table + 4*i); f != 0; f = load(f) {

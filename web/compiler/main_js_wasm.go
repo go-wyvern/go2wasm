@@ -39,6 +39,12 @@ func compile(request js.Value) ([]byte, error) {
 		return nil, fmt.Errorf("files: %w", err)
 	}
 	compiler := compiler.New()
+	if option := request.Get("wallClock"); !option.IsUndefined() {
+		if option.Type() != js.TypeBoolean {
+			return nil, fmt.Errorf("wallClock must be a boolean")
+		}
+		compiler.WallClock = option.Bool()
+	}
 	if packages := request.Get("packages"); !packages.IsUndefined() {
 		if !isRecord(packages) {
 			return nil, fmt.Errorf("packages must map import paths to source files")

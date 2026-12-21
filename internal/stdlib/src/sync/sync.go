@@ -4,6 +4,11 @@
 // No channel operation occurs between testing a lock and reserving it.
 package sync
 
+import (
+	"runtime"
+	"unsafe"
+)
+
 type Locker interface {
 	Lock()
 	Unlock()
@@ -20,8 +25,17 @@ type waitQueue struct {
 	first, last *waiter
 }
 
-func (q *waitQueue) push() chan struct{} {
+func signalChannel() chan struct{} {
+	ready := make(chan struct{})
+	runtime.UnbubbleChannel(unsafe.Pointer(&ready))
+	return ready
+}
+
+func (q *waitQueue) push(durable bool) chan struct{} {
 	w := &waiter{ready: make(chan struct{})}
+	if !durable {
+		runtime.UnbubbleChannel(unsafe.Pointer(&w.ready))
+	}
 	if q.last == nil {
 		q.first = w
 	} else {
@@ -60,7 +74,7 @@ func (m *Mutex) Lock() {
 	if m.TryLock() {
 		return
 	}
-	<-m.queue.push()
+	<-m.queue.push(false)
 }
 func (m *Mutex) Unlock() {
 	if !m.busy {
@@ -93,7 +107,7 @@ func (rw *RWMutex) RLock() {
 		return
 	}
 	if rw.resume == nil {
-		rw.resume = make(chan struct{})
+		rw.resume = signalChannel()
 	}
 	rw.waiting++
 	<-rw.resume
@@ -117,7 +131,7 @@ func (rw *RWMutex) TryLock() bool {
 func (rw *RWMutex) Lock() {
 	rw.writer.Lock()
 	if rw.readers != 0 {
-		rw.drained = make(chan struct{})
+		rw.drained = signalChannel()
 		<-rw.drained
 	}
 }
@@ -158,11 +172,22 @@ func (o *Once) Do(f func()) {
 }
 
 type WaitGroup struct {
-	n    int
-	zero chan struct{}
+	n      int
+	zero   chan struct{}
+	bubble uintptr
 }
 
 func (w *WaitGroup) Add(n int) {
+	bubble := runtime.CurrentBubble()
+	if w.bubble != 0 && w.bubble != bubble {
+		panic("sync: WaitGroup.Add called from inside and outside synctest bubble")
+	}
+	if bubble != 0 && runtime.IsHeapPointer(unsafe.Pointer(w)) {
+		if w.n != 0 && w.bubble == 0 {
+			panic("sync: WaitGroup.Add called from inside and outside synctest bubble")
+		}
+		w.bubble = bubble
+	}
 	w.n += n
 	if w.n < 0 {
 		panic("sync: negative WaitGroup counter")
@@ -170,18 +195,29 @@ func (w *WaitGroup) Add(n int) {
 	if w.n == 0 && w.zero != nil {
 		close(w.zero)
 		w.zero = nil
+		w.bubble = 0
 	}
 }
 func (w *WaitGroup) Done()       { w.Add(-1) }
 func (w *WaitGroup) Go(f func()) { w.Add(1); go func() { defer w.Done(); f() }() }
 func (w *WaitGroup) Wait() {
 	if w.n == 0 {
+		if w.bubble == runtime.CurrentBubble() {
+			w.bubble = 0
+		}
 		return
 	}
 	if w.zero == nil {
-		w.zero = make(chan struct{})
+		w.zero = signalChannel()
+	}
+	durable := w.bubble != 0 && w.bubble == runtime.CurrentBubble()
+	if durable {
+		runtime.BeginDurableWait()
 	}
 	<-w.zero
+	if durable {
+		runtime.EndDurableWait()
+	}
 }
 
 // A Pool may drop an item at any time. Retain at most one per pool.
@@ -211,7 +247,7 @@ type Cond struct {
 
 func NewCond(l Locker) *Cond { return &Cond{L: l} }
 func (c *Cond) Wait() {
-	w := c.wait.push()
+	w := c.wait.push(true)
 	c.L.Unlock()
 	<-w
 	c.L.Lock()

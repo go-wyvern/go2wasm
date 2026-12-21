@@ -12,8 +12,11 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-func scalar(t types.Type) (byte, error) {
+func (p *program) scalar(t types.Type) (byte, error) {
 	if b, ok := t.Underlying().(*types.Basic); ok {
+		if p.layout.Wide() && (b.Kind() == types.Int || b.Kind() == types.Uint || b.Kind() == types.UntypedInt || b.Kind() == types.UntypedRune) {
+			return wasm.I64, nil
+		}
 		switch b.Kind() {
 		// The inner expression in x << (1 << n) can retain
 		// its untyped integer kind until SSA converts the shift count.
@@ -31,18 +34,35 @@ func scalar(t types.Type) (byte, error) {
 }
 
 func unsigned(t types.Type) bool {
-	return t.Underlying().(*types.Basic).Info()&types.IsUnsigned != 0
+	// Only concrete basic types have an unsigned integer representation.
+	b, ok := types.Unalias(t).Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsUnsigned != 0
 }
 
 func (e *emitter) load(v ssa.Value) error {
 	if id, ok := e.locals[v]; ok {
+		// Deferred calls replace SSA locals with their already-evaluated
+		// captured arguments. Prefer those frozen values to rematerializing
+		// an expression from the registration's original operands.
 		e.local(wasm.LocalGet, id)
+		return nil
+	}
+	if e.inlineScalars[v] {
+		if err := e.value(v); err != nil {
+			return err
+		}
+		e.normalize(v.Type())
 		return nil
 	}
 	if fn, ok := v.(*ssa.Function); ok {
 		return e.callback(fn)
 	}
 	if g, ok := v.(*ssa.Global); ok {
+		if accessor, ok := e.externalGlobals[g]; ok {
+			e.Code.Op(wasm.Call)
+			e.Code.Index(accessor)
+			return nil
+		}
 		if g.Pkg.Pkg.Path() == "runtime" && g.Name() == "MemProfileRate" {
 			e.i32(runtime.ProfileRate)
 			return nil
@@ -76,7 +96,7 @@ func (e *emitter) load(v ssa.Value) error {
 	// SSA represents zero structs and arrays as constants without a
 	// go/constant value. Stores always copy their bytes out of this region.
 	if c.Value == nil && aggregate(c.Type()) {
-		size, err := storageSize(c.Type())
+		size, err := e.storageSize(c.Type())
 		if err != nil {
 			return err
 		}
@@ -84,7 +104,7 @@ func (e *emitter) load(v ssa.Value) error {
 		e.address(e.zeroBase)
 		return nil
 	}
-	t, err := scalar(c.Type())
+	t, err := e.scalar(c.Type())
 	if err != nil {
 		return err
 	}
@@ -138,11 +158,11 @@ func (e *emitter) convert(v ssa.Value, target types.Type) error {
 	if err := e.load(v); err != nil {
 		return err
 	}
-	src, err := scalar(v.Type())
+	src, err := e.scalar(v.Type())
 	if err != nil {
 		return err
 	}
-	dst, err := scalar(target)
+	dst, err := e.scalar(target)
 	if err != nil {
 		return err
 	}
@@ -216,5 +236,19 @@ func (e *emitter) normalize(t types.Type) {
 		e.Code.Op(wasm.I32Shl)
 		e.i32(32 - width)
 		e.Code.Op(wasm.I32ShrS)
+	}
+}
+
+func (e *emitter) widenInt() {
+	if e.layout.Wide() {
+		e.Code.Op(wasm.I64ExtendI32U)
+	}
+}
+
+func (e *emitter) goInt(n int) {
+	if e.layout.Wide() {
+		e.integer(wasm.I64, int64(n))
+	} else {
+		e.i32(n)
 	}
 }

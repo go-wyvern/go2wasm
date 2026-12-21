@@ -90,7 +90,7 @@ const (
 	taskBuffer      = 52 // reusable channel operation
 	taskCacheBytes  = 56
 	taskCaller      = 60 // previous task on a synchronous cross-queue entry
-	taskBytes       = 64
+	taskBytes       = 72
 	frameCacheLimit = 16 << 10
 )
 
@@ -101,10 +101,18 @@ func ownerQueue() uint32 {
 	return heapStatic
 }
 
+func currentBubble() uint32 {
+	if task := load(ActiveTask); task != 0 {
+		return load(task + taskBubble)
+	}
+	return 0
+}
+
 func enqueue(id, mode uint32) uint32 {
 	queue := ownerQueue()
 	task := alloc(taskBytes)
 	store(task+taskOwner, queue)
+	store(task+taskBubble, currentBubble())
 	store(task+taskEvent, id)
 	appendNode(queue, task)
 	if mode == Ready {
@@ -185,6 +193,26 @@ func runReady(queue uint32) bool {
 	return true
 }
 
+// Linked modules share one Go scheduler. Queue membership records lifetime
+// and roots, not a restriction on which goroutine can complete a channel
+// operation. Scan live queues in round-robin order so a synchronous wait can
+// make progress through host/guest cycles without favoring a polling caller.
+func runReadyShared(first uint32) uint32 {
+	for n := uint32(0); n <= MaxGuests; n++ {
+		group := (first + n) % (MaxGuests + 1)
+		queue := uint32(heapStatic)
+		if group != 0 {
+			queue = load(RegistryBase + (group-1)*RegistryStride)
+		}
+		if queue <= HostReservation || load(queue+readyList) == 0 {
+			continue
+		}
+		runReady(queue)
+		return group + 1
+	}
+	return 0
+}
+
 // Crossing into another queue is safe. Recursively dispatching or
 // detaching any active queue would invalidate an in-progress traversal.
 func queueBusy(queue uint32) bool {
@@ -224,8 +252,10 @@ func runTasks(queue, id uint32) {
 		}
 		task = next
 	}
+	nextReady := uint32(0)
 	for turns := uint32(0); turns < dispatchBudget && load(queue+channelWaits) != 0; turns++ {
-		if !runReady(queue) {
+		nextReady = runReadyShared(nextReady)
+		if nextReady == 0 {
 			break
 		}
 	}

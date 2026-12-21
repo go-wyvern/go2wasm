@@ -7,6 +7,19 @@ import (
 	"strings"
 )
 
+const Enabled = false
+
+// CAST and PCT have no self-test work outside FIPS mode, matching the upstream
+// disabled path. This portable module refuses requested FIPS operation.
+func CAST(name string, f func() error) {
+	if strings.ContainsAny(name, ",#=:") {
+		panic("fips: invalid self-test name: " + name)
+	}
+	RequirePortable()
+}
+
+func PCT(name string, f func() error) { CAST(name, f) }
+
 // The import-free module has a private environment. Reject checksum
 // operations if that environment asks for FIPS mode. This target cannot
 // supply a validated cryptographic module.

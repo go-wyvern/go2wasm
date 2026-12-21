@@ -25,11 +25,13 @@ async function start(wasm, host, javascript) {
   }
   const usesJS = required.some(i => i.module === 'go2wasm.js' && i.name === 'call' && i.kind === 'function')
   const usesRandom = required.some(i => i.module === 'go2wasm.random' && i.name === 'fill' && i.kind === 'function')
-  if (usesRandom || usesJS) {
+  const usesClock = required.some(i => i.module === 'go2wasm.clock' && i.name === 'now' && i.kind === 'function')
+  if (usesRandom || usesJS || usesClock) {
     if (host !== undefined) throw new Error('Only standalone and host modules can import services')
     if (usesJS && javascript !== true) throw new Error('syscall/js requires javascript: true for trusted programs')
-    const { javascriptImports, randomImports } = await import('./javascript.js')
+    const { javascriptImports, randomImports, clockImports } = await import('./javascript.js')
     if (usesRandom) imports['go2wasm.random'] = randomImports(() => program)
+    if (usesClock) imports['go2wasm.clock'] = clockImports()
     if (usesJS) imports['go2wasm.js'] = javascriptImports(() => program)
   }
   if (host !== undefined) {
@@ -41,7 +43,7 @@ async function start(wasm, host, javascript) {
     }
     const parent = await WebAssembly.compile(host)
     const services = WebAssembly.Module.imports(parent)
-    if (services.some(i => i.module === 'go2wasm.js' || i.module === 'go2wasm.random')) {
+    if (services.some(i => i.module === 'go2wasm.js' || i.module === 'go2wasm.random' || i.module === 'go2wasm.clock')) {
       const { instantiateHost } = await import('./javascript.js')
       parentExports = (await instantiateHost(parent, { javascript })).exports
     } else {

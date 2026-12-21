@@ -46,8 +46,17 @@ func (e *emitter) rootLocal() int {
 }
 
 func (e *emitter) prepareUnwind(fn *ssa.Function) {
-	if e.panicFn == nil || fn.Pkg == e.panicFn.Pkg && fn.Name() != "main" {
+	if e.panicFn == nil {
 		return
+	}
+	if fn.Pkg == e.panicFn.Pkg && fn.Name() != "main" {
+		// Panic construction cannot recursively enter its own unwinder.
+		// Public runtime APIs are ordinary Go code, including their lexical
+		// closures, and need the same defer/recover behavior as user code.
+		file := fn.Prog.Fset.Position(fn.Pos()).Filename
+		if fn.Name() == "drainGoexit" || !strings.HasSuffix(file, "api.go") {
+			return
+		}
 	}
 	e.fn = fn
 	e.permission = -1
@@ -195,7 +204,7 @@ func (e *emitter) pushDefer(x *ssa.Defer) error {
 	e.i32(index)
 	e.Code.Mem(wasm.I32Store, 2, 4)
 	for i, v := range args {
-		k, err := representation(v.Type())
+		k, err := e.representation(v.Type())
 		if err != nil {
 			return err
 		}
@@ -384,6 +393,7 @@ func (e *emitter) makePanic(v ssa.Value, code int) error {
 	e.i32(runtime.Pending)
 	if code == runtime.Fault {
 		e.word(runtime.Fault)
+		e.widenInt()
 		e.word(runtime.FaultName)
 		e.clearWord(runtime.Fault)
 		e.clearWord(runtime.FaultName)
@@ -395,7 +405,7 @@ func (e *emitter) makePanic(v ssa.Value, code int) error {
 		} else if err := e.load(v); err != nil {
 			return err
 		}
-		e.i32(code)
+		e.goInt(code)
 		e.Code.Op(wasm.Call)
 		e.Code.Index(e.indices[e.panicFn])
 	}
@@ -469,7 +479,7 @@ func (e *emitter) deferredCall(site *ssa.Defer) error {
 	saved := e.locals
 	e.locals = make(map[ssa.Value]int)
 	for i, v := range callArgs(&site.Call) {
-		kind, err := representation(v.Type())
+		kind, err := e.representation(v.Type())
 		if err != nil {
 			return err
 		}

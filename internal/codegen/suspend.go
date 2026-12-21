@@ -44,8 +44,9 @@ func blocksTask(i ssa.Instruction) bool {
 	return false
 }
 
-// An indirect call or an external host method can lead to a wait. Propagate
-// this fact to callers, including mutually recursive components.
+// Indirect calls and unknown external host methods can lead to a wait. Reuse
+// proven host effects when available, then propagate waits through callers,
+// including mutually recursive components.
 func (p *program) findSuspensions(funcs []*ssa.Function) {
 	p.suspends = make(map[*ssa.Function]bool)
 	p.deferSites = make(map[*ssa.Function][]*ssa.Defer)
@@ -84,6 +85,13 @@ func (p *program) findSuspensions(funcs []*ssa.Function) {
 					continue
 				}
 				callers[f] = append(callers[f], caller)
+				if p.guest && p.sharedFunction(f) {
+					waits, known := p.sharedSuspends[p.functionName(f)]
+					if !known || waits {
+						mark(f)
+					}
+					continue
+				}
 				if f.Blocks == nil && f.Pkg != nil {
 					path := f.Pkg.Pkg.Path()
 					if path == p.hostPath || path == frontend.EventPath && f.Name() == "Wait" ||
@@ -100,6 +108,16 @@ func (p *program) findSuspensions(funcs []*ssa.Function) {
 		}
 		pending = pending[1:]
 	}
+}
+
+func (p *program) exportSuspensions() map[string]bool {
+	effects := make(map[string]bool, len(p.exports))
+	for fn, name := range p.exports {
+		if name != "" {
+			effects[name] = p.suspends[fn]
+		}
+	}
+	return effects
 }
 
 func (e *emitter) canSuspend(i ssa.Instruction) bool {

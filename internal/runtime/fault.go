@@ -29,4 +29,5 @@ const (
 	faultUnsafeSliceNil
 	faultUnsafeStringLen
 	faultUnsafeStringNil
+	faultBubbleChannel
 )

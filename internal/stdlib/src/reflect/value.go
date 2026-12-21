@@ -21,6 +21,7 @@ func fromSlot(t *rtype, p unsafe.Pointer) Value {
 	if t == nil {
 		return Value{}
 	}
+	t = canonicalFunc(t)
 	if t.flags&1 != 0 {
 		p = *(*unsafe.Pointer)(p)
 		// Nil slices and interfaces passed through a call frame may use
@@ -50,7 +51,7 @@ func (v Value) Type() Type {
 	if !v.IsValid() {
 		panic("reflect: invalid Value")
 	}
-	return v.typ
+	return canonicalFunc(v.typ)
 }
 func (v Value) CanAddr() bool { return v.addr }
 func (v Value) CanSet() bool  { return v.addr && !v.ro }
@@ -166,12 +167,12 @@ func (v Value) Len() int {
 		return v.typ.elem.n
 	case Map:
 		if p := v.pointer(); p != nil {
-			return *(*int)(p)
+			return int(*(*uint32)(p))
 		}
 		return 0
 	case Chan:
 		if p := v.pointer(); p != nil {
-			return *(*int)(unsafe.Add(p, 4))
+			return int(*(*uint32)(unsafe.Add(p, 4)))
 		}
 		return 0
 	case String, Slice:
@@ -188,7 +189,7 @@ func (v Value) Cap() int {
 		return v.Len()
 	case Chan:
 		if p := v.pointer(); p != nil {
-			return *(*int)(unsafe.Add(p, 8))
+			return int(*(*uint32)(unsafe.Add(p, 8)))
 		}
 		return 0
 	case Slice:
@@ -267,7 +268,9 @@ func (v Value) Bool() bool   { v.typ.check(Bool); return *(*bool)(v.ptr) }
 func (v Value) CanInt() bool { return v.Kind() >= Int && v.Kind() <= Int64 }
 func (v Value) Int() int64 {
 	switch v.Kind() {
-	case Int, Int32:
+	case Int:
+		return int64(*(*int)(v.ptr))
+	case Int32:
 		return int64(*(*int32)(v.ptr))
 	case Int8:
 		return int64(*(*int8)(v.ptr))
@@ -281,7 +284,9 @@ func (v Value) Int() int64 {
 func (v Value) CanUint() bool { return v.Kind() >= Uint && v.Kind() <= Uintptr }
 func (v Value) Uint() uint64 {
 	switch v.Kind() {
-	case Uint, Uint32, Uintptr:
+	case Uint:
+		return uint64(*(*uint)(v.ptr))
+	case Uint32, Uintptr:
 		return uint64(*(*uint32)(v.ptr))
 	case Uint8:
 		return uint64(*(*uint8)(v.ptr))

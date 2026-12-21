@@ -6,10 +6,12 @@
 package fips140only
 
 import "crypto/internal/fips140"
+import "crypto/internal/fips140/drbg"
 import "crypto/internal/fips140/sha256"
 import "crypto/internal/fips140/sha3"
 import "crypto/internal/fips140/sha512"
 import "hash"
+import "io"
 
 // fips140only.go
 func Enforced() bool {
@@ -22,4 +24,8 @@ func ApprovedHash(h hash.Hash) bool {
 	default:
 		return false
 	}
+}
+func ApprovedRandomReader(r io.Reader) bool {
+	_, ok := r.(drbg.DefaultReader)
+	return ok
 }

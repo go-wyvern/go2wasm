@@ -93,7 +93,19 @@ func (e *emitter) call(x *ssa.Call) error {
 			case "selectChannels":
 				return e.reflectSelect(c.Args[0], c.Args[1])
 			case "makeMap", "clearMap", "mapSlot", "makeChan", "closeChan":
-				for _, arg := range c.Args {
+				for i, arg := range c.Args {
+					if i == 0 && (fn.Name() == "makeChan" || fn.Name() == "makeMap") {
+						if fn.Name() == "makeMap" {
+							if err := e.mapHint(arg); err != nil {
+								return err
+							}
+						} else {
+							if err := e.checkedCount(arg, runtime.FaultMakeChan); err != nil {
+								return err
+							}
+						}
+						continue
+					}
 					if err := e.load(arg); err != nil {
 						return err
 					}
@@ -179,6 +191,13 @@ func (e *emitter) call(x *ssa.Call) error {
 	}
 	if fn.Pkg == e.root && x.Block() != nil && fn == x.Parent() {
 		e.recursive = true
+	}
+	if e.resultPlan != nil && e.resultPlan.tails[x] != nil {
+		e.local(wasm.LocalGet, e.resultParam)
+		id = e.resultCells[fn].index
+	} else if slot, ok := e.resultCalls[x]; ok {
+		e.tempAddress(-slot.offset)
+		id = e.resultCells[fn].index
 	}
 	e.transferRoots(x)
 	e.Code.Op(wasm.Call)

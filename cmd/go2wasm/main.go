@@ -61,6 +61,7 @@ func cli(args []string, out io.Writer) error {
 	var output, mode, name, hostPath, hostImport string
 	var events []event
 	root := flags.String("goroot", "", "read-only Go source directory")
+	wallClock := flags.Bool("wallclock", false, "sample the system clock in time.Now")
 	flags.StringVar(&hostPath, "host", "", "compiled host module")
 	switch cmd {
 	case "build":
@@ -124,6 +125,7 @@ func cli(args []string, out io.Writer) error {
 		return errors.New("-goroot requires a standalone module")
 	}
 	engine.GOROOT = *root
+	engine.WallClock = *wallClock
 	engine.HostPath = hostImport
 	if cmd == "run" && filepath.Ext(input) == ".wasm" {
 		module, err = os.ReadFile(input)

@@ -13,12 +13,14 @@ export async function instantiateHost(input, { javascript = false } = {}) {
   const required = WebAssembly.Module.imports(module)
   const requiresJS = required.some(i => i.module === 'go2wasm.js')
   const requiresRandom = required.some(i => i.module === 'go2wasm.random')
+  const requiresClock = required.some(i => i.module === 'go2wasm.clock')
   let instance
   if (requiresJS) {
     if (javascript !== true) throw new Error('syscall/js requires javascript: true for trusted programs')
     imports['go2wasm.js'] = javascriptImports(() => instance.exports)
   }
   if (requiresRandom) imports['go2wasm.random'] = randomImports(() => instance.exports)
+  if (requiresClock) imports['go2wasm.clock'] = clockImports()
   instance = await WebAssembly.instantiate(module, imports)
   if (requiresJS || requiresRandom) instance.exports.__go2wasm_start()
   return instance
@@ -40,6 +42,15 @@ export function readHeapStats(memory) {
     totalAlloc: data.getBigUint64(148, true), mallocs: data.getBigUint64(156, true),
     collections: data.getUint32(72, true), timed: clock.timed, pauseMs: clock.ms,
   }
+}
+
+// Clock samples advance inside long-running Wasm calls. Combine Unix time
+// with a monotonic elapsed clock so watchdogs can observe sub-millisecond work.
+export function clockImports() {
+  const unix = BigInt(Date.now()) * 1000000n
+  const monotonic = performance.now.bind(performance)
+  const start = monotonic()
+  return { now: () => unix + BigInt(Math.floor((monotonic() - start) * 1000000)) }
 }
 
 // A request for random bytes never enables access to the JS handle table.

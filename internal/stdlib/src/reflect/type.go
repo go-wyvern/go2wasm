@@ -178,6 +178,8 @@ type rtype struct {
 	mapKey          uint32
 	underlying      uint64
 	next            *rtype
+	canonicalKey    string
+	generation      uint32
 }
 type field struct {
 	name     string
@@ -213,7 +215,7 @@ func TypeOf(x any) Type {
 	if t == nil {
 		return nil
 	}
-	return t
+	return canonicalFunc(t)
 }
 func TypeFor[T any]() Type       { return TypeOf((*T)(nil)).Elem() }
 func (t *rtype) String() string  { return t.text }
@@ -233,15 +235,15 @@ func (t *rtype) Elem() Type {
 	if t.elem == nil {
 		panic("reflect: Elem of invalid type")
 	}
-	return t.elem
+	return canonicalFunc(t.elem)
 }
-func (t *rtype) Key() Type     { t.check(Map); return t.key }
+func (t *rtype) Key() Type     { t.check(Map); return canonicalFunc(t.key) }
 func (t *rtype) Len() int      { t.check(Array); return t.n }
 func (t *rtype) NumField() int { t.check(Struct); return len(t.fields) }
 func (t *rtype) Field(i int) StructField {
 	t.check(Struct)
 	f := t.fields[i]
-	return StructField{f.name, f.pkg, f.typ, f.tag, f.off, []int{i}, f.embedded}
+	return StructField{f.name, f.pkg, canonicalFunc(f.typ), f.tag, f.off, []int{i}, f.embedded}
 }
 func (t *rtype) FieldByIndex(index []int) (f StructField) {
 	for i, j := range index {
@@ -328,8 +330,8 @@ func (t *rtype) check(k Kind) {
 func (t *rtype) Comparable() bool { return t.flags&2 != 0 }
 func (t *rtype) NumIn() int       { t.check(Func); return len(t.in) }
 func (t *rtype) NumOut() int      { t.check(Func); return len(t.out) }
-func (t *rtype) In(i int) Type    { t.check(Func); return t.in[i] }
-func (t *rtype) Out(i int) Type   { t.check(Func); return t.out[i] }
+func (t *rtype) In(i int) Type    { t.check(Func); return canonicalFunc(t.in[i]) }
+func (t *rtype) Out(i int) Type   { t.check(Func); return canonicalFunc(t.out[i]) }
 func (t *rtype) IsVariadic() bool { t.check(Func); return t.flags&4 != 0 }
 func (t *rtype) ChanDir() ChanDir { t.check(Chan); return ChanDir(t.n) }
 func (t *rtype) CanSeq() bool {
@@ -379,10 +381,38 @@ func (t *rtype) Method(i int) Method {
 		if n == i {
 			result := Method{Name: m.name, PkgPath: m.pkg, Index: i}
 			if m.sig != nil {
-				result.Type = m.sig
+				signature := m.sig
+				var path unsafe.Pointer
+				if t.kind != Interface && m.index < int(*(*uint32)(unsafe.Add(t.desc, 12))) {
+					path = *(*unsafe.Pointer)(unsafe.Add(t.desc, 28+m.index*16))
+					if path != nil && *(*uint32)(path)&(1<<16) != 0 {
+						signature = methodType(m.sig, t, 0, m.bound)
+					} else if path != nil && *(*uint32)(path)&(1<<8) != 0 {
+						count := *(*uint32)(unsafe.Add(path, 12))
+						id := *(*uint64)(unsafe.Add(path, 24+uintptr(count)*4))
+						signature = methodType(m.sig, t, id, nil)
+					}
+				}
+				result.Type = canonicalFunc(signature)
 				if t.kind != Interface && m.index < int(*(*uint32)(unsafe.Add(t.desc, 12))) {
 					code := *(*uint32)(unsafe.Add(t.desc, 24+m.index*16)) | (1 << 31)
-					result.Func = Value{typ: m.sig, ptr: unsafe.Pointer(&code)}
+					result.Func = Value{typ: signature, ptr: unsafe.Pointer(&code)}
+					// A promoted method may reuse its declaring method's host
+					// callback. The descriptor then supplies a receiver path and
+					// the actual signature instead of a separate Wasm wrapper.
+					if path != nil {
+						actual := *(**rtype)(unsafe.Add(path, 20))
+						if *(*uint32)(path)&(1<<17) != 0 {
+							actual = m.sig
+						}
+						callee := Value{typ: actual, ptr: unsafe.Pointer(&code)}
+						result.Func = MakeFunc(signature, func(args []Value) []Value {
+							full := append([]Value(nil), args...)
+							full[0] = methodReceiver(full[0], path)
+							relayRecover()
+							return callee.callReflect(full, actual.IsVariadic())
+						})
+					}
 				}
 			}
 			return result
@@ -390,6 +420,35 @@ func (t *rtype) Method(i int) Method {
 		n++
 	}
 	panic("reflect: method index out of bounds")
+}
+
+// methodReceiver follows the compiler's promoted receiver path. It returns a
+// normal reflected value with the declaring receiver type, preserving pointer
+// identity and the value-copy behavior of an ordinary method call.
+func methodReceiver(v Value, path unsafe.Pointer) Value {
+	p := v.ptr
+	if v.Kind() == Pointer {
+		p = v.pointer()
+	}
+	n := *(*uint32)(unsafe.Add(path, 12))
+	for i := uint32(0); i < n; i++ {
+		step := *(*uint32)(unsafe.Add(path, 24+uintptr(i)*4))
+		if step&(1<<30) != 0 && p == nil {
+			panic("runtime error: invalid memory address or nil pointer dereference")
+		}
+		p = unsafe.Add(p, uintptr(step&((1<<30)-1)))
+		if step&(1<<31) != 0 {
+			p = *(*unsafe.Pointer)(p)
+		}
+	}
+	if *(*uint32)(unsafe.Add(path, 4))&(1<<16) != 0 && p == nil {
+		panic("runtime error: invalid memory address or nil pointer dereference")
+	}
+	t := *(**rtype)(unsafe.Add(path, 16))
+	if t.kind == Pointer {
+		return Value{typ: t, ptr: unsafe.Pointer(&p)}
+	}
+	return Value{typ: t, ptr: clone(p, t.size)}
 }
 func (t *rtype) MethodByName(name string) (Method, bool) {
 	for i := 0; i < t.NumMethod(); i++ {

@@ -10,6 +10,7 @@ const (
 	profileBytes  = profileSlots * profileStride
 
 	heapFreeLimit  = 36  // upper bound on any remaining free block
+	weakHead       = 40  // optional weak-pointer registry, not a strong root
 	staticRoots    = 44  // end of writable globals, before literal data
 	shadowCapacity = 60  // reserved bytes between static data and heap
 	heapStatic     = 256 // first byte of global storage
@@ -59,3 +60,10 @@ const (
 // Distinguish spawned tasks from one-shot event handlers even on resume.
 const spawnedTask = 32
 const modeOffset = 28
+
+// Appended task fields preserve the offsets used by existing linked modules.
+const taskBubble = 64
+const taskFlags = 68
+const bubbleTimerTask = 1
+const bubbleTimerReady = 4
+const channelBubble = 36 // existing padding before channel ring data

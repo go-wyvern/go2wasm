@@ -9,8 +9,8 @@ package gcm
 import "crypto/internal/fips140"
 import "crypto/internal/fips140/aes"
 import "crypto/internal/fips140/alias"
+import "crypto/internal/fips140/drbg"
 import "crypto/internal/fips140/subtle"
-import "crypto/internal/sysrand"
 import "errors"
 import "internal/byteorder"
 import "math"
@@ -320,7 +320,7 @@ func SealWithRandomNonce(g *GCM, nonce, out, plaintext, additionalData []byte) {
 		panic("crypto/cipher: invalid buffer overlap of output and additional data")
 	}
 	fips140.RequirePortable()
-	sysrand.Read(nonce)
+	drbg.Read(nonce)
 	seal(out, g, nonce, plaintext, additionalData)
 }
 func NewGCMWithCounterNonce(cipher *aes.Block) (*GCMWithCounterNonce, error) {

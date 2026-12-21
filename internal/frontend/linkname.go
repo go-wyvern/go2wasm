@@ -70,7 +70,13 @@ func LinkTarget(fn *ssa.Function) (*ssa.Function, error) {
 		}
 	}
 	var target *ssa.Function
-	if owner != nil && owner != types.Unsafe && owner.Path() != "runtime" && owner.Path() != EventPath && owner.Path() != ConsolePath {
+	if remote == "runtime.memmove" {
+		pkg, err := PanicRuntime(fn.Prog)
+		if err != nil {
+			return nil, err
+		}
+		target = pkg.Func("memmove")
+	} else if owner != nil && owner != types.Unsafe && owner.Path() != "runtime" && owner.Path() != EventPath && owner.Path() != ConsolePath {
 		target = lookupLink(fn.Prog.Package(owner), remote[len(owner.Path())+1:])
 	}
 	if target == nil || target.Blocks == nil || target.TypeParams().Len() != 0 || target.Name() == "init" {

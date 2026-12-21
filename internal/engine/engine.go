@@ -88,7 +88,7 @@ func CallWithRoot(ctx context.Context, out io.Writer, root string, module []byte
 // standalone modules. Both need access to exported memory during package
 // initialization, so request exactly one start after instantiation.
 func InstallServices(ctx context.Context, rt wazero.Runtime, code wazero.CompiledModule, cfg wazero.ModuleConfig) (wazero.ModuleConfig, func(context.Context) func(), error) {
-	var js, random bool
+	var js, random, clock bool
 	for _, fn := range code.ImportedFunctions() {
 		mod, _, _ := fn.Import()
 		switch mod {
@@ -96,6 +96,14 @@ func InstallServices(ctx context.Context, rt wazero.Runtime, code wazero.Compile
 			js = true
 		case wasm.RandomModule:
 			random = true
+		case wasm.ClockModule:
+			clock = true
+		}
+	}
+	if clock {
+		if _, err := rt.NewHostModuleBuilder(wasm.ClockModule).NewFunctionBuilder().
+			WithFunc(func() int64 { return time.Now().UnixNano() }).Export("now").Instantiate(ctx); err != nil {
+			return nil, nil, err
 		}
 	}
 	if random {
@@ -243,16 +251,27 @@ func Flush(ctx context.Context, mod api.Module, out io.Writer) error {
 		return fmt.Errorf("wasm: invalid console export")
 	}
 	addr := uint32(result[0])
-	header, ok := mem.Read(addr, 12)
+	word := uint32(4)
+	if bits := mod.ExportedFunction(linker.IntBits); bits != nil {
+		v, err := bits.Call(ctx)
+		if err != nil {
+			return err
+		}
+		if len(v) != 1 || v[0] != 64 {
+			return fmt.Errorf("wasm: invalid integer model")
+		}
+		word = 8
+	}
+	header, ok := mem.Read(addr, 3*word)
 	if !ok {
 		return fmt.Errorf("wasm: invalid console address")
 	}
-	length := binary.LittleEndian.Uint32(header[4:])
+	length := binary.LittleEndian.Uint32(header[word:])
 	if length == 0 {
 		return nil
 	}
 	data, ok := mem.Read(binary.LittleEndian.Uint32(header), length)
-	if !ok || length > binary.LittleEndian.Uint32(header[8:]) {
+	if !ok || length > binary.LittleEndian.Uint32(header[2*word:]) {
 		return fmt.Errorf("wasm: invalid console length")
 	}
 	if out != nil {
@@ -264,6 +283,6 @@ func Flush(ctx context.Context, mod api.Module, out io.Writer) error {
 			return io.ErrShortWrite
 		}
 	}
-	binary.LittleEndian.PutUint32(header[4:], 0)
+	binary.LittleEndian.PutUint32(header[word:], 0)
 	return nil
 }

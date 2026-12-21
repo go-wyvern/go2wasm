@@ -11,7 +11,7 @@ import (
 )
 
 func (e *emitter) unary(x *ssa.UnOp) error {
-	t, err := scalar(x.X.Type())
+	t, err := e.scalar(x.X.Type())
 	if err != nil {
 		return err
 	}
@@ -108,7 +108,7 @@ func (e *emitter) binary(x *ssa.BinOp) error {
 		e.Code.Op(opcode(x.Op, wasm.I32, false))
 		return nil
 	}
-	t, err := scalar(x.X.Type())
+	t, err := e.scalar(x.X.Type())
 	if err != nil {
 		return err
 	}
@@ -174,7 +174,7 @@ func (e *emitter) divSigned(x *ssa.BinOp, t byte) error {
 
 // Wasm masks the shift count. Check it at its original width before narrowing.
 func (e *emitter) shift(x *ssa.BinOp, t byte, u bool) error {
-	count, err := scalar(x.Y.Type())
+	count, err := e.scalar(x.Y.Type())
 	if err != nil {
 		return err
 	}
@@ -227,7 +227,7 @@ func (e *emitter) shift(x *ssa.BinOp, t byte, u bool) error {
 // must only read each operand, never call the original expressions again.
 func (e *emitter) minMax(name string, args []ssa.Value) error {
 	t := args[0].Type()
-	k, err := representation(t)
+	k, err := e.representation(t)
 	if err != nil {
 		return err
 	}

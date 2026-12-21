@@ -5,6 +5,17 @@ import "io"
 
 // Engine compiles Go source and runs Wasm. Live instances belong to the caller.
 type Engine struct {
+	IntBits int
+
+	// WallClock makes time.Now sample the system clock during Wasm execution.
+	// It adds an optional go2wasm.clock service import; the default uses the
+	// shared virtual clock and retains import-free standalone execution.
+	WallClock bool
+
+	// MaxMemoryPages overrides the maximum linear memory in 64 KiB pages.
+	// Zero uses the mode's default. Guests inherit their host's maximum.
+	MaxMemoryPages int
+
 	// GOROOT optionally maps a trusted directory read-only at /goroot.
 	// Set it for both standalone compilation and execution. The generated
 	// module contains neither the host path nor the directory contents.

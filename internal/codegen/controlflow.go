@@ -69,6 +69,8 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 		}
 	}
 	for _, block := range fn.Blocks {
+		e.tracedPC = 0 // predecessors may arrive with different source PCs
+		clear(e.checkedPointers)
 		if dispatch || block.Index != 0 {
 			e.Code.Op(wasm.End)
 		}
@@ -79,13 +81,18 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 			if split {
 				e.Code.Op(wasm.End)
 				e.current++
+				e.tracedPC = 0 // resumption rebuilds the shadow trace frame
 			}
 			if err := e.instruction(block, inst); err != nil {
 				return fmt.Errorf("block %d, %s: %w", block.Index, inst, err)
 			}
 			e.faultGuard()
 			if alloc, ok := inst.(*ssa.Alloc); ok {
-				i += e.copyTable(alloc)
+				skip, err := e.copyTable(alloc)
+				if err != nil {
+					return err
+				}
+				i += skip
 			}
 			if split {
 				e.unwind(e.current)
@@ -96,12 +103,12 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 				}
 			}
 			for _, id := range e.dead[inst] {
-				e.i32(0)
-				e.set(id)
+				e.dropRoot(id)
 			}
 			if _, drain := inst.(*ssa.RunDefers); drain && e.handles() {
 				e.Code.Op(wasm.End)
 				e.current++
+				e.tracedPC = 0
 			}
 		}
 	}
@@ -128,8 +135,7 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 // any destination. This also handles cycles like a,b = b,a on a back edge.
 func (e *emitter) edge(from, to *ssa.BasicBlock, extra int) error {
 	for _, id := range e.edgeDrops[[2]int{from.Index, to.Index}] {
-		e.i32(0)
-		e.set(id)
+		e.dropRoot(id)
 	}
 	pred := slices.Index(to.Preds, from)
 	count := 0

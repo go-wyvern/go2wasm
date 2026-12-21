@@ -80,6 +80,9 @@ func Encode(m Module) []byte {
 	if len(m.Contract) != 0 {
 		maximum = LinkedMemoryPages
 	}
+	if m.MaxMemoryPages != 0 {
+		maximum = m.MaxMemoryPages
+	}
 	count := len(m.Imports)
 	if guest {
 		count++ // memory
@@ -97,7 +100,7 @@ func Encode(m Module) []byte {
 		imports.Index(i)
 		if fn.ReExport {
 			exports++
-			names.vector([]byte(fn.Export))
+			names.vector([]byte(cmp.Or(fn.ReExportName, fn.Export)))
 			names.Op(0)
 			names.Index(i)
 		}

@@ -3,7 +3,7 @@ package runtime
 // Strings are immutable byte spans. The first two words of a slice use
 // exactly the same layout, so copying to and from []byte needs one helper.
 func compareString(a, b uint32) int32 {
-	n, m := load(a+4), load(b+4)
+	n, m := load(a+valueLenOffset), load(b+valueLenOffset)
 	p, q := load(a), load(b)
 	for i := uint32(0); i < n && i < m; i++ {
 		if x, y := loadByte(p+i), loadByte(q+i); x != y {
@@ -20,18 +20,18 @@ func makeString(size uint32) uint32 {
 	if size == 0 {
 		return 0
 	}
-	if size > heapMax-heapHeader-8 {
+	if size > heapMax-heapHeader-valueStringBytes {
 		store(fault, faultMakeSlice)
 		return 0
 	}
-	p := allocRaw(8 + size)
-	store(p, p+8)
-	store(p+4, size)
+	p := allocRaw(valueStringBytes + size)
+	store(p, p+valueStringBytes)
+	store(p+valueLenOffset, size)
 	return p
 }
 
 func concatString(a, b uint32) uint32 {
-	n, m := load(a+4), load(b+4)
+	n, m := load(a+valueLenOffset), load(b+valueLenOffset)
 	if n == 0 {
 		return b
 	}
@@ -48,7 +48,7 @@ func concatString(a, b uint32) uint32 {
 }
 
 func cloneBytes(s uint32) uint32 {
-	n := load(s + 4)
+	n := load(s + valueLenOffset)
 	out := makeSlice(n, n, 1)
 	if out == 0 {
 		return 0
@@ -58,11 +58,11 @@ func cloneBytes(s uint32) uint32 {
 }
 
 func subString(s, lo, hi uint32) uint32 {
-	if lo > hi || hi > load(s+4) {
+	if lo > hi || hi > load(s+valueLenOffset) {
 		store(fault, faultSlice)
 		return 0
 	}
-	if lo == 0 && hi == load(s+4) {
+	if lo == 0 && hi == load(s+valueLenOffset) {
 		return s
 	}
 	n := hi - lo
@@ -71,9 +71,9 @@ func subString(s, lo, hi uint32) uint32 {
 		// Retain the input base, as for a zero-capacity subslice.
 		lo = 0
 	}
-	out := alloc(8)
+	out := alloc(valueStringBytes)
 	store(out, load(s)+lo)
-	store(out+4, n)
+	store(out+valueLenOffset, n)
 	return out
 }
 
@@ -114,23 +114,23 @@ func decodeRune(p, left uint32) (uint32, uint32) {
 }
 
 func stringRange(s uint32) uint32 {
-	it := alloc(12)
-	move(it, s, 8)
+	it := alloc(valueStringIterBytes)
+	move(it, s, valueStringBytes)
 	return it
 }
 
 func stringNext(it uint32) (bool, uint32, uint32) {
-	i, n := load(it+8), load(it+4)
+	i, n := load(it+valueStringIterOffset), load(it+valueLenOffset)
 	if i >= n {
 		return false, 0, 0
 	}
 	r, w := decodeRune(load(it)+i, n-i)
-	store(it+8, i+w)
+	store(it+valueStringIterOffset, i+w)
 	return true, i, r
 }
 
 func runesFromString(s uint32) uint32 {
-	p, n := load(s), load(s+4)
+	p, n := load(s), load(s+valueLenOffset)
 	var count uint32
 	for i := uint32(0); i < n; count++ {
 		_, w := decodeRune(p+i, n-i)
@@ -177,8 +177,8 @@ func encodeRune(p, r uint32) uint32 {
 }
 
 func stringFromRunes(s uint32) uint32 {
-	p, n := load(s), load(s+4)
-	if n > (heapMax-heapHeader-8)/4 {
+	p, n := load(s), load(s+valueLenOffset)
+	if n > (heapMax-heapHeader-valueStringBytes)/4 {
 		store(fault, faultMakeSliceCap)
 		return 0
 	}
@@ -191,12 +191,12 @@ func stringFromRunes(s uint32) uint32 {
 	for i := uint32(0); i < n; i++ {
 		size += encodeRune(q+size, load(p+4*i))
 	}
-	store(out+4, size)
+	store(out+valueLenOffset, size)
 	return out
 }
 
 func runeString(r uint32) uint32 {
 	out := makeString(4)
-	store(out+4, encodeRune(load(out), r))
+	store(out+valueLenOffset, encodeRune(load(out), r))
 	return out
 }

@@ -53,9 +53,9 @@ func (e *emitter) stringLiteral(s string) {
 		e.i32(0)
 		return
 	}
-	data := make([]byte, 8+len(s))
-	binary.LittleEndian.PutUint32(data[4:], uint32(len(s)))
-	copy(data[8:], s)
+	data := make([]byte, e.layout.StringSize()+len(s))
+	binary.LittleEndian.PutUint32(data[e.layout.LenOffset():], uint32(len(s)))
+	copy(data[e.layout.StringSize():], s)
 	e.address(e.intern(data, true))
 }
 
@@ -180,7 +180,7 @@ func (e *emitter) stringConvert(v ssa.Value, target types.Type) error {
 	}
 	// Check the entire integer before narrowing. An invalid scalar must not
 	// wrap to an ASCII code point, even when its low 32 bits look valid.
-	if kind, err := scalar(src); err != nil {
+	if kind, err := e.scalar(src); err != nil {
 		return err
 	} else if kind == wasm.I64 {
 		e.integer(wasm.I64, 0x10ffff)

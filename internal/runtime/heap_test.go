@@ -392,6 +392,36 @@ func TestSmallBlockReuse(t *testing.T) {
 	}
 }
 
+func TestWeakRegistryPrunesUnheldRecords(t *testing.T) {
+	testHeap(t, 6)
+	subject := alloc(8)
+	record := alloc(8)
+	store(record, ^uint32(0))
+	store(record+4, ^subject)
+	store(weakHead, record|1)
+	store(heapStatic, subject)
+	store(heapShadow, heapStatic+4)
+	collect()
+	if load(weakHead) != 1 || load(heapLive) != 1 {
+		t.Fatal("unheld weak record retained by registry")
+	}
+	record = alloc(8)
+	store(record, ^uint32(0))
+	store(record+4, ^subject)
+	store(weakHead, record|1)
+	store(heapStatic+4, record)
+	store(heapShadow, heapStatic+8)
+	collect()
+	if load(weakHead) != record|1 || load(record+4) != ^subject {
+		t.Fatal("held weak record or live subject was lost")
+	}
+	store(heapStatic, 0)
+	collect()
+	if load(weakHead) != 1 || load(record+4) != 0 || load(heapLive) != 1 {
+		t.Fatal("weak subject was retained or record identity lost")
+	}
+}
+
 func TestInlineStringData(t *testing.T) {
 	testHeap(t, 6)
 	// The arbitrary bytes in a new string must not keep objects alive.

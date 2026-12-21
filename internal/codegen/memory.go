@@ -89,7 +89,7 @@ func isFunc(t types.Type) bool {
 // Drop the entire traversal on failure, including partially visited cycles.
 func (p *program) localRepresentation(t types.Type) (byte, error) {
 	if !reference(t) && !isFunc(t) {
-		return scalar(t)
+		return p.scalar(t)
 	}
 	if err := p.validateStorage(t); err != nil {
 		return 0, err
@@ -101,41 +101,40 @@ func (p *program) validateStorage(t types.Type) error {
 	if p.validatedStorage == nil {
 		p.validatedStorage = make(map[types.Type]int)
 	}
-	if err := checkStorage(t, p.validatedStorage); err != nil {
+	if err := p.checkStorage(t, p.validatedStorage); err != nil {
 		p.validatedStorage = nil
 		return err
 	}
 	return nil
 }
 
-func representation(t types.Type) (byte, error) {
+func (p *program) representation(t types.Type) (byte, error) {
 	if reference(t) || isFunc(t) {
-		_, err := storageSize(t)
+		_, err := p.storageSize(t)
 		return wasm.I32, err
 	}
-	return scalar(t)
+	return p.scalar(t)
 }
 
 // Reject unsupported element types even in an otherwise unused zero value.
 // Recursive types are valid through pointers, slices, maps and channels.
-func storageSize(t types.Type) (int, error) {
-	seen := make(map[types.Type]int)
-	if err := checkStorage(t, seen); err != nil {
+func (p *program) storageSize(t types.Type) (int, error) {
+	if err := p.validateStorage(t); err != nil {
 		return 0, err
 	}
-	return seen[t], nil
+	return p.validatedStorage[t], nil
 }
 
 // A heap array may have a valid wasm32 length and byte count but exceed
 // this runtime's memory limit. Keep that limit for static data and values
 // copied by value. A pointer and its array's stride are still representable,
 // so the allocator can check the full request if execution reaches it.
-func largeHeapArray(t types.Type) (elem types.Type, size int) {
+func (p *program) largeHeapArray(t types.Type) (elem types.Type, size int) {
 	a, ok := t.Underlying().(*types.Array)
 	if !ok || a.Len() > math.MaxInt32 {
 		return nil, 0
 	}
-	stride := abi.Size(a.Elem())
+	stride := p.layout.Size(a.Elem())
 	if stride <= 0 || a.Len() <= abi.MaxBytes/int64(stride) || a.Len() > math.MaxInt32/int64(stride) {
 		return nil, 0
 	}
@@ -143,7 +142,7 @@ func largeHeapArray(t types.Type) (elem types.Type, size int) {
 }
 
 func (p *program) allocationSize(t types.Type) (int, error) {
-	if elem, size := largeHeapArray(t); elem != nil {
+	if elem, size := p.largeHeapArray(t); elem != nil {
 		return size, p.validateStorage(elem)
 	}
 	if err := p.validateStorage(t); err != nil {
@@ -152,41 +151,47 @@ func (p *program) allocationSize(t types.Type) (int, error) {
 	return p.validatedStorage[t], nil
 }
 
-func checkStorage(t types.Type, seen map[types.Type]int) error {
+func (p *program) checkStorage(t types.Type, seen map[types.Type]int) error {
 	if _, ok := seen[t]; ok {
 		return nil
 	}
-	size := abi.Size(t)
+	if p.hasTypeParam(t) {
+		return fmt.Errorf("uninstantiated generic storage type %s", t)
+	}
+	size := p.layout.Size(t)
 	if size < 0 {
 		return fmt.Errorf("invalid or oversized wasm32 type %s", t)
 	}
 	seen[t] = size
 	switch u := t.Underlying().(type) {
 	case *types.Map:
-		if err := checkStorage(u.Key(), seen); err != nil {
+		if err := p.checkStorage(u.Key(), seen); err != nil {
 			return err
 		}
-		return checkStorage(u.Elem(), seen)
+		return p.checkStorage(u.Elem(), seen)
 	case *types.Array:
-		if u.Len() > 1<<31-1 {
+		if !p.layout.Wide() && u.Len() > 1<<31-1 {
 			return fmt.Errorf("array length overflows int")
 		}
-		return checkStorage(u.Elem(), seen)
+		return p.checkStorage(u.Elem(), seen)
 	case *types.Chan:
-		return checkStorage(u.Elem(), seen)
+		return p.checkStorage(u.Elem(), seen)
 	case *types.Slice:
-		return checkStorage(u.Elem(), seen)
+		return p.checkStorage(u.Elem(), seen)
 	case *types.Pointer:
-		if elem, _ := largeHeapArray(u.Elem()); elem != nil {
-			return checkStorage(elem, seen)
+		if p.layout.Wide() {
+			return p.checkReferencedLayout(u.Elem(), nil)
 		}
-		return checkStorage(u.Elem(), seen)
+		if elem, _ := p.largeHeapArray(u.Elem()); elem != nil {
+			return p.checkStorage(elem, seen)
+		}
+		return p.checkStorage(u.Elem(), seen)
 	case *types.Interface:
 		return nil
 	case *types.Signature:
 		for _, tuple := range []*types.Tuple{u.Params(), u.Results()} {
 			for i := range tuple.Len() {
-				if err := checkStorage(tuple.At(i).Type(), seen); err != nil {
+				if err := p.checkStorage(tuple.At(i).Type(), seen); err != nil {
 					return err
 				}
 			}
@@ -194,7 +199,7 @@ func checkStorage(t types.Type, seen map[types.Type]int) error {
 		return nil
 	case *types.Struct:
 		for i := 0; i < u.NumFields(); i++ {
-			if err := checkStorage(u.Field(i).Type(), seen); err != nil {
+			if err := p.checkStorage(u.Field(i).Type(), seen); err != nil {
 				return err
 			}
 		}
@@ -203,18 +208,127 @@ func checkStorage(t types.Type, seen map[types.Type]int) error {
 		if isString(t) || isComplex(t) || isUnsafePointer(t) {
 			return nil
 		}
-		_, err := scalar(t)
+		_, err := p.scalar(t)
 		return err
 	}
+}
+
+// Checked type graphs are immutable for the lifetime of one lowering. Cache
+// a whole successful traversal, including recursive components. A traversal
+// that finds a free parameter publishes no partial results.
+func (p *program) hasTypeParam(t types.Type) bool {
+	if p.concreteTypes[t] {
+		return false
+	}
+	seen := make(map[types.Type]bool)
+	if containsTypeParam(t, seen, p.concreteTypes) {
+		return true
+	}
+	if p.concreteTypes == nil {
+		p.concreteTypes = make(map[types.Type]bool)
+	}
+	for typ := range seen {
+		p.concreteTypes[typ] = true
+	}
+	return false
+}
+
+func containsTypeParam(t types.Type, seen, known map[types.Type]bool) bool {
+	if t == nil || seen[t] || known[t] {
+		return false
+	}
+	seen[t] = true
+	if _, ok := t.(*types.TypeParam); ok {
+		return true
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Array:
+		return containsTypeParam(u.Elem(), seen, known)
+	case *types.Slice:
+		return containsTypeParam(u.Elem(), seen, known)
+	case *types.Map:
+		return containsTypeParam(u.Key(), seen, known) || containsTypeParam(u.Elem(), seen, known)
+	case *types.Chan:
+		return containsTypeParam(u.Elem(), seen, known)
+	case *types.Pointer:
+		return containsTypeParam(u.Elem(), seen, known)
+	case *types.Struct:
+		for i := 0; i < u.NumFields(); i++ {
+			if containsTypeParam(u.Field(i).Type(), seen, known) {
+				return true
+			}
+		}
+	case *types.Interface:
+		for i := 0; i < u.NumEmbeddeds(); i++ {
+			if containsTypeParam(u.EmbeddedType(i), seen, known) {
+				return true
+			}
+		}
+	case *types.Signature:
+		for _, tuple := range []*types.Tuple{u.Params(), u.Results()} {
+			for i := 0; i < tuple.Len(); i++ {
+				if containsTypeParam(tuple.At(i).Type(), seen, known) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// genericRepresentative returns a concrete term from a type parameter's
+// constraint. Generic functions are emitted once by the SSA builder and their
+// body still contains TypeParam values, while each instantiated wrapper passes
+// the same wasm representation as the corresponding concrete term. Picking a
+// representative lets layout-sensitive operations (index and len) lower the
+// generic body without asking go/types to lay out an unresolved TypeParam.
+func genericRepresentative(t types.Type) types.Type {
+	tp, ok := t.(*types.TypeParam)
+	if !ok {
+		return t
+	}
+	var first func(types.Type) types.Type
+	first = func(x types.Type) types.Type {
+		switch u := x.Underlying().(type) {
+		case *types.Interface:
+			for i := 0; i < u.NumEmbeddeds(); i++ {
+				if y := first(u.EmbeddedType(i)); y != nil {
+					return y
+				}
+			}
+		case *types.Union:
+			if u.Len() != 0 {
+				term := u.Term(0)
+				y := term.Type()
+				if term.Tilde() {
+					y = y.Underlying()
+				}
+				return first(y)
+			}
+		case *types.TypeParam:
+			return first(u.Constraint())
+		default:
+			return x
+		}
+		return nil
+	}
+	if y := first(tp.Constraint()); y != nil {
+		return y
+	}
+	return t
 }
 
 func (e *emitter) i32(n int) { e.integer(wasm.I32, int64(n)) }
 
 // Linear memory at zero is readable. Explicit checks preserve Go's nil traps.
 func (e *emitter) checkedPointer(v ssa.Value) error {
+	if e.checkedPointers[v] {
+		return e.load(v)
+	}
 	if err := e.load(v); err != nil {
 		return err
 	}
+	e.noteCheckedPointer(v)
 	if e.fn == nil {
 		e.helper("nonnull")
 		return nil
@@ -224,7 +338,17 @@ func (e *emitter) checkedPointer(v ssa.Value) error {
 	return e.load(v)
 }
 
-func access(t types.Type) (load, store byte, align int) {
+func (e *emitter) noteCheckedPointer(v ssa.Value) {
+	if e.checkedPointers == nil {
+		e.checkedPointers = make(map[ssa.Value]bool)
+	}
+	e.checkedPointers[v] = true
+}
+
+func (p *program) access(t types.Type) (load, store byte, align int) {
+	if b, ok := t.Underlying().(*types.Basic); ok && p.layout.Wide() && (b.Kind() == types.Int || b.Kind() == types.Uint) {
+		return wasm.I64Load, wasm.I64Store, 3
+	}
 	if b, ok := t.Underlying().(*types.Basic); ok {
 		switch b.Kind() {
 		case types.Bool, types.Uint8:
@@ -250,10 +374,20 @@ func access(t types.Type) (load, store byte, align int) {
 // slot while snapshot may collect, even when reading an interior field.
 func (e *emitter) read(t types.Type) error {
 	if aggregate(t) {
-		e.i32(abi.Size(t))
+		if e.currentSnapshot != 0 {
+			source := e.scratch()
+			e.local(wasm.LocalSet, source)
+			e.tempAddress(-e.currentSnapshot)
+			e.local(wasm.LocalGet, source)
+			e.i32(e.layout.Size(t))
+			e.Code.Copy()
+			e.tempAddress(-e.currentSnapshot)
+			return nil
+		}
+		e.i32(e.layout.Size(t))
 		e.helper("snapshot")
 	} else {
-		op, _, align := access(t)
+		op, _, align := e.access(t)
 		e.Code.Mem(op, align, 0)
 	}
 	return nil
@@ -269,7 +403,7 @@ func (e *emitter) store(x *ssa.Store) error {
 		}
 	}
 	if idx, ok := x.Addr.(*ssa.IndexAddr); ok && e.sliceTemps[idx] != nil {
-		e.tempAddress(12 + int(idx.Index.(*ssa.Const).Int64())*abi.Size(e.sliceTemps[idx].Elem()))
+		e.tempAddress(e.layout.SliceSize() + int(idx.Index.(*ssa.Const).Int64())*e.layout.Size(e.sliceTemps[idx].Elem()))
 	} else if err := e.checkedPointer(x.Addr); err != nil {
 		return err
 	}
@@ -290,10 +424,10 @@ func (e *emitter) store(x *ssa.Store) error {
 		return err
 	}
 	if aggregate(t) {
-		e.i32(abi.Size(t))
+		e.i32(e.layout.Size(t))
 		e.Code.Copy()
 	} else {
-		_, op, align := access(t)
+		_, op, align := e.access(t)
 		e.Code.Mem(op, align, 0)
 	}
 	return nil
@@ -310,30 +444,40 @@ func (e *emitter) field(v ssa.Value, field int, addr bool) error {
 		return err
 	}
 	s := t.Underlying().(*types.Struct)
-	// Resolve the entire struct once, not a fresh prefix per selector.
-	offsets := e.fieldOffsets[s]
-	if offsets == nil {
-		if err := e.validateStorage(s); err != nil {
-			return err
-		}
-		fields := make([]*types.Var, s.NumFields())
-		for i := range fields {
-			fields[i] = s.Field(i)
-		}
-		offsets = abi.Sizes.Offsetsof(fields)
-		if e.fieldOffsets == nil {
-			e.fieldOffsets = make(map[*types.Struct][]int64)
-		}
-		e.fieldOffsets[s] = offsets
+	if err := e.checkReferencedLayout(s, nil); err != nil {
+		return err
 	}
-	if off := int(offsets[field]); off != 0 {
-		e.i32(off)
-		e.Code.Op(wasm.I32Add)
+	offsets := e.structOffsets(s)
+	if off := offsets[field]; off != 0 {
+		if e.layout.Wide() {
+			e.physicalOffset(off)
+		} else {
+			e.i32(int(off))
+			e.Code.Op(wasm.I32Add)
+		}
 	}
 	if !addr {
 		return e.read(s.Field(field).Type())
 	}
 	return nil
+}
+
+// Resolve the entire immutable struct once. Field access, promoted method
+// paths and reflection all use the same target layout during one lowering.
+func (p *program) structOffsets(s *types.Struct) []int64 {
+	if offsets, ok := p.fieldOffsets[s]; ok {
+		return offsets
+	}
+	fields := make([]*types.Var, s.NumFields())
+	for i := range fields {
+		fields[i] = s.Field(i)
+	}
+	offsets := p.layout.Offsetsof(fields)
+	if p.fieldOffsets == nil {
+		p.fieldOffsets = make(map[*types.Struct][]int64)
+	}
+	p.fieldOffsets[s] = offsets
+	return offsets
 }
 
 // Check the full-width index before narrowing. In particular, 1<<32 must
@@ -343,7 +487,7 @@ func (e *emitter) count(v ssa.Value) error {
 }
 
 func (e *emitter) checkedCount(v ssa.Value, fault int) error {
-	t, err := scalar(v.Type())
+	t, err := e.scalar(v.Type())
 	if err != nil {
 		return err
 	}
@@ -376,7 +520,11 @@ func (e *emitter) index(v, i ssa.Value, addr bool) error {
 	switch a := t.(type) {
 	case *types.Array:
 		elem = a.Elem()
-		e.i32(int(a.Len()))
+		if a.Len() > int64(^uint32(0)) {
+			e.i32(-1)
+		} else {
+			e.i32(int(a.Len()))
+		}
 	case *types.Slice, *types.Basic:
 		if s, ok := a.(*types.Slice); ok {
 			elem = s.Elem()
@@ -389,13 +537,50 @@ func (e *emitter) index(v, i ssa.Value, addr bool) error {
 		if err := e.sliceWord(v, 4); err != nil {
 			return err
 		}
+	case *types.TypeParam:
+		// Lower a generic index using one term from the constraint. All
+		// supported terms have the same physical header representation; the
+		// representative only supplies the element stride and scalar width.
+		r := genericRepresentative(a)
+		switch u := r.Underlying().(type) {
+		case *types.Array:
+			elem = genericRepresentative(u.Elem())
+			e.i32(int(u.Len()))
+		case *types.Slice:
+			elem = genericRepresentative(u.Elem())
+			e.Code.Mem(wasm.I32Load, 2, 0)
+			if err := e.sliceWord(v, 4); err != nil {
+				return err
+			}
+		case *types.Basic:
+			if !isString(r) {
+				return fmt.Errorf("unsupported index of %s", v.Type())
+			}
+			elem = types.Typ[types.Byte]
+			e.Code.Mem(wasm.I32Load, 2, 0)
+			if err := e.sliceWord(v, 4); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unsupported index of %s", v.Type())
+		}
 	default:
 		return fmt.Errorf("unsupported index of %s", v.Type())
 	}
 	if err := e.boundIndex(i); err != nil {
 		return err
 	}
-	e.i32(abi.Size(elem))
+	stride := e.layout.LayoutSize(elem)
+	if stride > abi.MaxBytes {
+		index := e.scratch()
+		e.local(wasm.LocalTee, index)
+		e.Code.Op(wasm.I32Eqz, wasm.I32Eqz)
+		e.guard(runtime.FaultBounds)
+		e.local(wasm.LocalGet, index)
+		e.i32(0)
+	} else {
+		e.i32(int(stride))
+	}
 	e.helper("index")
 	if err := e.boundsFault(v, i); err != nil {
 		return err
@@ -424,7 +609,7 @@ func (e *emitter) promoteFields(a *ssa.Alloc) bool {
 		if field.Name() == "_" || aggregate(field.Type()) || reference(field.Type()) || isFunc(field.Type()) {
 			return false
 		}
-		if _, err := scalar(field.Type()); err != nil {
+		if _, err := e.scalar(field.Type()); err != nil {
 			return false
 		}
 		for _, use := range *f.Referrers() {
@@ -465,13 +650,13 @@ func (e *emitter) promoteFields(a *ssa.Alloc) bool {
 // After initializedStruct has proved the initializer is the only write,
 // a struct wrapping one immutable aggregate parameter can reuse its
 // snapshot directly. Never forward an address into mutable storage.
-func wrapperInit(a *ssa.Alloc, after []ssa.Instruction) *ssa.Store {
+func (p *program) wrapperInit(a *ssa.Alloc, after []ssa.Instruction) *ssa.Store {
 	t, ok := a.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Struct)
 	if !ok || t.NumFields() != 1 || t.Field(0).Name() == "_" || len(*a.Referrers()) != 2 {
 		return nil
 	}
 	s := after[1].(*ssa.Store)
-	if _, ok := s.Val.(*ssa.Parameter); !ok || !aggregate(s.Val.Type()) || abi.Size(t) != abi.Size(s.Val.Type()) {
+	if _, ok := s.Val.(*ssa.Parameter); !ok || !aggregate(s.Val.Type()) || p.layout.Size(t) != p.layout.Size(s.Val.Type()) {
 		return nil
 	}
 	return s
@@ -509,7 +694,7 @@ func (e *emitter) frameCell(a *ssa.Alloc) bool {
 		return false
 	}
 	t := a.Type().Underlying().(*types.Pointer).Elem()
-	n := abi.Size(t)
+	n := e.layout.Size(t)
 	if n <= 0 || n > maxTempBytes-e.frameBytes || !rawCell(t, true) || readOnlyAfter(a, nil) {
 		return false
 	}
@@ -577,11 +762,81 @@ func (e *emitter) confinedAddress(v ssa.Value, budget *int) bool {
 
 // initializedStruct deliberately forwards the address of its source.
 // Allow it on the stack only if every use copies the bytes to new storage.
-func copiedSnapshot(load *ssa.UnOp) bool {
+func (p *program) copiedSnapshot(load *ssa.UnOp) bool {
 	for _, ref := range *load.Referrers() {
 		if store, ok := ref.(*ssa.Store); !ok || store.Val != load {
 			return false
 		}
 	}
 	return true
+}
+
+func (p *program) checkReferencedLayout(t types.Type, seen map[types.Type]bool) (err error) {
+	if p.referencedLayouts[t] || seen[t] {
+		return nil
+	}
+	if seen == nil {
+		seen = make(map[types.Type]bool)
+		defer func() {
+			if err == nil {
+				if p.referencedLayouts == nil {
+					p.referencedLayouts = make(map[types.Type]bool)
+				}
+				for typ := range seen {
+					p.referencedLayouts[typ] = true
+				}
+			}
+		}()
+	}
+	if p.hasTypeParam(t) {
+		return fmt.Errorf("uninstantiated generic storage type %s", t)
+	}
+	seen[t] = true
+	if p.layout.LayoutSize(t) < 0 {
+		return fmt.Errorf("invalid Go type layout %s", t)
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Array:
+		return p.checkReferencedLayout(u.Elem(), seen)
+	case *types.Struct:
+		for i := 0; i < u.NumFields(); i++ {
+			if err := p.checkReferencedLayout(u.Field(i).Type(), seen); err != nil {
+				return err
+			}
+		}
+	case *types.Pointer:
+		return p.checkReferencedLayout(u.Elem(), seen)
+	case *types.Map:
+		if err := p.checkReferencedLayout(u.Key(), seen); err != nil {
+			return err
+		}
+		return p.checkReferencedLayout(u.Elem(), seen)
+	case *types.Slice:
+		return p.checkReferencedLayout(u.Elem(), seen)
+	case *types.Chan:
+		return p.checkReferencedLayout(u.Elem(), seen)
+	case *types.Signature:
+		for _, tuple := range []*types.Tuple{u.Params(), u.Results()} {
+			for i := 0; i < tuple.Len(); i++ {
+				if err := p.checkReferencedLayout(tuple.At(i).Type(), seen); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+func (e *emitter) physicalOffset(off int64) {
+	if off < 0 || off > abi.MaxBytes {
+		e.Code.Op(wasm.Unreachable)
+		return
+	}
+	base := e.scratch()
+	e.local(wasm.LocalTee, base)
+	e.i32(abi.MaxBytes - int(off))
+	e.Code.Op(wasm.I32GtU)
+	e.guard(runtime.FaultBounds)
+	e.local(wasm.LocalGet, base)
+	e.i32(int(off))
+	e.Code.Op(wasm.I32Add)
 }

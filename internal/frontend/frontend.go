@@ -47,6 +47,13 @@ func BuildStandalone(files map[string][]byte, packages map[string]map[string][]b
 	return i.root(files, false)
 }
 
+func BuildStandaloneModel(files map[string][]byte, packages map[string]map[string][]byte, model abi.Model) (*ssa.Package, error) {
+	i := newImporter(packages)
+	i.model = model
+	i.externRoot = true
+	return i.root(files, false)
+}
+
 // BuildRuntime accepts body-less declarations for the private Wasm intrinsics.
 func BuildRuntime(sources map[string][]byte) (*ssa.Package, error) {
 	return newImporter(nil).root(sources, true)
@@ -63,7 +70,11 @@ func BuildGuest(sources map[string][]byte, api string) (*ssa.Package, error) {
 // BuildPackage resolves only the selected sources and compiler-supplied APIs.
 // One import path corresponds to one types.Package and one SSA package per build.
 func BuildPackage(files map[string][]byte, packages map[string]map[string][]byte, hostPath, hostAPI string) (*ssa.Package, error) {
-	i, err := importerForBuild(packages, hostPath, hostAPI, nil)
+	return BuildPackageModel(files, packages, hostPath, hostAPI, abi.Model{})
+}
+
+func BuildPackageModel(files map[string][]byte, packages map[string]map[string][]byte, hostPath, hostAPI string, model abi.Model) (*ssa.Package, error) {
+	i, err := importerForBuildModel(packages, hostPath, hostAPI, nil, model)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +82,12 @@ func BuildPackage(files map[string][]byte, packages map[string]map[string][]byte
 }
 
 func importerForBuild(packages map[string]map[string][]byte, hostPath, hostAPI string, snapshot *[]dependency) (*importer, error) {
+	return importerForBuildModel(packages, hostPath, hostAPI, snapshot, abi.Model{})
+}
+
+func importerForBuildModel(packages map[string]map[string][]byte, hostPath, hostAPI string, snapshot *[]dependency, model abi.Model) (*importer, error) {
 	i := newImporter(packages)
+	i.model = model
 	i.snapshot = snapshot
 	if hostAPI != "" {
 		if hostPath == "" {
@@ -85,6 +101,46 @@ func importerForBuild(packages map[string]map[string][]byte, hostPath, hostAPI s
 		}
 	}
 	return i, nil
+}
+
+func PrepareGuestModel(packages map[string]map[string][]byte, hostPath, hostAPI string, imports []string, model abi.Model) (func(map[string][]byte) (*ssa.Package, error), error) {
+	i, err := importerForBuildModel(packages, hostPath, hostAPI, nil, model)
+	if err != nil {
+		return nil, err
+	}
+	if err := i.prepare(imports); err != nil {
+		return nil, err
+	}
+	return func(files map[string][]byte) (*ssa.Package, error) { return i.root(files, false) }, nil
+}
+
+func PrepareGuestsModel(packages map[string]map[string][]byte, hostPath, hostAPI string, imports []string, model abi.Model) (func(map[string][]byte) (*ssa.Package, error), error) {
+	var deps []dependency
+	first, err := importerForBuildModel(packages, hostPath, hostAPI, &deps, model)
+	if err != nil {
+		return nil, err
+	}
+	if err := first.prepare(imports); err != nil {
+		return nil, err
+	}
+	first.snapshot = nil
+	var positions []*token.File
+	first.prog.Fset.Iterate(func(f *token.File) bool { positions = append(positions, f); return true })
+	checked := maps.Clone(first.checked)
+	return func(files map[string][]byte) (*ssa.Package, error) {
+		i := first
+		first = nil
+		if i == nil {
+			i = newImporter(packages)
+			i.model = model
+			i.prog.Fset.AddExistingFiles(positions...)
+			i.checked = maps.Clone(checked)
+			for _, d := range deps {
+				i.register(d, true)
+			}
+		}
+		return i.root(files, false)
+	}, nil
 }
 
 // PrepareGuest builds selected dependencies without requiring the guest's
@@ -160,6 +216,7 @@ func PrepareGuests(packages map[string]map[string][]byte, hostPath, hostAPI stri
 }
 
 type importer struct {
+	model      abi.Model
 	externRoot bool
 	prog       *ssa.Program
 	sources    map[string]map[string][]byte
@@ -258,6 +315,20 @@ func (i *importer) declarations(path, api string) (*types.Package, error) {
 				}
 				continue
 			}
+			if d.Tok == token.CONST || d.Tok == token.VAR {
+				for _, spec := range d.Specs {
+					value := spec.(*ast.ValueSpec)
+					if d.Tok == token.VAR && len(value.Values) != 0 {
+						return nil, fmt.Errorf("host variable initializer at %v", fset.Position(value.Pos()))
+					}
+					for _, name := range value.Names {
+						if !name.IsExported() {
+							return nil, fmt.Errorf("unexported host %s %s", d.Tok, name)
+						}
+					}
+				}
+				continue
+			}
 		case *ast.FuncDecl:
 			if d.Type.TypeParams != nil {
 				return nil, fmt.Errorf("unsupported generic host function %s", d.Name)
@@ -268,7 +339,7 @@ func (i *importer) declarations(path, api string) (*types.Package, error) {
 		}
 		return nil, fmt.Errorf("invalid declaration at %v", fset.Position(decl.Pos()))
 	}
-	conf := types.Config{Sizes: abi.Sizes}
+	conf := types.Config{Sizes: i.model.Sizes()}
 	pkg, err := conf.Check(path, fset, []*ast.File{file}, nil)
 	if err != nil {
 		return nil, err
@@ -324,7 +395,7 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 		}
 	}
 	info := newInfo()
-	conf := types.Config{Sizes: abi.Sizes, Importer: i}
+	conf := types.Config{Sizes: i.model.Sizes(), Importer: i}
 	pkg, err := conf.Check(path, fset, files, info)
 	if err != nil && !runtime {
 		// Only the implementation-defined print builtins accept untyped
@@ -375,12 +446,15 @@ func (i *importer) register(d dependency, importable bool) *ssa.Package {
 
 // PanicRuntime shares type identities with any explicit import of runtime.
 // Programs without exceptions or a runtime import skip this package entirely.
-func PanicRuntime(prog *ssa.Program) (*ssa.Package, error) {
+func PanicRuntime(prog *ssa.Program, models ...abi.Model) (*ssa.Package, error) {
 	if pkg := prog.ImportedPackage("runtime"); pkg != nil {
 		return pkg, nil
 	}
 	i := newImporter(nil)
 	i.prog = prog
+	if len(models) > 0 {
+		i.model = models[0]
+	}
 	pkg, err := i.source("runtime", runtime.PanicSources(), true, true)
 	if err != nil {
 		return nil, err
@@ -404,6 +478,8 @@ func HostAPIFor(pkg *ssa.Package, hostPath string) (string, error) {
 	decls := declarations{pkg: pkg.Pkg, types: make(map[string]string)}
 	scope := pkg.Pkg.Scope()
 	var funcs strings.Builder
+	var constants strings.Builder
+	var variables strings.Builder
 	var methods []string
 	for _, n := range scope.Names() {
 		switch obj := scope.Lookup(n).(type) {
@@ -442,6 +518,32 @@ func HostAPIFor(pkg *ssa.Package, hostPath string) (string, error) {
 				}
 				methods = append(methods, "func ("+recv+") "+method.Name()+sig+"\n")
 			}
+		case *types.Const:
+			if !obj.Exported() {
+				continue
+			}
+			typ := ""
+			if basic, ok := obj.Type().(*types.Basic); !ok || basic.Info()&types.IsUntyped == 0 {
+				value, err := decls.expr(obj.Type())
+				if err != nil {
+					return "", fmt.Errorf("%s.%s: %w", name, n, err)
+				}
+				typ = " " + value
+			}
+			value := constantExpression(obj.Val())
+			if obj.Type() == types.Typ[types.UntypedRune] {
+				value = "('\\x00' + " + value + ")"
+			}
+			fmt.Fprintf(&constants, "const %s%s = %s\n", n, typ, value)
+		case *types.Var:
+			if !obj.Exported() {
+				continue
+			}
+			typ, err := decls.expr(obj.Type())
+			if err != nil {
+				return "", fmt.Errorf("%s.%s: %w", name, n, err)
+			}
+			fmt.Fprintf(&variables, "var %s %s\n", n, typ)
 		}
 	}
 	var api strings.Builder
@@ -449,12 +551,35 @@ func HostAPIFor(pkg *ssa.Package, hostPath string) (string, error) {
 	for _, n := range slices.Sorted(maps.Keys(decls.types)) {
 		fmt.Fprintf(&api, "type %s %s\n", n, decls.types[n])
 	}
+	api.WriteString(constants.String())
+	api.WriteString(variables.String())
 	api.WriteString(funcs.String())
 	slices.Sort(methods)
 	for _, method := range methods {
 		api.WriteString(method)
 	}
 	return api.String(), nil
+}
+
+// ExactString may render a floating constant as an integer fraction. Keep
+// floating operands so rechecking the declaration preserves both its value
+// and its untyped kind instead of applying integer division.
+func constantExpression(value constant.Value) string {
+	switch value.Kind() {
+	case constant.Bool:
+		// A private named type in the API may shadow true or false.
+		if constant.BoolVal(value) {
+			return "(0 == 0)"
+		}
+		return "(0 != 0)"
+	case constant.Float:
+		if numerator := constant.Num(value); numerator.Kind() != constant.Unknown {
+			return "(" + numerator.ExactString() + ".0 / " + constant.Denom(value).ExactString() + ".0)"
+		}
+	case constant.Complex:
+		return "(" + constantExpression(constant.Real(value)) + " + (" + constantExpression(constant.Imag(value)) + ") * 1i)"
+	}
+	return value.ExactString()
 }
 
 type declarations struct {

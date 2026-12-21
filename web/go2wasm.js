@@ -79,11 +79,11 @@ function channel(url, name, signal, onOutput) {
 }
 
 // Compile a package without executing it. No input buffer is detached.
-export async function compile({ files, packages, mode, hostPath, host, signal }) {
+export async function compile({ files, packages, mode, hostPath, host, wallClock = false, signal }) {
   if (host !== undefined) host = await bytes(host, signal)
   const compiler = channel(new URL('./compiler.worker.js', import.meta.url), 'go2wasm-compiler', signal)
   try {
-    return await compiler.send({ files, packages, mode, hostPath, host })
+    return await compiler.send({ files, packages, mode, hostPath, host, wallClock })
   } finally {
     compiler.stop()
   }
@@ -93,12 +93,12 @@ export async function compile({ files, packages, mode, hostPath, host, signal })
 // must never silently switch to compiling a different program. Set
 // javascript: true only for trusted programs. syscall/js grants access to
 // the execution Worker's global scope, including browser networking APIs.
-export async function run({ wasm, files, packages, host, javascript = false, entry = 'main', args = [], signal, onProgress, onOutput }) {
+export async function run({ wasm, files, packages, host, javascript = false, wallClock = false, entry = 'main', args = [], signal, onProgress, onOutput }) {
   signal?.throwIfAborted()
   if (host !== undefined) host = await bytes(host, signal)
   if (wasm === undefined) {
     onProgress?.('compile')
-    wasm = await compile({ files, packages, host, signal })
+    wasm = await compile({ files, packages, host, wallClock, signal })
   } else {
     onProgress?.('load')
     wasm = await bytes(wasm, signal)

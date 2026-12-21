@@ -3,7 +3,7 @@ package go2wasm
 import "github.com/go-wyvern/go2wasm/compiler"
 
 func (e *Engine) compiler() *compiler.Engine {
-	return &compiler.Engine{Packages: e.Packages, HostPath: e.HostPath, GOROOT: e.GOROOT}
+	return &compiler.Engine{IntBits: e.IntBits, WallClock: e.WallClock, MaxMemoryPages: e.MaxMemoryPages, Packages: e.Packages, HostPath: e.HostPath, GOROOT: e.GOROOT}
 }
 
 // Compile builds one Go source file into a standalone Wasm module.
@@ -32,6 +32,10 @@ func (e *Engine) CompileHost(files map[string][]byte) ([]byte, error) {
 // Use a guest Engine without a source override for path when compiling scripts.
 func (e *Engine) CompileHostPackage(files map[string][]byte, path string) ([]byte, error) {
 	return e.compiler().CompileHostPackage(files, path)
+}
+
+func (e *Engine) CompileHostPackages(files map[string][]byte, paths ...string) ([]byte, error) {
+	return e.compiler().CompileHostPackages(files, paths...)
 }
 
 // CompileGuest checks imports of the Go package declared by the saved host.

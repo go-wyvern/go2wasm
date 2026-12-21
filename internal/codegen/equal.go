@@ -4,7 +4,6 @@ import (
 	"go/token"
 	"go/types"
 
-	"github.com/go-wyvern/go2wasm/internal/abi"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
 )
@@ -34,13 +33,13 @@ func (e *emitter) compareValues(x *ssa.BinOp) error {
 func (e *emitter) compareParts(x *ssa.BinOp, t types.Type, off int, offsets []int) error {
 	if isComplex(t) {
 		part := types.Typ[types.Float32]
-		if abi.Size(t) == 16 {
+		if e.layout.Size(t) == 16 {
 			part = types.Typ[types.Float64]
 		}
 		if err := e.compareParts(x, part, off, offsets); err != nil {
 			return err
 		}
-		return e.compareParts(x, part, off+abi.Size(part), offsets)
+		return e.compareParts(x, part, off+e.layout.Size(part), offsets)
 	}
 	switch u := t.Underlying().(type) {
 	case *types.Struct:
@@ -48,12 +47,12 @@ func (e *emitter) compareParts(x *ssa.BinOp, t types.Type, off int, offsets []in
 			if u.Field(i).Name() == "_" {
 				continue
 			}
-			if err := e.compareParts(x, u.Field(i).Type(), off+abi.FieldOffset(u, i), offsets); err != nil {
+			if err := e.compareParts(x, u.Field(i).Type(), off+e.layout.FieldOffset(u, i), offsets); err != nil {
 				return err
 			}
 		}
 	case *types.Array:
-		size := abi.Size(u)
+		size := e.layout.Size(u)
 		if size == 0 {
 			return nil
 		}
@@ -65,17 +64,17 @@ func (e *emitter) compareParts(x *ssa.BinOp, t types.Type, off int, offsets []in
 			return err
 		}
 		e.local(wasm.LocalGet, idx)
-		e.i32(abi.Size(u.Elem()))
+		e.i32(e.layout.Size(u.Elem()))
 		e.Code.Op(wasm.I32Add)
 		e.local(wasm.LocalTee, idx)
 		e.i32(size)
 		e.Code.Op(wasm.I32LtU, wasm.BrIf, 0, wasm.End)
 	default:
-		kind, err := representation(t)
+		kind, err := e.representation(t)
 		if err != nil {
 			return err
 		}
-		op, _, align := access(t)
+		op, _, align := e.access(t)
 		for _, v := range []ssa.Value{x.X, x.Y} {
 			if err := e.load(v); err != nil {
 				return err

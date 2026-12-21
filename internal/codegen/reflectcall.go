@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/go-wyvern/go2wasm/internal/linker"
 	"github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
@@ -12,7 +13,10 @@ import (
 
 // One trampoline per Wasm signature, regardless of how many distinct Go
 // types use it. Go assignment and visibility checks stay in package reflect.
-type reflectCall struct{ invoke, adapter int }
+type reflectCall struct {
+	invoke, adapter int
+	external        bool // invoke and adapter are fixed host handles, not function indices
+}
 
 func reflectShape(f wasm.Function) string {
 	return string(f.Params) + ">" + string(f.Results)
@@ -21,6 +25,15 @@ func reflectShape(f wasm.Function) string {
 // Reserve function indices before emitting any indirect call sites.
 func (p *program) prepareReflectCalls(funcs []*ssa.Function) error {
 	var call, makeFunc bool
+	// A linked host may be reflected by a guest even when its own source does
+	// not import reflect.  Host-owned type descriptors therefore need the
+	// invoke trampolines eagerly; otherwise a guest calling a method obtained
+	// from an interface value sees a nil invoke handle and traps.  Standalone
+	// modules and guests keep the existing demand-driven behavior.
+	if p.hostPath != "" {
+		call = true
+		makeFunc = true
+	}
 	for _, fn := range funcs {
 		if fn.Pkg != nil && fn.Pkg.Pkg.Path() == "reflect" {
 			switch fn.Name() {
@@ -42,6 +55,16 @@ func (p *program) prepareReflectCalls(funcs []*ssa.Function) error {
 			return
 		}
 		seen[t] = true
+		if p.guest && len(p.sharedTypes) != 0 && len(p.sharedReflectCalls) != 0 {
+			key := interfaceKey{emitter: &emitter{program: p}}
+			key.typ(t)
+			if _, shared := p.sharedTypes[key.String()]; shared {
+				// reflectType reuses this complete host record, including its
+				// invocation/binding handles. No guest trampoline or recursive
+				// walk of the host package's fields and method sets is needed.
+				return
+			}
+		}
 		if n, ok := t.(*types.Named); ok && p.wantMethods && p.wantPointers && n.Obj().Pkg() == p.root.Pkg {
 			visit(types.NewPointer(n))
 		}
@@ -58,8 +81,8 @@ func (p *program) prepareReflectCalls(funcs []*ssa.Function) error {
 				sig := sel.Type().(*types.Signature)
 				visit(sig)
 				if !types.IsInterface(t) {
-					if f, err := signature(sig); err == nil {
-						if receiver, err := representation(t); err == nil {
+					if f, err := p.signature(sig); err == nil {
+						if receiver, err := p.representation(t); err == nil {
 							f.Params = append([]byte{receiver}, f.Params...)
 							shapes[reflectShape(f)] = f
 						}
@@ -69,7 +92,7 @@ func (p *program) prepareReflectCalls(funcs []*ssa.Function) error {
 		}
 		switch u := t.Underlying().(type) {
 		case *types.Signature:
-			if f, err := signature(u); err == nil {
+			if f, err := p.signature(u); err == nil {
 				shapes[reflectShape(f)] = f
 			}
 			for _, tup := range []*types.Tuple{u.Params(), u.Results()} {
@@ -103,11 +126,42 @@ func (p *program) prepareReflectCalls(funcs []*ssa.Function) error {
 			}
 		}
 	}
+	// Host descriptors are emitted for each shared named type, including
+	// types returned directly from public functions and never boxed by host
+	// code. Reserve the same method/function shapes before those descriptors
+	// are built so their reflect invocation and binding handles are usable by
+	// future guests.
+	if !p.guest && p.hostPath != "" {
+		for _, pkg := range p.apiPackages() {
+			for _, name := range pkg.Pkg.Scope().Names() {
+				switch obj := pkg.Pkg.Scope().Lookup(name).(type) {
+				case *types.TypeName:
+					if n, ok := types.Unalias(obj.Type()).(*types.Named); ok && n.TypeParams().Len() == 0 && !types.IsInterface(n) {
+						visit(n)
+						visit(types.NewPointer(n))
+					}
+				case *types.Func:
+					if obj.Signature().TypeParams().Len() == 0 {
+						visit(obj.Type())
+					}
+				}
+			}
+		}
+	}
 	p.reflectCalls = make(map[string]reflectCall)
 	m := p.module
-	p.firstType += len(shapes)
+	localShapes := 0
+	for key := range shapes {
+		shared, ok := p.sharedReflectCalls[key]
+		if p.guest && ok && (!call || shared.Invoke != 0) && (!makeFunc || shared.Adapter != 0) {
+			p.reflectCalls[key] = reflectCall{invoke: shared.Invoke, adapter: shared.Adapter, external: true}
+		} else {
+			localShapes++
+		}
+	}
+	p.firstType += localShapes
 	if call && makeFunc {
-		p.firstType += len(shapes)
+		p.firstType += localShapes
 	}
 	add := func(f wasm.Function) int {
 		id := len(m.Imports) + len(m.Functions)
@@ -115,6 +169,9 @@ func (p *program) prepareReflectCalls(funcs []*ssa.Function) error {
 		return id
 	}
 	for _, key := range slices.Sorted(maps.Keys(shapes)) {
+		if p.reflectCalls[key].external {
+			continue
+		}
 		f := shapes[key]
 		var c reflectCall
 		if call {
@@ -132,7 +189,7 @@ func (e *emitter) bindReflectCall(base int, sig *types.Signature) error {
 	if e.reflectCalls == nil {
 		return nil
 	}
-	f, err := signature(sig)
+	f, err := e.signature(sig)
 	if err != nil {
 		return err
 	}
@@ -142,9 +199,13 @@ func (e *emitter) bindReflectCall(base int, sig *types.Signature) error {
 		if id == 0 {
 			continue
 		}
-		init.address(base - 104 - 4*i)
-		if err := init.tableHandle(id); err != nil {
-			return err
+		init.address(base - e.reflectOffset(104) - 4*i)
+		if c.external {
+			init.i32(id)
+		} else {
+			if err := init.tableHandle(id); err != nil {
+				return err
+			}
 		}
 		if i == 0 {
 			init.integer(wasm.I32, runtime.Named)
@@ -154,6 +215,39 @@ func (e *emitter) bindReflectCall(base int, sig *types.Signature) error {
 	}
 	e.typeInit = append(e.typeInit, init.Code...)
 	return nil
+}
+
+// Publish all host trampoline shapes, including ones not needed by the host's
+// own values yet. Future guests can use the same handles for any compatible Go
+// signature without adding module-local invocation and binding wrappers.
+func (p *program) exportReflectCalls() (map[string]linker.ReflectCall, error) {
+	if p.guest || len(p.sharedPaths) == 0 || len(p.reflectCalls) == 0 {
+		return nil, nil
+	}
+	result := make(map[string]linker.ReflectCall, len(p.reflectCalls))
+	for _, key := range slices.Sorted(maps.Keys(p.reflectCalls)) {
+		c := p.reflectCalls[key]
+		var exported linker.ReflectCall
+		for i, id := range []int{c.invoke, c.adapter} {
+			if id == 0 {
+				continue
+			}
+			// tableHandle appends an undeclared function while respecting the
+			// reserved guest group. Its emitted constant is intentionally unused.
+			e := emitter{program: p}
+			if err := e.tableHandle(id); err != nil {
+				return nil, err
+			}
+			handle := slices.Index(p.module.Declared, id) + 1
+			if i == 0 {
+				exported.Invoke = handle
+			} else {
+				exported.Adapter = handle
+			}
+		}
+		result[key] = exported
+	}
+	return result, nil
 }
 
 func (e *emitter) reflectIndirect(f wasm.Function) {

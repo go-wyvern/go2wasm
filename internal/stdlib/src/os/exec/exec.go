@@ -62,7 +62,10 @@ type Cmd struct {
 	Stdin          io.Reader
 	Stdout, Stderr io.Writer
 	Err            error
+	Process        *os.Process
+	ProcessState   *os.ProcessState
 	ctx            context.Context
+	pipes          []io.Closer
 }
 
 func Command(name string, arg ...string) *Cmd {
@@ -100,6 +103,12 @@ func (c *Cmd) String() string {
 	return c.Path + " " + strings.Join(c.Args[1:], " ")
 }
 func (c *Cmd) Start() error {
+	defer func() {
+		for _, p := range c.pipes {
+			p.Close()
+		}
+		c.pipes = nil
+	}()
 	if c.Err != nil {
 		return c.Err
 	}
@@ -112,6 +121,36 @@ func (c *Cmd) Start() error {
 		}
 	}
 	return &Error{c.Path, errors.ErrUnsupported}
+}
+
+func (c *Cmd) StdoutPipe() (io.ReadCloser, error) {
+	if c.Stdout != nil {
+		return nil, errors.New("exec: Stdout already set")
+	}
+	r, w := io.Pipe()
+	c.Stdout = w
+	c.pipes = append(c.pipes, w)
+	return r, nil
+}
+
+func (c *Cmd) StderrPipe() (io.ReadCloser, error) {
+	if c.Stderr != nil {
+		return nil, errors.New("exec: Stderr already set")
+	}
+	r, w := io.Pipe()
+	c.Stderr = w
+	c.pipes = append(c.pipes, w)
+	return r, nil
+}
+
+func (c *Cmd) StdinPipe() (io.WriteCloser, error) {
+	if c.Stdin != nil {
+		return nil, errors.New("exec: Stdin already set")
+	}
+	r, w := io.Pipe()
+	c.Stdin = r
+	c.pipes = append(c.pipes, r)
+	return w, nil
 }
 func (c *Cmd) Wait() error { return errors.New("exec: not started") }
 func (c *Cmd) Run() error {

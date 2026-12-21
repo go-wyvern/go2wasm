@@ -149,6 +149,7 @@ func TestCompileErrors(t *testing.T) {
 		{map[string]any{"files": valid, "packages": false}, "packages"},
 		{map[string]any{"files": valid, "packages": map[string]any{"example.org/dep": "bad"}}, "example.org/dep"},
 		{map[string]any{"files": valid, "mode": "bad"}, "mode"},
+		{map[string]any{"files": valid, "wallClock": "yes"}, "wallClock"},
 		{map[string]any{"files": valid, "mode": "standalone", "hostPath": "test"}, "hostPath"},
 		{map[string]any{"files": valid, "mode": "guest"}, "host bytes"},
 		{map[string]any{"files": valid, "host": js.Global().Get("Uint8Array").New(0)}, "host module"},

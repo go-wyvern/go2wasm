@@ -2,12 +2,14 @@
 package codegen
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"go/token"
 	"go/types"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/go-wyvern/go2wasm/internal/abi"
@@ -19,11 +21,24 @@ import (
 )
 
 type program struct {
+	layout      abi.Model
+	wallClock   bool
+	clockImport int // system clock import index plus one
+
 	smallFrames               int // first fixed-size shadow frame helper in a linked host
 	smallBoxes                map[*types.Basic]int
 	constantBoxes             map[boxKey]int
 	hostSymbols               map[*types.Package][]string
+	methodValues              map[string]*ssa.Function
+	selectedMethods           map[*types.Selection]*ssa.Function
+	interfaceMethodSets       map[types.Type][]*types.Selection
+	genericReceivers          map[string]bool
+	sharedConcreteTypes       []types.Type
+	receiverPaths             map[string]int
+	receiverSelections        map[*types.Selection]int
 	validatedStorage          map[types.Type]int
+	concreteTypes             map[types.Type]bool
+	referencedLayouts         map[types.Type]bool
 	fieldOffsets              map[*types.Struct][]int64
 	mountRoot, deferredStart  bool
 	profile                   bool
@@ -37,6 +52,11 @@ type program struct {
 	typeFactory               bool
 	reflectedValues           map[types.Type]bool
 	reflectCalls              map[string]reflectCall
+	sharedReflectCalls        map[string]linker.ReflectCall
+	sharedSuspends            map[string]bool
+	typeMetadata              int
+	sharedRuntimeFunctions    []string
+	runtimeFunctions          []string
 	finalize                  *ssa.Function
 	observeHeap               bool
 	trace                     *traceInfo
@@ -46,9 +66,13 @@ type program struct {
 	panicFn                   *ssa.Function
 	deferSites                map[*ssa.Function][]*ssa.Defer
 	hostPath                  string
+	sharedPaths               []string
+	hostCallbacks             []string
+	sharedTypes               map[string]linker.Type
 	table                     bool
 	exports                   map[*ssa.Function]string
 	extern                    map[string]*ssa.Function
+	externAliases             map[*ssa.Function]string
 	inits                     []*ssa.Function
 	suspends                  map[*ssa.Function]bool
 	spawns                    []*ssa.Go
@@ -57,15 +81,30 @@ type program struct {
 	guest                     bool
 	firstType                 int // first extra signature for indirect calls
 	indices                   map[*ssa.Function]int
+	resultCells               map[*ssa.Function]*resultCellPlan
+	resultCellOrder           []*ssa.Function
 	globals                   map[*ssa.Global]int
+	externalGlobals           map[*ssa.Global]int // host address accessors used by a guest
 	localTypeIDs              map[*types.TypeName]int
+	typeKeys                  map[types.Type]typeKey
 	helpers                   map[string]int
 	intrinsics                bool
 	values                    bool // needs string, map or dynamic equality helpers
 	literals                  map[string]int
 	literalGlobal             int
 	reflection                map[string]*typeRecord
+	reflectMethods            map[string]int // interned immutable rtype method arrays
+	reflectionCopies          []reflectionCopy
+	reflectionCopyTable       int
+	hostMethodRecords         map[string]map[string]reflectionCopy
+	methodRecordKeys          map[*types.Func]string
+	sharedAncestors           map[string]*sharedAncestor
+	ancestorSelections        map[*types.Selection]*sharedAncestor
+	descriptorCopies          []descriptorCopy
+	descriptorCopyTable       int
 	typeInit                  wasm.Buf
+	metadataTables            []metadataTable
+	packedLiterals            []byte
 	staticRefs                []staticRef
 	wantPointers, wantMethods bool
 	stringHeaders             []int
@@ -83,6 +122,12 @@ type library struct {
 // direct calls, so cache one lowering per import count instead of patching
 // variable-length indices in its binary instruction stream.
 var (
+	wideRuntimeLibrary    = runtimeCache(func() map[string][]byte { return runtime.WithIntBits(runtime.Sources(), 64) })
+	wideValueLibrary      = runtimeCache(func() map[string][]byte { return runtime.WithIntBits(runtime.ValueSources(), 64) })
+	wideHostLibrary       = runtimeCache(func() map[string][]byte { return runtime.WithIntBits(runtime.HostSources(runtime.GroupSize), 64) })
+	wideStandaloneLibrary = runtimeCache(func() map[string][]byte {
+		return runtime.WithIntBits(runtime.HostSources(runtime.DefaultGroupSize), 64)
+	})
 	runtimeLibrary         = runtimeCache(runtime.Sources)
 	valueLibrary           = runtimeCache(runtime.ValueSources)
 	hostLibrary            = runtimeCache(func() map[string][]byte { return runtime.HostSources(runtime.GroupSize) })
@@ -105,7 +150,17 @@ func buildRuntime(sources map[string][]byte, offset, jsSweep int) (*library, err
 	if err != nil {
 		return nil, err
 	}
-	p := program{intrinsics: true, root: pkg, jsSweep: jsSweep}
+	model := abi.Model{}
+	if bytes.Contains(sources["strings.go"], []byte("uint64(i)")) {
+		model.IntBits = 64
+	}
+	if bytes.Contains(sources["values.go"], []byte("valueIntBytes = 8")) {
+		model.IntBits = 64
+	}
+	if bytes.Contains(sources["strings.go"], []byte("uint64(i)")) {
+		model.IntBits = 64
+	}
+	p := program{layout: model, intrinsics: true, root: pkg, jsSweep: jsSweep}
 	var funcs []*ssa.Function
 	names := make(map[string]int)
 	for _, name := range slices.Sorted(maps.Keys(pkg.Members)) {
@@ -123,16 +178,27 @@ func buildRuntime(sources map[string][]byte, offset, jsSweep int) (*library, err
 
 // Lower shares the same emitter across all three build modes.
 func Lower(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool) (wasm.Module, error) {
-	var m wasm.Module
-	p := program{root: pkg, hostAPI: hostAPI, mountRoot: mountRoot, hostPath: contract.Path, table: contract.Kind != "", indices: make(map[*ssa.Function]int), globals: make(map[*ssa.Global]int), guest: contract.Kind == linker.Guest}
+	return LowerModel(pkg, hostAPI, contract, mountRoot, abi.Model{})
+}
+func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool, model abi.Model, clock ...bool) (wasm.Module, error) {
+	m := wasm.Module{MaxMemoryPages: contract.MaxMemoryPages}
+	p := program{layout: model, root: pkg, hostAPI: hostAPI, mountRoot: mountRoot, hostPath: contract.Path, table: contract.Kind != "", indices: make(map[*ssa.Function]int), globals: make(map[*ssa.Global]int), guest: contract.Kind == linker.Guest}
+	p.sharedPaths, p.hostCallbacks = contract.Paths, contract.Symbols
+	p.sharedTypes = contract.Types
+	p.sharedReflectCalls = contract.ReflectCalls
+	p.sharedSuspends = contract.Suspends
+	p.typeMetadata = contract.TypeMetadata
+	p.sharedRuntimeFunctions = contract.RuntimeFunctions
+	// Either linked module may reflect values originating in the other one.
+	// Emit callable method signatures even when this module's source never
+	// imports reflect; names alone would yield invalid zero method values.
 	if contract.Kind != "" {
-		var err error
-		m.Contract, err = json.Marshal(contract)
-		if err != nil {
-			return m, err
-		}
+		p.wantMethods = true
+	}
+	if contract.Kind != "" {
 		m.TableSize = runtime.TableSize
 	}
+	p.wallClock = contract.WallClock || len(clock) != 0 && clock[0]
 	packages := p.packages()
 	// Host and guest may pass interface values to a module using reflect.
 	if p.hostPath != "" || pkg.Prog.ImportedPackage("reflect") != nil {
@@ -142,6 +208,33 @@ func Lower(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool) 
 	funcs, err := p.functions(packages)
 	if err != nil {
 		return m, err
+	}
+	instances, err := p.linkGenericInstances(funcs)
+	if err != nil {
+		return m, err
+	}
+	if contract.Kind == linker.Host && len(p.sharedPaths) != 0 {
+		symbols := slices.Concat(contract.Symbols, instances)
+		slices.Sort(symbols)
+		contract = linker.NewHostPackages(contract.Path, contract.Packages, slices.Compact(symbols)).WithMaxMemoryPages(contract.MaxMemoryPages).WithSymbolEncoding(contract.SymbolEncoding).WithIntBits(model.IntBits).WithWallClock(p.wallClock).WithTypeMetadata(contract.TypeMetadata).WithRuntimeFunctions(p.runtimeFunctions)
+		p.hostCallbacks = contract.Symbols
+	}
+	if contract.Kind == linker.Host && len(p.sharedPaths) == 0 {
+		contract = contract.WithIntBits(model.IntBits).WithWallClock(p.wallClock)
+	}
+	if contract.Kind != "" {
+		payload := contract
+		if p.guest {
+			payload.Paths, payload.Symbols, payload.Types, payload.ReflectCalls, payload.Suspends = nil, nil, nil, nil, nil
+			payload.RuntimeFunctions = nil
+		}
+		m.Contract, err = json.Marshal(payload)
+		if err != nil {
+			return m, err
+		}
+	}
+	if p.guest {
+		p.findExternalGlobals(funcs)
 	}
 	if len(p.exports) == 0 && contract.Kind != linker.Host {
 		return m, fmt.Errorf("package has no exported function or main entry point")
@@ -158,7 +251,7 @@ func Lower(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool) 
 	end := runtime.StaticBase
 	maxBytes := abi.MaxBytes
 	if contract.Kind != "" {
-		maxBytes = wasm.LinkedMemoryPages * wasm.PageSize
+		maxBytes = contract.MemoryLimitPages() * wasm.PageSize
 	}
 	if p.table {
 		if contract.Kind == "" {
@@ -183,7 +276,7 @@ func Lower(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool) 
 			if !ok {
 				continue
 			}
-			size, err := storageSize(v.Type().Underlying().(*types.Pointer).Elem())
+			size, err := p.storageSize(v.Type().Underlying().(*types.Pointer).Elem())
 			if err != nil {
 				return m, fmt.Errorf("%s: %s: %w", pkg.Prog.Fset.Position(v.Pos()), name, err)
 			}
@@ -231,8 +324,14 @@ func Lower(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool) 
 			}
 		} else {
 			library := runtimeLibrary
+			if p.layout.Wide() {
+				library = wideRuntimeLibrary
+			}
 			if p.values {
 				library = valueLibrary
+				if p.layout.Wide() {
+					library = wideValueLibrary
+				}
 			}
 			lib, err := library(len(m.Imports), p.jsSweep)
 			if err != nil {
@@ -253,7 +352,7 @@ func Lower(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool) 
 			end += runtime.ProfileBytes
 		}
 		for _, g := range rawGlobals {
-			size := abi.Size(g.Type().Underlying().(*types.Pointer).Elem())
+			size := p.layout.Size(g.Type().Underlying().(*types.Pointer).Elem())
 			if size > maxBytes-end-runtime.ShadowBytes {
 				return m, fmt.Errorf("static data exceeds linear memory limit")
 			}
@@ -271,13 +370,56 @@ func Lower(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool) 
 	if err := p.emit(&m, funcs); err != nil {
 		return wasm.Module{}, err
 	}
+	reflectCalls, err := p.exportReflectCalls()
+	if err != nil {
+		return wasm.Module{}, err
+	}
+	p.prepareReflectionCopies()
+	p.compactMetadata()
+	p.packLiteralSegment()
 	if memory || len(p.inits) > 0 {
 		end += (p.zeroSize + 7) &^ 7
 		end += len(m.Data)
 		if end > maxBytes-p.shadowBytes() {
 			return wasm.Module{}, fmt.Errorf("static data exceeds linear memory limit")
 		}
+		if p.packedScratch() > maxBytes-p.shadowBytes()-end {
+			// Compression may use temporary scratch bytes, but must not reject
+			// an otherwise representable module close to the memory limit.
+			p.packedLiterals = nil
+		}
 		p.start(&m, end, memory)
+	}
+	if contract.Kind == linker.Host && len(p.sharedPaths) != 0 {
+		types := make(map[string]linker.Type)
+		for key, record := range p.reflection {
+			if record.external {
+				continue
+			}
+			address := func(off int) int {
+				if off < 0 {
+					return end - len(m.Data) + (^off)
+				}
+				return off
+			}
+			types[key] = linker.Type{Info: address(record.info), Descriptor: address(record.desc), Boxed: record.boxed, Methods: record.methods}
+		}
+		contract = contract.WithTypes(types).WithReflectCalls(reflectCalls)
+		contract = contract.WithSuspends(p.exportSuspensions())
+		m.Contract, _ = json.Marshal(contract)
+		// Attach is the one runtime symbol carrying the finalized contract ID.
+		for i := range m.Functions {
+			if strings.HasPrefix(m.Functions[i].Export, linker.Prefix+"attach_") {
+				m.Functions[i].Export = contract.Symbol("attach")
+			}
+		}
+	}
+	if p.packedLiterals != nil {
+		m.Data = p.packedLiterals
+	}
+	compactSymbols(&m, contract)
+	if p.guest {
+		wasm.CompactImports(&m)
 	}
 	return m, nil
 }
@@ -290,6 +432,13 @@ func serviceFunc(f *ssa.Function, path, name string) bool {
 // ordinary offline runtime keeps its real fallback bodies and zero imports.
 func (p *program) services(m *wasm.Module, funcs []*ssa.Function) ([]*ssa.Function, error) {
 	defined := funcs[:0]
+	clockIndex := -1
+	if p.wallClock && !p.guest {
+		clockIndex = len(m.Imports)
+		f := wasm.Function{Module: wasm.ClockModule, Export: "now", Results: []byte{wasm.I64}}
+		m.Imports = append(m.Imports, f)
+		p.clockImport = clockIndex + 1
+	}
 	for _, fn := range funcs {
 		var module, name string
 		switch {
@@ -299,6 +448,12 @@ func (p *program) services(m *wasm.Module, funcs []*ssa.Function) ([]*ssa.Functi
 		case serviceFunc(fn, "crypto/internal/sysrand", "hostRandom"):
 			module, name = wasm.RandomModule, "fill"
 			p.deferredStart = true
+		case p.wallClock && serviceFunc(fn, "time", "wallNow"):
+			if !p.guest {
+				p.indices[fn] = clockIndex
+				continue
+			}
+			module, name = linker.Host, linker.Prefix+"clock_now"
 		case p.mountRoot && serviceFunc(fn, "os", "hostFS"):
 			module, name = wasm.FSModule, "read"
 		default:
@@ -307,13 +462,13 @@ func (p *program) services(m *wasm.Module, funcs []*ssa.Function) ([]*ssa.Functi
 		}
 		// Guests import exclusively from their application host. Only the
 		// owner of memory can bind external services before initialization.
-		if p.guest {
+		if p.guest && module != linker.Host {
 			return nil, fmt.Errorf("%s requires a standalone or host module", fn.Pkg.Pkg.Path())
 		}
 		if p.hostPath != "" && module == wasm.FSModule {
 			return nil, fmt.Errorf("%s requires a standalone module", fn.Pkg.Pkg.Path())
 		}
-		f, err := signature(fn.Signature)
+		f, err := p.signature(fn.Signature)
 		if err != nil {
 			return nil, err
 		}
@@ -326,6 +481,7 @@ func (p *program) services(m *wasm.Module, funcs []*ssa.Function) ([]*ssa.Functi
 			m.Imports = append(m.Imports, wasm.Function{Module: module, Export: "traceGC", Params: []byte{wasm.I32}})
 		}
 	}
+
 	return defined, nil
 }
 
@@ -384,6 +540,39 @@ func (p *program) needsMemory(fn *ssa.Function) bool {
 
 func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 	p.module = m
+	if p.clockImport != 0 && p.hostPath != "" {
+		e := emitter{}
+		e.Export = linker.Prefix + "clock_now"
+		e.Results = []byte{wasm.I64}
+		e.Code.Op(wasm.Call)
+		e.Code.Index(p.clockImport - 1)
+		e.Code.Op(wasm.End)
+		m.Functions = append(m.Functions, e.Function)
+	}
+	if p.layout.Wide() && !p.intrinsics {
+		e := emitter{program: p}
+		e.Export = linker.IntBits
+		e.Results = []byte{wasm.I32}
+		e.i32(64)
+		e.Code.Op(wasm.End)
+		m.Functions = append(m.Functions, e.Function)
+	}
+	// Address accessors expose the host's actual storage. Emit them before
+	// assigning function and indirect-call type indices.
+	for _, api := range p.apiPackages() {
+		for _, name := range slices.Sorted(maps.Keys(api.Members)) {
+			g, ok := api.Members[name].(*ssa.Global)
+			if !ok || !token.IsExported(name) {
+				continue
+			}
+			e := emitter{program: p}
+			e.Export = p.globalSymbol(g)
+			e.Results = []byte{wasm.I32}
+			e.address(p.globals[g])
+			e.Code.Op(wasm.End)
+			m.Functions = append(m.Functions, e.Function)
+		}
+	}
 	// Only a linked host amortizes these helpers across multiple guests.
 	// Keep standalone and guest binaries on the compact runtime call.
 	if !p.guest && p.hostPath != "" {
@@ -411,9 +600,10 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 	if p.indices == nil {
 		p.indices = make(map[*ssa.Function]int)
 	}
+	p.prepareResultCells(funcs)
 	first := len(m.Imports) + len(m.Functions)
 	// Linked modules append a start function, guests also append close.
-	p.firstType = first + len(funcs) + len(p.spawns) + 1
+	p.firstType = first + len(funcs) + len(p.resultCellOrder) + len(p.spawns) + 1
 	if m.TableSize != 0 {
 		p.firstType++ // event dispatch
 	}
@@ -432,9 +622,12 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 	for i, fn := range funcs {
 		p.indices[fn] = first + i
 	}
+	for i, fn := range p.resultCellOrder {
+		p.resultCells[fn].index = first + len(funcs) + i
+	}
 	p.tasks = make(map[*ssa.Go]int, len(p.spawns))
 	for i, call := range p.spawns {
-		p.tasks[call] = first + len(funcs) + i
+		p.tasks[call] = first + len(funcs) + len(p.resultCellOrder) + i
 	}
 	if p.hostPath != "" && !p.guest {
 		byName := make(map[string]int)
@@ -446,7 +639,11 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 		}
 		// The table prefix must match the synthetic package seen by guests.
 		// Application entry points never shift guest-visible callback slots.
-		for _, name := range p.publicSymbols(p.hostAPI.Pkg) {
+		callbacks := p.hostCallbacks
+		if len(p.sharedPaths) == 0 {
+			callbacks = p.publicSymbols(p.hostAPI.Pkg)
+		}
+		for _, name := range callbacks {
 			if len(m.Declared) >= runtime.TableSize-runtime.GroupSize-1 {
 				return fmt.Errorf("host exports exceed %d function slots", runtime.TableSize-runtime.GroupSize-1)
 			}
@@ -455,6 +652,31 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 				return fmt.Errorf("missing host method %s", name)
 			}
 			m.Declared = append(m.Declared, idx)
+		}
+	}
+	if len(p.sharedPaths) != 0 && !p.guest {
+		e := emitter{program: p}
+		for _, pkg := range p.apiPackages() {
+			for _, name := range pkg.Pkg.Scope().Names() {
+				obj, ok := pkg.Pkg.Scope().Lookup(name).(*types.TypeName)
+				if !ok {
+					continue
+				}
+				n, ok := types.Unalias(obj.Type()).(*types.Named)
+				if !ok || n.TypeParams().Len() != 0 || types.IsInterface(n) {
+					continue
+				}
+				for _, typ := range []types.Type{n, types.NewPointer(n)} {
+					if _, err := e.reflectType(typ, true); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		for _, typ := range p.sharedConcreteTypes {
+			if _, err := e.reflectType(typ, true); err != nil {
+				return err
+			}
 		}
 	}
 	for _, fn := range funcs {
@@ -468,12 +690,25 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 		e.Locals = make([]byte, 0, n)
 		e.Code = make(wasm.Buf, 0, 24*n)
 		e.Export = p.exports[fn]
+		originalSignature := fn.Signature
 		if p.mountRoot && serviceFunc(fn, "runtime", "hasGOROOT") {
 			e.Results = []byte{wasm.I32}
 			e.i32(1)
 			e.Code.Op(wasm.End)
+		} else if plan := p.resultCells[fn]; plan != nil {
+			if err := e.resultCellWrapper(fn, plan); err != nil {
+				return fmt.Errorf("%s: %s: %w", fn.Prog.Fset.Position(fn.Pos()), fn.Name(), err)
+			}
 		} else if err := e.function(fn); err != nil {
 			return fmt.Errorf("%s: %s: %w", fn.Prog.Fset.Position(fn.Pos()), fn.Name(), err)
+		}
+		fn.Signature = originalSignature
+		m.Functions = append(m.Functions, e.Function)
+	}
+	for _, fn := range p.resultCellOrder {
+		e := emitter{program: p, resultPlan: p.resultCells[fn], locals: make(map[ssa.Value]int), tuples: make(map[ssa.Value][]int), roots: make(map[int]int)}
+		if err := e.function(fn); err != nil {
+			return fmt.Errorf("%s: %s result cell: %w", fn.Prog.Fset.Position(fn.Pos()), fn.Name(), err)
 		}
 		m.Functions = append(m.Functions, e.Function)
 	}

@@ -6,6 +6,7 @@ import (
 	"go/types"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/go-wyvern/go2wasm/internal/linker"
 	"github.com/go-wyvern/go2wasm/internal/runtime"
@@ -42,8 +43,14 @@ var valueHelpers = []runtimeHelper{
 func (p *program) link(m *wasm.Module, c linker.Contract) error {
 	if !p.guest {
 		library := hostLibrary
+		if p.layout.Wide() {
+			library = wideHostLibrary
+		}
 		if p.hostPath == "" && runtime.GroupSize != runtime.DefaultGroupSize {
 			library = standaloneTableLibrary
+			if p.layout.Wide() {
+				library = wideStandaloneLibrary
+			}
 		}
 		lib, err := library(len(m.Imports), p.jsSweep)
 		if err != nil {
@@ -73,6 +80,9 @@ func (p *program) link(m *wasm.Module, c linker.Contract) error {
 		if name == "waitEvent" {
 			f.Results = []byte{wasm.F64}
 		}
+		if p.layout.Wide() && name == "stringNext" {
+			f.Results = []byte{wasm.I32, wasm.I64, wasm.I32}
+		}
 		if p.guest {
 			p.helpers[name] = len(m.Imports)
 			m.Imports = append(m.Imports, f)
@@ -91,21 +101,54 @@ func (p *program) link(m *wasm.Module, c linker.Contract) error {
 
 	// Only reference host functions used by this guest. Include functions
 	// taken as values as well as direct call targets.
-	return p.importFunctions(m, m.ImportFrom)
+	if err := p.importFunctions(m, m.ImportFrom); err != nil {
+		return err
+	}
+	globals := slices.SortedFunc(maps.Keys(p.externalGlobals), func(a, b *ssa.Global) int {
+		return strings.Compare(p.globalSymbol(a), p.globalSymbol(b))
+	})
+	for _, g := range globals {
+		p.externalGlobals[g] = len(m.Imports)
+		m.Imports = append(m.Imports, wasm.Function{Export: p.globalSymbol(g), Results: []byte{wasm.I32}})
+	}
+	return nil
+}
+
+// Only reachable guest code needs an accessor import. The host package's
+// initializer and synthetic zero values never allocate guest storage.
+func (p *program) findExternalGlobals(funcs []*ssa.Function) {
+	for _, fn := range funcs {
+		for _, block := range fn.Blocks {
+			for _, inst := range block.Instrs {
+				var operands [6]*ssa.Value
+				for _, operand := range inst.Operands(operands[:0]) {
+					g, ok := (*operand).(*ssa.Global)
+					if !ok || !p.sharedPackage(g.Pkg.Pkg.Path()) {
+						continue
+					}
+					if p.externalGlobals == nil {
+						p.externalGlobals = make(map[*ssa.Global]int)
+					}
+					p.externalGlobals[g] = -1
+				}
+			}
+		}
+	}
 }
 
 // Standalone externals and guest imports use the same calling convention,
 // including the explicit receiver argument and multi-value results.
 func (p *program) importFunctions(m *wasm.Module, module string) error {
 	used := p.extern
+	byName := make(map[string]int, len(used))
 	for _, name := range slices.Sorted(maps.Keys(used)) {
 		fn := used[name]
-		f, err := signature(fn.Signature)
+		f, err := p.signature(fn.Signature)
 		if err != nil {
 			return fmt.Errorf("import %s.%s: %w", module, name, err)
 		}
 		if r := fn.Signature.Recv(); r != nil {
-			k, err := representation(r.Type())
+			k, err := p.representation(r.Type())
 			if err != nil {
 				return err
 			}
@@ -113,12 +156,18 @@ func (p *program) importFunctions(m *wasm.Module, module string) error {
 		}
 		f.Module, f.Export = module, name
 		p.indices[fn] = len(m.Imports)
+		byName[name] = len(m.Imports)
 		m.Imports = append(m.Imports, f)
+	}
+	for fn, name := range p.externAliases {
+		if index, ok := byName[name]; ok {
+			p.indices[fn] = index
+		}
 	}
 	return nil
 }
 
-func signature(sig *types.Signature) (wasm.Function, error) {
+func (p *program) signature(sig *types.Signature) (wasm.Function, error) {
 	var fn wasm.Function
 	for i, t := range []*types.Tuple{sig.Params(), sig.Results()} {
 		out := &fn.Params
@@ -126,7 +175,7 @@ func signature(sig *types.Signature) (wasm.Function, error) {
 			out = &fn.Results
 		}
 		for j := range t.Len() {
-			kind, err := representation(t.At(j).Type())
+			kind, err := p.representation(t.At(j).Type())
 			if err != nil {
 				return fn, err
 			}
@@ -136,9 +185,16 @@ func signature(sig *types.Signature) (wasm.Function, error) {
 	return fn, nil
 }
 
+func (e *emitter) signature(sig *types.Signature) (wasm.Function, error) {
+	return e.program.signature(sig)
+}
+
+func globalSymbol(g *ssa.Global) string { return linker.Prefix + "global." + g.Name() }
+
 const (
-	dataBase  = 0
-	tableBase = 1
+	dataBase    = 0
+	tableBase   = 1
+	hostAddress = 1 << 30
 )
 
 // Self-recursive entry packages can build up many live shadow frames.
@@ -162,7 +218,7 @@ func (p *program) start(m *wasm.Module, end int, memory bool) {
 		e.Code.Op(wasm.GlobalGet, dataBase, wasm.If, wasm.Empty, wasm.Return, wasm.End)
 	}
 	if memory {
-		e.i32(end)
+		e.i32(end + p.packedScratch())
 		if p.guest {
 			e.helper("attach")
 			e.Code.Op(wasm.GlobalSet, tableBase, wasm.GlobalSet, dataBase)
@@ -187,29 +243,42 @@ func (p *program) start(m *wasm.Module, end int, memory bool) {
 		e.address(end - len(m.Data))
 		e.Code.Op(wasm.GlobalSet)
 		e.Code.Index(p.literalGlobal)
-		e.Code.Op(wasm.GlobalGet)
-		e.Code.Index(p.literalGlobal)
+		if p.packedLiterals != nil {
+			e.address(end)
+		} else {
+			e.Code.Op(wasm.GlobalGet)
+			e.Code.Index(p.literalGlobal)
+		}
 		e.i32(0)
-		e.i32(len(m.Data))
+		if p.packedLiterals != nil {
+			e.i32(len(p.packedLiterals))
+		} else {
+			e.i32(len(m.Data))
+		}
 		// Keep the passive segment for subsequent guest reattachments.
 		e.Code.Init()
+		if p.packedLiterals != nil {
+			e.unpackLiteralSegment(end)
+		}
 		for _, ref := range p.staticRefs {
 			e.metaWord(ref.off, end-len(m.Data)+(^ref.target))
 		}
 		for _, off := range p.stringHeaders {
 			if !p.guest {
-				e.metaWord(off, end-len(m.Data)+(^off)+8)
+				e.metaWord(off, end-len(m.Data)+(^off)+p.layout.StringSize())
 				continue
 			}
 			e.address(off)
 			e.address(off)
-			e.i32(8)
+			e.i32(p.layout.StringSize())
 			e.Code.Op(wasm.I32Add)
 			e.Code.Mem(wasm.I32Store, 2, 0)
 		}
 	}
 	e.linkTrace()
+	e.emitMetadataFixups()
 	e.Code = append(e.Code, p.typeInit...)
+	e.emitReflectionCopies()
 	// Keep the original table encoding for guests. Reserve any extra
 	// groups occupied by host callbacks before running package initializers.
 	if p.hostPath != "" && !p.guest {
@@ -296,6 +365,10 @@ func (p *program) start(m *wasm.Module, end int, memory bool) {
 // Literals follow the zero region, whose final size is known only after
 // lowering. A negative offset encodes a reference relative to this pool.
 func (e *emitter) address(off int) {
+	if off >= hostAddress {
+		e.i32(off - hostAddress)
+		return
+	}
 	if off < 0 {
 		e.Code.Op(wasm.GlobalGet)
 		e.Code.Index(e.literalGlobal)
@@ -331,21 +404,60 @@ func (e *emitter) rawCallback(fn *ssa.Function) error {
 	if name := runtimeHelperName(fn); name != "" {
 		return e.tableHandle(e.helpers[name])
 	}
+	if e.guest && len(e.program.sharedPaths) != 0 && e.program.sharedFunction(fn) {
+		name := e.functionName(fn)
+		if slot, ok := e.callbackSlot(functionPackage(fn), name); ok {
+			e.i32(slot)
+			return nil
+		}
+		return fmt.Errorf("unknown host callback %s", fn)
+	}
 	id, ok := e.indices[fn]
+	if !ok && fn != nil && fn.Pkg == nil && len(fn.Blocks) == 0 && len(fn.FreeVars) == 0 {
+		if obj, exists := fn.Object().(*types.Func); exists {
+			if target := fn.Prog.FuncValue(obj); target != nil {
+				id, ok = e.indices[target]
+			}
+			if !ok && obj.Signature().Recv() != nil {
+				set := e.program.root.Prog.MethodSets.MethodSet(obj.Signature().Recv().Type())
+				for i := 0; i < set.Len(); i++ {
+					sel := set.At(i)
+					if sel.Obj() == obj {
+						target := fn.Prog.MethodValue(sel)
+						id, ok = e.indices[target]
+						if ok {
+							break
+						}
+					}
+				}
+			}
+			if !ok {
+				for candidate, index := range e.indices {
+					if candidate.Object() == obj || candidate.String() == fn.String() {
+						id, ok = index, true
+						break
+					}
+				}
+			}
+		}
+	}
 	if !ok || e.module.TableSize == 0 {
-		return fmt.Errorf("function value %s requires a linked package function", fn)
+		return fmt.Errorf("function value %s requires a linked package function (pkg=%v origin=%v args=%v)", fn, fn.Pkg, fn.Origin(), fn.TypeArgs())
 	}
 	if e.guest && id < len(e.module.Imports) {
 		// The synthetic package contains the same sorted public functions
 		// as the host. Their handles remain valid across guest unloads.
 		name := symbol(fn.Object().(*types.Func))
-		if i, ok := slices.BinarySearch(e.publicSymbols(fn.Pkg.Pkg), name); ok {
-			e.i32(i + 1)
+		if slot, ok := e.callbackSlot(functionPackage(fn), name); ok {
+			e.i32(slot)
 			return nil
 		}
 		return fmt.Errorf("unknown host callback %s", fn)
 	}
-	return e.tableHandle(id)
+	if err := e.tableHandle(id); err != nil {
+		return fmt.Errorf("%s: %w", fn, err)
+	}
+	return nil
 }
 
 func (e *emitter) tableHandle(id int) error {
@@ -359,7 +471,7 @@ func (e *emitter) tableHandle(id int) error {
 			limit = runtime.TableSize - runtime.GroupSize // leave room for a guest
 		}
 		if i+1 >= limit {
-			return fmt.Errorf("too many callbacks in one module")
+			return fmt.Errorf("too many callbacks in one module: need %d usable slots, limit %d (group size %d)", i+1, limit-1, runtime.GroupSize)
 		}
 		e.module.Declared = append(e.module.Declared, id)
 	}
@@ -374,7 +486,7 @@ func (e *emitter) indirect(c *ssa.CallCommon) error {
 	if c.IsInvoke() || e.module.TableSize == 0 {
 		return fmt.Errorf("unsupported indirect call")
 	}
-	typ, err := signature(c.Signature())
+	typ, err := e.program.signature(c.Signature())
 	if err != nil {
 		return err
 	}
