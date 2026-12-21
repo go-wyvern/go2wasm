@@ -35,6 +35,19 @@ The new host and guest implementation must preserve the externally observable pr
 - Upstream host implementation at <https://github.com/goplus/spx/tree/dev/pkg/ispx>.
 - Reference ixgo compilation timing at <https://github.com/goplus/spx/blob/dev/pkg/ispx/ispx.go#L166-L180>.
 
+## Cross-repository bench and cloud CI contract
+
+`go2wasm-bench` is the source of truth for the SPX Host/Guest runner, XGo-to-Go generation, browser measurements, and published page data. It is part of the go2wasm acceptance surface, not an optional example repository. Treat the compiler/runtime repository and the bench repository as one versioned system whenever a change affects compilation, linking, the host/guest ABI, the SPX runner, or the benchmark workflows.
+
+- Before committing a relevant change, run the acceptance checks locally against the intended `go2wasm` checkout and the intended `go2wasm-bench` revision. Record both commit SHAs and the exact Host/Guest build commands.
+- After every such commit, inspect every workflow that consumes `go2wasm-bench` (including `.github/workflows/ci.yml`, `.github/workflows/spx.yml`, reusable workflow references, and `with.revision` inputs). Update all pinned bench revisions to the exact bench commit validated locally; never assume that a local bench worktree or an unpushed commit is what a cloud runner will use.
+- Ensure the cloud runner checks out that exact bench revision and follows the locally validated original-SPX Host/Guest path (currently the `runner-original`/`native-original` path). The production path must not silently fall back to the removed `games/runner` scene adapter or an old cached `ispx.wasm`.
+- Verify the cloud build artifact itself before trusting page or benchmark data: record the `ispx.wasm` SHA-256 and size, the go2wasm and bench SHAs, confirm that the Host was built from the expected original SPX packages, and confirm that each reported game uses the corresponding Guest `game.wasm` from that same run.
+- Wait for the relevant GitHub Actions runs to finish and inspect failed logs. Check the compiler, benchmark, and SPX browser runs individually. A queued, skipped, or merely green wrapper workflow is insufficient if a reusable benchmark or browser job used the wrong revision or did not publish the expected artifacts.
+- Treat page data as valid only when its published summary/artifacts are traceable to the successful run and contain the expected Host hash, bench revision, Guest results, corpus coverage, and measurement commands. If cloud CI still uses an old runner or Host, repair the bench/workflow pins before reporting acceptance results.
+- Validate the published page/artifacts against the acceptance criteria above, including all four Go compatibility suites, Favorite-game compilation and size limits, replay/frame correctness, and input FPS. Report the tested revisions, artifact hashes, corpus coverage, and every unmet criterion. Do not claim completion from local results when the cloud run used different source, binaries, or benchmark data.
+- Keep application-specific SPX integration in `go2wasm-bench` or the SPX repository. Do not add a bench-specific workaround to the general compiler or runtime merely to make a cloud job pass.
+
 ## Acceptance criteria
 
 ### Go compatibility
