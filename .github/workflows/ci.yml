@@ -43,9 +43,9 @@ jobs:
           fail_ci_if_error: false
 
   benchmark:
-    uses: go-wyvern/go2wasm-bench/.github/workflows/benchmark.yml@c56fad7eb9e1d420785d17c9d9048cb3e499f56e
+    uses: go-wyvern/go2wasm-bench/.github/workflows/benchmark.yml@d90e5a76693929a6bc03a3bb056e86f8e8fc8b8d
     with:
-      revision: c56fad7eb9e1d420785d17c9d9048cb3e499f56e
+      revision: d90e5a76693929a6bc03a3bb056e86f8e8fc8b8d
 
   results:
     needs: benchmark
@@ -68,7 +68,8 @@ jobs:
         run: |
           test "$SHA" = "$GITHUB_SHA"
           test "$ARTIFACT" != ""
-          jq -e --arg sha "$GITHUB_SHA" '.schema == 1 and .sha == $sha' report/summary.json
+          jq -e --arg sha "$GITHUB_SHA" --arg bench "d90e5a76693929a6bc03a3bb056e86f8e8fc8b8d" \
+            '.schema == 1 and .sha == $sha and .benchSHA == $bench' report/summary.json
           test "$RESULT" = "$(jq -r '.run | "\(.passed)/\(.eligible)"' report/summary.json)"
           echo "[Go 1.26.0 · $RESULT]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts/$ARTIFACT)" >> "$GITHUB_STEP_SUMMARY"
           jq -er '"Median Wasm size \(.run.medianBytes) bytes · Median SDK call \(.run.medianRunMs) ms"' report/summary.json >> "$GITHUB_STEP_SUMMARY"
