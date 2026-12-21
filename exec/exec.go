@@ -5,8 +5,10 @@ package exec
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"maps"
+	"os"
 )
 
 // Compiler is implemented by both compiler.Engine and go2wasm.Engine.
@@ -84,6 +86,31 @@ func (c *Context) Instantiate(wasm []byte) (*Instance, error) {
 	i, err := c.load(wasm)
 	if err != nil {
 		return nil, fmt.Errorf("exec: load guest: %w", err)
+	}
+	return i, nil
+}
+
+// Web guests share the host's Go globals. Keep one command line per guest
+// from package initialization through main, restoring the host between calls.
+// Native execution leaves the calling process's command line alone.
+func loadWithCommandLine(load func() (*Instance, error)) (*Instance, error) {
+	args := []string{"main.go"}
+	flags := flag.NewFlagSet(args[0], flag.ExitOnError)
+	swap := func() {
+		os.Args, args = args, os.Args
+		flag.CommandLine, flags = flags, flag.CommandLine
+	}
+	swap()
+	defer swap()
+	i, err := load()
+	if err != nil {
+		return nil, err
+	}
+	run := i.run
+	i.run = func() error {
+		swap()
+		defer swap()
+		return run()
 	}
 	return i, nil
 }

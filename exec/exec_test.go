@@ -6,6 +6,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"flag"
+	"os"
+	"slices"
 	"testing"
 
 	"github.com/go-wyvern/go2wasm"
@@ -141,4 +144,78 @@ func TestRegistrationDoesNotStartTheGuest(t *testing.T) {
 	if calls != 2 {
 		t.Fatal("guest did not start")
 	}
+}
+
+func TestGuestCommandLine(t *testing.T) {
+	args, flags := os.Args, flag.CommandLine
+	defer func() { os.Args, flag.CommandLine = args, flags }()
+	host := flag.NewFlagSet("host", flag.ContinueOnError)
+	host.Bool("verbose", false, "")
+	if err := host.Parse([]string{"-verbose"}); err != nil {
+		t.Fatal(err)
+	}
+	os.Args, flag.CommandLine = []string{"host", "-verbose"}, host
+	checkHost := func() {
+		t.Helper()
+		if flag.CommandLine != host || !slices.Equal(os.Args, []string{"host", "-verbose"}) {
+			t.Fatalf("host command line changed: %q, %p", os.Args, flag.CommandLine)
+		}
+	}
+	load := func(name string) *Instance {
+		t.Helper()
+		i, err := loadWithCommandLine(func() (*Instance, error) {
+			if !slices.Equal(os.Args, []string{"main.go"}) || flag.Parsed() || flag.Lookup("verbose") != nil {
+				t.Fatal("guest inherited the host or another guest's command line")
+			}
+			verbose := flag.Bool("verbose", false, "")
+			os.Args = []string{name, "-verbose"}
+			return &Instance{run: func() error {
+				if os.Args[0] != name || flag.Parsed() {
+					t.Fatal("lost guest initialization state")
+				}
+				flag.Parse()
+				if !*verbose {
+					t.Fatal("main did not see the flag registered during init")
+				}
+				return nil
+			}}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkHost()
+		return i
+	}
+	first, second := load("first"), load("second")
+	for _, i := range []*Instance{second, first} {
+		if code, err := i.Run(); err != nil || code != 0 {
+			t.Fatalf("Run = %d, %v", code, err)
+		}
+		checkHost()
+	}
+}
+
+func TestGuestCommandLineFailure(t *testing.T) {
+	args, flags := os.Args, flag.CommandLine
+	defer func() { os.Args, flag.CommandLine = args, flags }()
+	failure := errors.New("guest failure")
+	_, err := loadWithCommandLine(func() (*Instance, error) {
+		os.Args, flag.CommandLine = nil, nil
+		return nil, failure
+	})
+	if err != failure || flag.CommandLine != flags || !slices.Equal(os.Args, args) {
+		t.Fatal("failed load did not restore host state")
+	}
+	i, err := loadWithCommandLine(func() (*Instance, error) {
+		return &Instance{run: func() error { panic(failure) }}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if recover() != failure || flag.CommandLine != flags || !slices.Equal(os.Args, args) {
+			t.Fatal("guest panic did not restore host state")
+		}
+	}()
+	i.Run()
 }

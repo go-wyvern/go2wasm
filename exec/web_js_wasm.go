@@ -37,9 +37,11 @@ func NewContext(compiler Compiler) (*Context, error) {
 // NewWebContext uses the exports of an already running WebAssembly.Instance.
 // The host must share this package with its guests. hostData is the matching
 // type interface and may be nil when loading only precompiled guests.
+// Each guest sees os.Args starting with "main.go" and its own flag.CommandLine.
+// Serialize guest initialization and execution across contexts on this host.
 func NewWebContext(host js.Value, hostData []byte, compiler Compiler) *Context {
 	return &Context{compiler: compiler, host: hostData, entry: []byte(WebEntry), load: func(wasm []byte) (*Instance, error) {
-		return loadWeb(host, wasm)
+		return loadWithCommandLine(func() (*Instance, error) { return loadWeb(host, wasm) })
 	}}
 }
 
