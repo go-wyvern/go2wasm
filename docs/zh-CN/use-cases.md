@@ -61,7 +61,7 @@
 
 `examples/events` 演示了宿主如何定义事件。`Stage.WaitNextFrame()` 调用 `event.Wait(1)`，脚本可以在原地等待。宿主在下一帧调用 `guest.Dispatch(ctx, 1, seconds)`，把帧间隔返回给脚本。可以给按键和计时器分配其他事件编号。详见[架构与示例](architecture.md)。
 
-[SPX 播放器](https://github.com/go-wyvern/go2wasm-bench/tree/main/games) 会预加载游戏和所选运行时。**预编译**模式加载用 `ispx_lite` 构建标签生成的 `ispx-lite.wasm`。**实时编译**模式只下载一份包含编译器和宿主的 `ispx.wasm`。Worker 和播放器各自实例化它，编译游戏和初始化 SPX 可以同时进行。编译器拥有独立内存，运行中的 `game.wasm` 与宿主共享内存和函数表。
+[SPX 播放器](https://github.com/go-wyvern/go2wasm-bench/tree/main/games) 会预加载游戏和所选运行时。两种模式共用由 [固定版本的 SPX 源码](https://github.com/go-wyvern/go2wasm-bench/blob/main/games/spx-revision) 构建并实测的同一份宿主。**预编译**模式通过 `ispx-lite.wasm` 加载，**实时编译**模式通过 `ispx.wasm` 加载。[播放器清单](https://go-wyvern.github.io/go2wasm-bench/play/catalog.json) 记录了提交号和模块哈希。Worker 和播放器各自实例化它，编译游戏和初始化 SPX 可以同时进行。编译器拥有独立内存，运行中的 `game.wasm` 与宿主共享内存和函数表。
 
 在同一模式下切换游戏会复用引擎。实时编译模式还会复用 Worker 和 `Engine.PrepareGuests` 已准备好的公共依赖。浏览器允许存储时，播放器会按版本缓存共享文件。[基准测试](https://go-wyvern.github.io/go2wasm-bench/games.html) 使用独立的新 Worker，分开统计编译和启动时间。
 

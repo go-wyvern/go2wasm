@@ -43,9 +43,9 @@ jobs:
           fail_ci_if_error: false
 
   benchmark:
-    uses: go-wyvern/go2wasm-bench/.github/workflows/benchmark.yml@370096d22d2a60cf1e9166aed35822a0eee54611
+    uses: go-wyvern/go2wasm-bench/.github/workflows/benchmark.yml@437ef40e789287db03ebddbb892d337ed33f9bcf
     with:
-      revision: 370096d22d2a60cf1e9166aed35822a0eee54611
+      revision: &bench_revision 437ef40e789287db03ebddbb892d337ed33f9bcf
 
   results:
     needs: benchmark
@@ -62,13 +62,14 @@ jobs:
           path: report
       - name: Match the response to this request
         env:
+          BENCH_SHA: *bench_revision
           SHA: ${{ needs.benchmark.outputs.sha }}
           RESULT: ${{ needs.benchmark.outputs.run }}
           ARTIFACT: ${{ needs.benchmark.outputs.artifact }}
         run: |
           test "$SHA" = "$GITHUB_SHA"
           test "$ARTIFACT" != ""
-          jq -e --arg sha "$GITHUB_SHA" --arg bench "514c3d1d884e11dc67a86bcc1db5c61844825092" \
+          jq -e --arg sha "$GITHUB_SHA" --arg bench "$BENCH_SHA" \
             '.schema == 1 and .sha == $sha and .benchSHA == $bench' report/summary.json
           test "$RESULT" = "$(jq -r '.run | "\(.passed)/\(.eligible)"' report/summary.json)"
           echo "[Go 1.26.0 · $RESULT]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts/$ARTIFACT)" >> "$GITHUB_STEP_SUMMARY"
