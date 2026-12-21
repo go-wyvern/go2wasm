@@ -22,7 +22,21 @@ export async function instantiateHost(input, { javascript = false } = {}) {
   if (requiresRandom) imports['go2wasm.random'] = randomImports(() => instance.exports)
   if (requiresClock) imports['go2wasm.clock'] = clockImports()
   instance = await WebAssembly.instantiate(module, imports)
-  if (requiresJS || requiresRandom) instance.exports.__go2wasm_start()
+  if (requiresJS) {
+    // Package initialization is synchronous. Let exec capture this instance
+    // before main, even if several hosts share a Window or Worker.
+    const key = Symbol.for('go2wasm.host')
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key)
+    Object.defineProperty(globalThis, key, {
+      configurable: true, value: {exports: instance.exports, module}
+    })
+    try {
+      instance.exports.__go2wasm_start()
+    } finally {
+      if (previous) Object.defineProperty(globalThis, key, previous)
+      else delete globalThis[key]
+    }
+  } else if (requiresRandom) instance.exports.__go2wasm_start()
   return instance
 }
 

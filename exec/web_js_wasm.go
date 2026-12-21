@@ -4,7 +4,35 @@ import (
 	"errors"
 	"fmt"
 	"syscall/js"
+
+	"github.com/go-wyvern/go2wasm/internal/wasm"
 )
+
+// instantiateHost makes this binding available only during package init.
+// Each host has its own Go globals, including when main runs much later.
+var currentHost = js.Global().Get("Reflect").Call("get", js.Global(),
+	js.Global().Get("Symbol").Call("for", "go2wasm.host"))
+
+// NewContext binds to the running WebAssembly host. Pass a nil compiler
+// when only loading precompiled guests.
+func NewContext(compiler Compiler) (*Context, error) {
+	if currentHost.IsUndefined() || currentHost.IsNull() {
+		return nil, errors.New("exec: missing host, use instantiateHost with javascript enabled")
+	}
+	var hostData []byte
+	if compiler != nil {
+		module := js.Global().Get("WebAssembly").Get("Module")
+		sections := module.Call("customSections", currentHost.Get("module"), wasm.ContractName)
+		if sections.Length() != 1 {
+			return nil, errors.New("exec: expected one host link section")
+		}
+		section := js.Global().Get("Uint8Array").New(sections.Index(0))
+		contract := make([]byte, section.Length())
+		js.CopyBytesToGo(contract, section)
+		hostData = wasm.Encode(wasm.Module{Contract: contract})
+	}
+	return NewWebContext(currentHost.Get("exports"), hostData, compiler), nil
+}
 
 // NewWebContext uses the exports of an already running WebAssembly.Instance.
 // The host must share this package with its guests. hostData is the matching
