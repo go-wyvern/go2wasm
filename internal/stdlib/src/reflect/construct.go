@@ -13,10 +13,16 @@ import (
 var knownTypes *rtype
 
 func sameType(a, b *rtype) bool {
+	if a == b {
+		return true
+	}
+	if a.kind != b.kind {
+		return false
+	}
 	if a.name != "" || b.name != "" {
 		return sameIdentity(a, b)
 	}
-	if a.kind != b.kind || a.name != b.name || a.pkg != b.pkg || !sameIdentity(a.elem, b.elem) || !sameIdentity(a.key, b.key) || a.n != b.n || len(a.fields) != len(b.fields) {
+	if a.name != b.name || a.pkg != b.pkg || !sameIdentity(a.elem, b.elem) || !sameIdentity(a.key, b.key) || a.n != b.n || len(a.fields) != len(b.fields) {
 		return false
 	}
 	for i, f := range a.fields {
@@ -52,15 +58,25 @@ func sameIdentity(a, b *rtype) bool {
 
 // Function records can be materialized lazily by Method while an equivalent
 // static record originates in another module. Canonicalize their reflected
-// pointers without changing the static node's existing registration links.
+// pointers while keeping every registered record reachable.
 func canonicalFunc(t *rtype) *rtype {
 	if t == nil || t.kind != Func {
 		return t
 	}
+	var previous *rtype
 	for u := knownTypes; u != nil; u = u.next {
-		if sameType(t, u) {
+		if u.kind == Func && sameType(t, u) {
+			// Repeated method calls revisit only a few signatures. Keep
+			// their existing records near the head without adding a cache
+			// that would retain another module's type metadata.
+			if previous != nil {
+				previous.next = u.next
+				u.next = knownTypes
+				knownTypes = u
+			}
 			return u
 		}
+		previous = u
 	}
 	copy := *t
 	copy.next = nil
@@ -68,7 +84,7 @@ func canonicalFunc(t *rtype) *rtype {
 }
 func internType(t *rtype) *rtype {
 	for u := knownTypes; u != nil; u = u.next {
-		if sameType(t, u) {
+		if t.kind == u.kind && sameType(t, u) {
 			return u
 		}
 	}
@@ -109,7 +125,7 @@ func methodType(template, receiver *rtype, id uint64, bound *rtype) *rtype {
 	t.in[0] = receiver
 	t.next = nil
 	for u := knownTypes; u != nil; u = u.next {
-		if sameType(&t, u) {
+		if u.kind == Func && sameType(&t, u) {
 			return u
 		}
 	}
