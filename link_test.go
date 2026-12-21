@@ -344,6 +344,56 @@ func TestLink(t *testing.T) {
 	}
 }
 
+func TestLinkGuestMain(t *testing.T) {
+	e := New()
+	host, err := e.CompileHost(files(`package host
+func Invoke(f func()) { f() }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := e.CompileGuest(files(`package main
+var calls int32
+func main() { calls++ }
+func Calls() int32 { return calls }
+`), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, host)
+	handle := func(g *Guest) uint64 {
+		t.Helper()
+		global := g.mod.ExportedGlobal(wasm.GuestMain)
+		if global == nil || global.Get()&runtime.Named == 0 {
+			t.Fatal("expected a named function handle for main")
+		}
+		return global.Get()
+	}
+	a, b := loadGuest(t, h, guest), loadGuest(t, h, guest)
+	old := handle(a)
+	checkCall(t, a, "Calls", 0)
+	if _, err := h.Call(t.Context(), "Invoke", handle(b)); err != nil {
+		t.Fatal(err)
+	}
+	checkCall(t, b, "Calls", 1)
+	checkCall(t, a, "Calls", 0)
+	global := a.mod.ExportedGlobal(wasm.GuestMain)
+	if err := a.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if global.Get() != 0 {
+		t.Fatal("detached guest retained its main handle")
+	}
+	reloaded := loadGuest(t, h, guest)
+	if _, err := h.Call(t.Context(), "Invoke", handle(reloaded)); err != nil {
+		t.Fatal(err)
+	}
+	checkCall(t, reloaded, "Calls", 1)
+	if _, err := h.Call(t.Context(), "Invoke", old); err == nil {
+		t.Fatal("retired main handle reached the reloaded guest")
+	}
+}
+
 func TestLinkStaleCallback(t *testing.T) {
 	host, guest := buildPair(t)
 	h := openHost(t, host)

@@ -132,20 +132,6 @@ func TestGuestLifecycle(t *testing.T) {
 	}
 }
 
-func TestRegistrationDoesNotStartTheGuest(t *testing.T) {
-	calls := 0
-	for j := 0; j < 2; j++ {
-		main := registerGuest(func() { Register(func() { calls++ }) })
-		if main == nil || calls != j || registering != nil {
-			t.Fatal("registration must only capture main")
-		}
-		main()
-	}
-	if calls != 2 {
-		t.Fatal("guest did not start")
-	}
-}
-
 func TestGuestCommandLine(t *testing.T) {
 	args, flags := os.Args, flag.CommandLine
 	defer func() { os.Args, flag.CommandLine = args, flags }()

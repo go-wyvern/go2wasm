@@ -180,8 +180,14 @@ func Encode(m Module) []byte {
 	if m.Globals > 0 {
 		var globals Buf
 		globals.Index(m.Globals)
-		for range m.Globals {
+		for i := range m.Globals {
 			globals.Op(I32, 1, I32Const, 0, End)
+			if name := m.GlobalExports[i]; name != "" {
+				names.vector([]byte(name))
+				names.Op(3)
+				names.Index(i)
+				exports++
+			}
 		}
 		mod.section(6, globals)
 	}

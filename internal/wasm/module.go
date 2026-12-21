@@ -18,15 +18,16 @@ type Module struct {
 	ImportFrom     string // host module name for a guest, otherwise empty
 	Imports        []Function
 	Functions      []Function
-	Types          []Function // extra signatures for call_indirect, after all function types
-	Tail           int        // defined functions whose signatures follow Types
-	MemoryPages    int        // initial memory pages, zero for memory-free modules
-	MaxMemoryPages int        // optional maximum; zero selects the mode's default
-	TableSize      int        // fixed funcref table capacity, zero to omit the table
-	Globals        int        // private mutable i32 globals initialized to zero
-	Start          *int       // absolute function index to call at instantiation
-	Declared       []int      // absolute function indices used by ref.func
-	Data           []byte     // passive literals relocated when attaching a module
+	Types          []Function     // extra signatures for call_indirect, after all function types
+	Tail           int            // defined functions whose signatures follow Types
+	MemoryPages    int            // initial memory pages, zero for memory-free modules
+	MaxMemoryPages int            // optional maximum; zero selects the mode's default
+	TableSize      int            // fixed funcref table capacity, zero to omit the table
+	Globals        int            // mutable i32 globals initialized to zero
+	GlobalExports  map[int]string // export names by global index
+	Start          *int           // absolute function index to call at instantiation
+	Declared       []int          // absolute function indices used by ref.func
+	Data           []byte         // passive literals relocated when attaching a module
 	Contract       []byte
 }
 
@@ -49,5 +50,6 @@ const (
 	LinkedMemoryPages = 4096
 	MemoryName        = "memory"
 	TableName         = "__indirect_function_table"
+	GuestMain         = "__go2wasm_main"
 	ContractName      = "go2wasm.link"
 )

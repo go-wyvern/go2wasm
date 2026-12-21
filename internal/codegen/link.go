@@ -209,7 +209,7 @@ func (p *program) shadowBytes() int {
 
 // start installs callbacks before init can pass them across modules. The
 // host's attach operation publishes the static root before any guest code.
-func (p *program) start(m *wasm.Module, end int, memory bool) {
+func (p *program) start(m *wasm.Module, end int, memory bool) error {
 	e := emitter{program: p}
 	if p.guest {
 		// Browsers use this as the automatic start. The Go loader can
@@ -275,6 +275,19 @@ func (p *program) start(m *wasm.Module, end int, memory bool) {
 			e.Code.Mem(wasm.I32Store, 2, 0)
 		}
 	}
+	// Publish the Go function value for this attachment. Its table base
+	// includes the generation and changes when a guest is reloaded.
+	mainGlobal := -1
+	if fn := p.root.Func("main"); p.guest && fn != nil && isExport(fn) {
+		if err := e.callback(fn); err != nil {
+			return err
+		}
+		mainGlobal = m.Globals
+		m.Globals++
+		m.GlobalExports = map[int]string{mainGlobal: wasm.GuestMain}
+		e.Code.Op(wasm.GlobalSet)
+		e.Code.Index(mainGlobal)
+	}
 	e.linkTrace()
 	e.emitMetadataFixups()
 	e.Code = append(e.Code, p.typeInit...)
@@ -339,6 +352,10 @@ func (p *program) start(m *wasm.Module, end int, memory bool) {
 		close.Code.Op(wasm.GlobalGet, tableBase)
 		close.helper("detach")
 		close.Code.Op(wasm.I32Const, 0, wasm.GlobalSet, dataBase, wasm.I32Const, 0, wasm.GlobalSet, tableBase)
+		if mainGlobal >= 0 {
+			close.Code.Op(wasm.I32Const, 0, wasm.GlobalSet)
+			close.Code.Index(mainGlobal)
+		}
 		close.helper("collect")
 		close.Code.Op(wasm.End)
 		m.Functions = append(m.Functions, close.Function)
@@ -360,6 +377,7 @@ func (p *program) start(m *wasm.Module, end int, memory bool) {
 		d.Code.Op(wasm.End)
 		m.Functions = append(m.Functions, d.Function)
 	}
+	return nil
 }
 
 // Literals follow the zero region, whose final size is known only after

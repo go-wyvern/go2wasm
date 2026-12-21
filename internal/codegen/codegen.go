@@ -388,7 +388,9 @@ func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 			// an otherwise representable module close to the memory limit.
 			p.packedLiterals = nil
 		}
-		p.start(&m, end, memory)
+		if err := p.start(&m, end, memory); err != nil {
+			return wasm.Module{}, err
+		}
 	}
 	if contract.Kind == linker.Host && len(p.sharedPaths) != 0 {
 		types := make(map[string]linker.Type)
