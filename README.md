@@ -101,6 +101,13 @@ Build the [host](examples/link/host) once. The [guest](examples/link/guest) uses
 
 Each CLI run creates a fresh host. Use the SDK to keep host state across calls or load multiple guests. The shared function table lets the host invoke guest callbacks.
 
+For an application that imports several packages, repeat `-share` to share their implementations and transitive dependencies. The first path is the primary host import. Guests use the original Go import paths and only need the saved host binary for those packages. Use `-hostpath` separately to expose the entry package under one name.
+
+```sh
+./go2wasm build -buildmode=host -share example.org/app/scene \
+    -share example.org/app/input -o host.wasm ./cmd/player
+```
+
 ## Run an event callback
 
 The [stage](examples/events/host) exposes a Go package at `example.org/stage`. The [script](examples/events/guest/main.go) imports it, calls a scoring method through an interface and captures a bonus computed by a [local package](examples/events/guest/rules). The stage maps event 0 to startup and event 1 to a frame with elapsed seconds. The host defines these meanings in [two methods](examples/events/host/events_js_wasm.go), `OnStart` and `WaitNextFrame`.
@@ -142,7 +149,9 @@ The scheduler runs one task at a time. Use `runtime.Gosched()` to yield voluntar
 
 The CLI, Go SDK and browser Worker share bundled sources. Explicit `Engine.Packages` entries override ordinary bundled packages in the SDK. The CLI uses the bundle for those imports. Set `engine.Output = os.Stdout` in a Go host or pass `onOutput` to the browser's `run` to receive printed text.
 
-The CLI follows reachable imports using the nearest `go.mod`, local directory replacements, `vendor`, GOROOT and GOPATH. Directory inputs use js/wasm file selection with cgo disabled. The resolver does not download packages or perform full Go module version selection. All dependencies, including standard library packages, must fit the supported Go subset.
+By default, the CLI follows reachable imports offline using the nearest `go.mod`, local directory replacements, `vendor`, GOROOT and GOPATH. Directory inputs use js/wasm file selection with cgo disabled. Add `-tags tag1,tag2` to select build tags. All dependencies, including standard library packages, must fit the supported Go subset.
+
+For standalone and host builds, `-mod=mod`, `-mod=readonly` or `-mod=vendor` delegates package and asset selection to `go list` in the input directory. This honors `GOFLAGS`, including `-modfile`. Go may download dependencies and update module files according to the selected mode.
 
 The compiler supplies the event API, `runtime.GC()` and `runtime.Gosched()` directly. Guest builds read the host's declarations from the saved binary.
 
