@@ -2,7 +2,9 @@
 // Explicitly enabling syscall/js gives the host access to this realm's global
 // object. Initialize packages once, after its memory is available to imports.
 // The caller controls the main entry point and when to attach guests.
-export async function instantiateHost(input, { javascript = false } = {}) {
+// Set realtime to advance time.Now within synchronous calls. Timers still
+// advance cooperatively and never block the browser's main thread.
+export async function instantiateHost(input, { javascript = false, realtime = false } = {}) {
   // A module compiled by a parent window has a different prototype.
   const module = Object.prototype.toString.call(input) === '[object WebAssembly.Module]'
     ? input : await WebAssembly.compile(input)
@@ -13,13 +15,18 @@ export async function instantiateHost(input, { javascript = false } = {}) {
   const required = WebAssembly.Module.imports(module)
   const requiresJS = required.some(i => i.module === 'go2wasm.js')
   const requiresRandom = required.some(i => i.module === 'go2wasm.random')
+  if (realtime && !requiresJS) throw new Error('realtime requires a host using syscall/js')
   let instance
   if (requiresJS) {
     if (javascript !== true) throw new Error('syscall/js requires javascript: true for trusted programs')
-    imports['go2wasm.js'] = javascriptImports(() => instance.exports)
+    imports['go2wasm.js'] = javascriptImports(() => instance.exports, { realtime })
   }
   if (requiresRandom) imports['go2wasm.random'] = randomImports(() => instance.exports)
   instance = await WebAssembly.instantiate(module, imports)
+  if (realtime) {
+    // Set the mode before initializers (including time.Now in globals).
+    new DataView(instance.exports.memory.buffer).setUint32(228, 0x54494d52, true)
+  }
   if (requiresJS || requiresRandom) instance.exports.__go2wasm_start()
   return instance
 }
@@ -59,7 +66,9 @@ export function randomImports(instance) {
 // syscall/js bridge for one standalone or host instance.
 // Intern references until the shared Go collector reports them unreachable.
 // Old modules without the sweep import retain the original lifetime policy.
-export function javascriptImports(instance) {
+export function javascriptImports(instance, { realtime = false } = {}) {
+  const ticks = realtime && performance.now.bind(performance)
+  let origin = realtime && (BigInt(Date.now()) * 1000000n - BigInt(Math.trunc(ticks() * 1e6)))
   const values = [undefined, null, globalThis, true, false]
   const handles = new Map(values.map((value, id) => [value, id]))
   const free = []
@@ -188,6 +197,18 @@ export function javascriptImports(instance) {
       case 17: return save(String(load(a)))
       case 18: return copy(true, a, b, load(c))
       case 19: return copy(false, b, c, load(a))
+      case 20: {
+        if (!ticks) return 0
+        // Pair a wall-clock origin with elapsed monotonic time. Rebase
+        // after a virtual timer jump so time keeps moving without waiting
+        // for the wall clock to catch up. Memory may grow between samples.
+        const ns = BigInt(Math.trunc(ticks() * 1e6))
+        const clock = new DataView(memory(), 232, 8)
+        const previous = clock.getBigInt64(0, true)
+        if (previous > origin + ns) origin = previous - ns
+        else clock.setBigInt64(0, origin + ns, true)
+        return 0
+      }
       default: throw new RangeError('Unknown syscall/js operation')
     }
   }

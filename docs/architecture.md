@@ -198,7 +198,7 @@ The CLI and Go SDK let wazero choose the native execution backend on supported p
 | `complex64` and `complex128` | Real and imaginary components in that order, totaling 8 and 16 bytes respectively. |
 | Interface | Two 32-bit addresses point to the payload and a descriptor containing the concrete type ID, representation and method entries. |
 | Function | A 32-bit tagged table handle for a named function, or an environment address for a closure. The environment stores a handle and captures. |
-| Linear memory | The first 256 bytes reserve zeros and metadata, followed by static data, a shadow stack and the heap. Standalone modules grow up to 1 GiB. A v4 host and its guests share a 256 MiB limit. Neither limit is an initial allocation. |
+| Linear memory | The first 256 bytes reserve zeros and metadata, followed by static data, a shadow stack and the heap. Standalone modules grow up to 1 GiB. Linked modules share the maximum declared in the host contract. Neither limit is an initial allocation. |
 
 Programs can allocate with `new` and `make` and manipulate slices with `append`, `copy` and `clear`. Growth copies existing elements. Overlapping copies use `memory.copy`. Nil dereferences and invalid indices or slice bounds can be recovered. Memory exhaustion traps. Discard an externally managed instance after a trap because normal stack cleanup can be interrupted.
 
@@ -327,7 +327,7 @@ The host and every guest have separate Wasm instances. All instances refer to on
 | Call | A direct method call passes the receiver first. Interface calls look up a method handle by ID, validate the slot and instance generation and use `call_indirect`. |
 | Unload | Unlink the guest’s channel waiters and clear its queue, table entries and static root, then collect. Objects still reachable from the host or another guest survive. Stale callbacks trap after slot reuse. |
 
-**Rebuild both host and guest when upgrading from ABI v1, v2 or v3.** Body-only changes preserve the ABI v4 contract. Existing standalone Wasm files do not require a rebuild. Named types exposed in public host declarations must be defined in the host package. Direct references to named types in other source packages are unsupported.
+**Rebuild both host and guest when upgrading from ABI v1, v2 or v3.** Body-only changes preserve the ABI v4 contract. Existing standalone Wasm files do not require a rebuild. For public signatures that refer to other packages, use `CompileHostPackages(files, paths...)`. List each shared package, including the defining packages of promoted methods. The application must import them directly or transitively. Export data lets the guest reuse type identities across package boundaries. A guest can call an embedded method and the host can invoke guest callbacks through reflection.
 
 ### Expose one package from a larger application
 
@@ -491,7 +491,7 @@ b.__go2wasm_close()
 
 ### Limits and lifecycle
 
-- The host and its guests share a 256 MiB linear memory limit. The function table has 64 groups of 256 slots by default. Each guest uses one group with 255 usable slots. The host owns the first group and reserves more contiguous groups as needed for public functions, methods and internal callbacks. A host with 256 callbacks occupies two groups, leaving room for 62 simultaneous guests. At least one group must remain available for a guest.
+- The host and its guests share a 256 MiB limit with `CompileHost` or `CompileHostPackage`, and a 1 GiB limit with `CompileHostPackages`. The function table has 64 groups of 256 slots by default. Each guest uses one group with 255 usable slots. The host owns the first group and reserves more contiguous groups as needed for public functions, methods and internal callbacks. A host with 256 callbacks occupies two groups, leaving room for 62 simultaneous guests. At least one group must remain available for a guest.
 - Build both sides with a compiler built using `go build -tags go2wasm_wide ./cmd/go2wasm` for 4,096 slots per group and 4,095 usable slots per guest. This reserves 262,144 entries in the shared table. The two table layouts cannot be linked together.
 - The Go SDK serializes calls, loading and unloading. Incompatible imports leave the existing host usable. A trap or interruption during execution closes the group. In a browser, discard the group after a trap.
 - The Go SDK reuses the last detached VM for identical bytes, allocates fresh globals and repeats initialization. wazero 1.10.1 retains references to table participants. Reloading different binaries can increase Go process memory until the host closes. Linear memory figures exclude engine overhead.

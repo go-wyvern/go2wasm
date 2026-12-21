@@ -22,7 +22,7 @@ go run ./cmd/go2wasm run -func Score score.wasm 0
 
 | 范围 | 使用时需要注意 |
 | --- | --- |
-| 目标平台 | `int`、`uint` 和指针占 32 位，`int64`、`uint64` 保持 64 位。独立模块的线性内存上限为 1 GiB，宿主和客体共享 256 MiB。影子栈默认 256 KiB，入口包有直接递归的独立模块为 1 MiB。Wasm 引擎仍有调用栈上限。 |
+| 目标平台 | `int`、`uint` 和指针占 32 位，`int64`、`uint64` 保持 64 位。独立模块的线性内存上限为 1 GiB，`CompileHost` 和 `CompileHostPackage` 的宿主和客体共享 256 MiB 上限，`CompileHostPackages` 的共享上限为 1 GiB。影子栈默认 256 KiB，入口包有直接递归的独立模块为 1 MiB。Wasm 引擎仍有调用栈上限。 |
 | 类型 | 泛型可以实例化，宿主导出接口需要具体签名。反射依赖各模块生成的类型信息。暂不支持汇编和 cgo。 |
 | `unsafe` | 布局、指针运算、切片及字符串视图使用 wasm32 偏移。调用方须保证底层对象存活。仅链接可信代码，无效指针可能覆盖共享运行时。 |
 | 调度 | `sync`、`sync/atomic` 和通道基于单实例协作式调度。原子操作不能用于跨 Worker 同步。`GOMAXPROCS` 和 `NumCPU` 返回 1。 |
@@ -34,7 +34,7 @@ go run ./cmd/go2wasm run -func Score score.wasm 0
 | `os` | 文件、目录和环境变量默认留在模块内，单文件上限 16 MiB。默认 `Args` 为 `["wasm"]`，标准输入初始为空，标准输出与错误输出共用缓冲区。`Exit` 跳过 defer，将退出码交给 SDK。原生 CLI 和 Go SDK 可显式提供只读的 `/goroot`。 |
 | `fmt` | 支持常用格式、切片、结构体、map、`Stringer`、`Formatter`、`Scanner`、`%w` 和 `Scan` 系列。部分泛型值和边界格式仍有输出差异。 |
 | `runtime` | 支持堆统计、当前任务在模块内的调用栈和源码位置。独立模块支持 `AddCleanup` 和直接传入 `*T` 与 `func(*T)` 的 `SetFinalizer`。显式 `GC` 调度就绪回调，保守扫描有时会延长对象寿命。`Goexit` 执行当前任务的延迟调用后退出。独立模块的 `MemProfile` 最多记录 1,024 种分配大小和调用栈组合。 |
-| `time` | 提供日期、时区数据库、解析、格式化、定时器和 `Sleep`。默认本地时区是 UTC。SDK 在进入模块时同步宿主时间，未同步时从 Unix 纪元开始。协作式定时器推进逻辑时间，`Sleep` 不保证宿主经过相同时长。 |
+| `time` | 提供日期、时区数据库、解析、格式化、定时器和 `Sleep`。默认本地时区是 UTC。SDK 在进入模块时同步宿主时间，未同步时从 Unix 纪元开始。对导入 `syscall/js` 的可信宿主，可用 `instantiateHost(module, {javascript:true, realtime:true})` 让同步执行中的 `time.Now` 也能感知实际经过的时间。协作式定时器推进逻辑时间，`Sleep` 不保证宿主经过相同时长。 |
 | `encoding/binary` | 支持字节序、变长整数，以及通过反射编解码定长值、结构体、数组和切片。 |
 | `sort` 与 `errors` | `sort.Slice*` 通过静态类型识别切片，`errors.As` 接收指向错误类型的指针。以 `any` 传参的代码可能需要调整。 |
 | `runtime/pprof` | 仅支持 `goroutine` 文本快照。输出当前调用栈及其他任务数量，挂起任务没有完整调用栈。 |
@@ -42,8 +42,8 @@ go run ./cmd/go2wasm run -func Score score.wasm 0
 | `syscall/js` | 独立模块和宿主可调用 JavaScript，并通过 `FuncOf` 同步回调 Go。原生端使用 goja，浏览器端需要为可信代码启用 `javascript: true`。Worker 可访问网络 API，显式加载到 Window 的宿主还能访问页面 DOM。详见[宿主服务](architecture.md)。 |
 | `crypto/rand` | 独立模块和宿主在原生端使用 Go 的安全随机源，在浏览器中使用 Web Crypto。Guest 可以通过宿主提供的 API 请求随机数。可移植实现未经 FIPS 认证，也不保证各 Wasm 引擎上的恒定时间行为。 |
 | `runtime.GOROOT` | 默认返回空字符串。原生端在编译和运行时都指定 `-goroot` 或 `Engine.GOROOT` 后，可通过 `/goroot` 查看目录、读取元数据和文件。浏览器不支持此挂载。 |
-| 宿主服务 | SDK 没有隐式的宿主文件系统或网络访问。`os/exec` 只在模块内查找命令，不能启动子进程。`syscall` 的进程和信号支持有限。未内置 `net/http`。 |
-| `net` 和 `net/http` | 支持内存管道、实例内回环连接、HTTP 请求与响应、处理函数和响应录制。RPC 使用传入的流。尚不支持对外拨号、HTTP 客户端传输与 TLS。 |
+| 宿主服务 | SDK 没有隐式的宿主文件系统或网络访问。`os/exec` 只在模块内查找命令，不能启动子进程。`syscall` 的进程和信号支持有限。 |
+| `net` 和 `net/http` | 支持内存管道、实例内回环连接、HTTP 请求与响应、处理函数和响应录制。RPC 使用传入的流。`http.Client` 支持调用方提供的 `RoundTripper` 和重定向。尚不支持对外拨号、默认网络传输和 TLS。 |
 | `go/importer` | 从虚拟文件系统导入源码。尚不读取原生导出数据，也不支持 cgo。 |
 | `runtime/metrics` | 读取 Wasm 堆和调度器的实际计数。`runtime/race` 与 `runtime/coverage` 对应未插桩的构建，无系统信号源。 |
 | `unique` | 实例关闭时才会释放驻留表。 |

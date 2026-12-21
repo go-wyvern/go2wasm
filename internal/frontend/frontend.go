@@ -235,7 +235,7 @@ func (i *importer) Import(path string) (*types.Package, error) {
 		return nil, fmt.Errorf("no source for import %q", path)
 	}
 	i.checked[path] = nil
-	private := !provided && (path == "math" || path == "math/bits" || path == "reflect" || path == "crypto/internal/constanttime")
+	private := !provided && (path == "math" || path == "math/bits" || path == "reflect" || path == "time" || path == "crypto/internal/constanttime")
 	pkg, err := i.source(path, files, private, true)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)

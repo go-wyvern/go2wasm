@@ -371,7 +371,21 @@ func Count() int32 { return count }` } })
   await workers(page)
   const jsPair = await page.evaluate(async () => {
     const host = await sdk.compile({ mode: 'host', files: { 'host.go': `package host
-import ("runtime"; "syscall/js"; "crypto/rand"; "github.com/go-wyvern/go2wasm/event")
+import ("runtime"; "syscall/js"; "crypto/rand"; "time"; "github.com/go-wyvern/go2wasm/event")
+var boot = time.Now()
+func Started() int64 { return boot.Unix() }
+func Deadline() bool {
+    start := time.Now()
+    for i:=0; i<100000; i++ {
+        if time.Since(start) >= time.Millisecond { return true }
+    }
+    return false
+}
+func Advance() bool {
+    start := time.Now()
+    time.Sleep(time.Hour)
+    return time.Since(start) >= time.Hour
+}
 var token = rand.Text()
 var total = js.Global().Get("Number").Invoke("40").Int()
 var callback = js.FuncOf(func(this js.Value, args []js.Value) any {
@@ -394,6 +408,7 @@ func Release() { callback.Release() }` } })
 import ("host"; "github.com/go-wyvern/go2wasm/event")
 func init() { event.Once(5, func() { host.Step(int32(event.Wait(7))) }) }
 func Step(v int32) int32 { return host.Step(v) }
+func Deadline() bool { return host.Deadline() }
 func main() {}` } })
     return { host: Array.from(host), wasm: Array.from(wasm) }
   })
@@ -522,6 +537,22 @@ func main() {}` } })
     return answers
   }, jsPair), [41, 42, 44, 147, 149, true])
   console.log('Checked linked host callbacks in a Worker and the Window across events')
+  // The same binary must support deterministic virtual time by default
+  // and opt-in monotonic time even inside one synchronous call. A virtual
+  // timer jump must not freeze later samples until wall time catches up.
+  assert.deepEqual(await cold.evaluate(async ({ host, wasm }) => {
+    const { instantiateHost } = await import('./javascript.js')
+    const results = []
+    for (const realtime of [false, true]) {
+      const parent = await instantiateHost(Uint8Array.from(host), { javascript: true, realtime })
+      const { instance } = await WebAssembly.instantiate(Uint8Array.from(wasm), { host: parent.exports })
+      results.push(parent.exports.Started() > 1577836800n, instance.exports.Deadline(),
+        parent.exports.Advance(), instance.exports.Deadline())
+      parent.exports.Release()
+      delete window.onSample
+    }
+    return results
+  }, jsPair), [false, 0, 1, 0, true, 1, 1, 1])
   assert.equal(await cold.evaluate(async ({host}) => {
     const { instantiateHost, readHeapStats } = await import('./javascript.js')
     const { exports } = await instantiateHost(Uint8Array.from(host), { javascript: true })

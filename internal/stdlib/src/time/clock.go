@@ -9,7 +9,26 @@ import (
 
 // Advertise a clock to the SDK without adding an import to raw Wasm.
 // This marker lives in the reserved runtime prefix, outside the heap.
-func init() { *(*uint32)(unsafe.Pointer(uintptr(228))) = 0x54494d45 }
+const realtimeClock = 0x54494d52
+
+func clockMode() *uint32 { return (*uint32)(unsafe.Pointer(uintptr(228))) }
+
+func init() {
+	if *clockMode() != realtimeClock {
+		*clockMode() = 0x54494d45
+	}
+}
+
+// The JS host may opt in before package initialization. Other modules
+// retain the cooperative clock and do not need a system import.
+func sampleClock()
+
+func readClock() int64 {
+	if *clockMode() == realtimeClock {
+		sampleClock()
+	}
+	return *clock()
+}
 
 // Standalone Wasm has no system imports. The SDK seeds this shared word
 // with Unix nanoseconds before entering a module. Raw Wasm starts at the
@@ -19,7 +38,7 @@ func clock() *int64 {
 	return (*int64)(unsafe.Pointer(uintptr(232)))
 }
 
-func Now() Time { return Unix(0, *clock()) }
+func Now() Time { return Unix(0, readClock()) }
 
 func Since(t Time) Duration { return Now().Sub(t) }
 func Until(t Time) Duration { return t.Sub(Now()) }
@@ -44,7 +63,7 @@ var first *alarm
 var running bool
 
 func (a *alarm) schedule(d Duration) {
-	now := *clock()
+	now := readClock()
 	if d <= 0 && a.ch != nil {
 		a.ch <- Unix(0, now)
 		return

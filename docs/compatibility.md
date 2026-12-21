@@ -22,7 +22,7 @@ go run ./cmd/go2wasm run -func Score score.wasm 0
 
 | Area | What to expect |
 | --- | --- |
-| Target | `int`, `uint` and pointers occupy 32 bits. `int64` and `uint64` retain 64 bits. Standalone linear memory can grow to 1 GiB. A host and its guests share 256 MiB. The shadow stack reserves 256 KiB by default or 1 MiB for directly recursive standalone entry packages. The engine has a separate call stack limit. |
+| Target | `int`, `uint` and pointers occupy 32 bits. `int64` and `uint64` retain 64 bits. Standalone linear memory can grow to 1 GiB. Hosts and guests share a maximum of 256 MiB with `CompileHost` or `CompileHostPackage`, and 1 GiB with `CompileHostPackages`. The shadow stack reserves 256 KiB by default or 1 MiB for directly recursive standalone entry packages. The engine has a separate call stack limit. |
 | Types | Concrete generic instantiations work. Host exports need concrete signatures. Reflection depends on the type information emitted with each module. Assembly and cgo are unavailable. |
 | `unsafe` | Layout, pointer arithmetic, slice and string views use wasm32 offsets. Keep backing objects alive. Only link trusted code. Invalid pointers can overwrite the shared runtime. |
 | Tasks | `sync`, `sync/atomic` and channels use the cooperative scheduler in one instance. Atomics do not synchronize separate Workers. `GOMAXPROCS` and `NumCPU` report one. |
@@ -34,7 +34,7 @@ go run ./cmd/go2wasm run -func Score score.wasm 0
 | `os` | Each module has private in-memory files (16 MiB per file), directories and environment variables. `Args` defaults to `["wasm"]`. Stdin starts empty. Stdout and stderr share a buffer. `Exit` skips defers and reports the exit code to the SDK. The native CLI and Go SDK can expose a read-only `/goroot` explicitly. |
 | `fmt` | Common verbs, slices, structs, maps, `Stringer`, `Formatter`, `Scanner`, `%w` and the `Scan` family. Some generic values and formatting edge cases still differ. |
 | `runtime` | Heap statistics, source positions and the current task’s stack in this module. Standalone modules support `AddCleanup` and direct `SetFinalizer` pairs of `*T` and `func(*T)`. Explicit `GC` dispatches ready callbacks. Conservative scanning can delay them. `Goexit` runs defers and ends the current task. Standalone `MemProfile` records up to 1,024 size and stack combinations. |
-| `time` | Dates, time zone data, parsing, formatting, timers and `Sleep`. Local time defaults to UTC. The SDK samples host time on entry. An unseeded clock starts at the Unix epoch. Cooperative timers advance virtual time, so `Sleep` does not guarantee the same delay on the host. |
+| `time` | Dates, time zone data, parsing, formatting, timers and `Sleep`. Local time defaults to UTC. The SDK samples host time on entry. An unseeded clock starts at the Unix epoch. For a trusted JS host importing `syscall/js`, `instantiateHost(module, {javascript:true, realtime:true})` samples elapsed time during synchronous calls to `time.Now`. Cooperative timers advance virtual time, so `Sleep` does not guarantee the same delay on the host. |
 | `encoding/binary` | Byte orders, varints and reflection-based codecs for fixed-size values, structs, arrays and slices. |
 | `sort` and `errors` | `sort.Slice*` uses static slice types. `errors.As` uses a typed pointer to an error type. Dynamically typed arguments can require changes. |
 | `runtime/pprof` | The text `goroutine` profile shows the current stack and the number of other tasks. Suspended tasks lack full traces. |
@@ -42,8 +42,8 @@ go run ./cmd/go2wasm run -func Score score.wasm 0
 | `syscall/js` | Standalone and host modules can call JavaScript and use `FuncOf` for synchronous callbacks. Native runs use goja. Browsers require `javascript: true` for trusted code. The Worker exposes network APIs. A host explicitly loaded in a Window also has DOM access. See [host services](architecture.md). |
 | `crypto/rand` | Standalone modules and hosts use Go's secure random source on native systems and Web Crypto in browsers. Guests can request random bytes through a host API. The portable implementations have no FIPS validation or timing guarantees across Wasm engines. |
 | `runtime.GOROOT` | Empty by default. Set `-goroot` or `Engine.GOROOT` for both native compilation and execution to list directories and read metadata and files under `/goroot`. This mount is unavailable in browsers. |
-| Host services | The SDK has no implicit network or host filesystem access. `os/exec` can look up commands inside the module but cannot launch processes. `syscall` has limited process and signal support. `net/http` is unavailable. |
-| `net` and `net/http` | In-memory pipes, module-local loopback connections, HTTP requests, responses, handlers and recorders. RPC works over supplied streams. External dialing, HTTP transport and TLS are unavailable. |
+| Host services | The SDK has no implicit network or host filesystem access. `os/exec` can look up commands inside the module but cannot launch processes. `syscall` has limited process and signal support. |
+| `net` and `net/http` | In-memory pipes, module-local loopback connections, HTTP requests, responses, handlers and recorders. RPC works over supplied streams. `http.Client` supports caller-supplied `RoundTripper` implementations, including redirects. External dialing, a built-in network transport and TLS are unavailable. |
 | `go/importer` | Reads source from the virtual filesystem. Native export data and cgo are unavailable. |
 | `runtime/metrics` | Reports counters from the Wasm heap and scheduler. `runtime/race` and `runtime/coverage` have the behavior of an uninstrumented build. Process signals are unavailable. |
 | `unique` | Interned values live until the instance closes. |

@@ -117,6 +117,8 @@ CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
 | `engine.HostPath` | 在编译宿主前设置对外 Go 导入路径。 |
 | `go2wasm.HostImportPath(hostBytes)` | 读取已保存宿主的 Go 导入路径。 |
 | `engine.CompileHost(files)` | 构建宿主并写入契约。 |
+| `engine.CompileHostPackages(files, paths...)` | 用 Go 导出数据让脚本共享宿主导入的多个包。第一个包为主导入路径。 |
+| `engine.PortableGuestArgs` | 可选的生成代码兼容项。直接作为实参的整数字面量超出 wasm32 的 int 范围时，int 参数取对应的上下界，空接口参数保留为 int64。默认遵守 Go 的溢出检查。 |
 | `engine.CompileGuest(files, hostBytes)` | 按保存的宿主契约编译脚本。 |
 | `engine.NewHost(ctx, hostBytes)` | 启动一个持久宿主。 |
 | `host.Load(ctx, guestBytes)` | 加载一份脚本，返回独立的 Guest 句柄。 |

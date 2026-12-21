@@ -117,6 +117,8 @@ The default build mode is `standalone`. At build time `-host` supplies the contr
 | `engine.HostPath` | Set the Go import path before compiling a host. |
 | `go2wasm.HostImportPath(hostBytes)` | Read the Go import path from a saved host. |
 | `engine.CompileHost(files)` | Build a host with an embedded contract. |
+| `engine.CompileHostPackages(files, paths...)` | Share imported packages with guests through Go export data. The first package is the primary import. |
+| `engine.PortableGuestArgs` | Opt in for generated code that assumes wider integers. Direct literal arguments outside wasm32 int range are clamped for int parameters or preserved as int64 for empty interfaces. Default Go overflow checks remain enabled otherwise. |
 | `engine.CompileGuest(files, hostBytes)` | Compile a script against a saved host. |
 | `engine.NewHost(ctx, hostBytes)` | Start a persistent host. |
 | `host.Load(ctx, guestBytes)` | Attach one script and return a separate guest handle. |
