@@ -702,6 +702,30 @@ import (
     "net/http/httputil"
     "strings"
 )
+type loopback struct{}
+func (loopback) RoundTrip(r *http.Request) (*http.Response,error) {
+    rr:=httptest.NewRecorder()
+    if r.URL.Path=="/from" {
+        http.Redirect(rr,r,"/to",http.StatusFound)
+    } else {
+        rr.WriteString(r.URL.Path)
+    }
+    return rr.Result(),nil
+}
+func Client() bool {
+    c:=http.Client{Transport:loopback{}}
+    res,err:=c.Get("http://example.org/from")
+    if err!=nil{return false}
+    body,err:=io.ReadAll(res.Body)
+    res.Body.Close()
+    if err!=nil||string(body)!="/to"{return false}
+    c.CheckRedirect=func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}
+    res,err=c.Get("http://example.org/from")
+    if err!=nil||res.StatusCode!=302{return false}
+    res.Body.Close()
+    _,err=http.Get("http://example.org/")
+    return err!=nil
+}
 func Request() bool {
     var fields int
     trace:=&httptrace.ClientTrace{WroteHeaderField:func(name string,values []string){fields++}}
@@ -759,6 +783,7 @@ func Multipart() bool {
     return err==nil && h.Filename=="hello.txt" && string(b)=="hello"
 }
 func main(){
+    if !Client(){panic("client")}
     if !Request(){panic("request")}
     if !Handler(){panic("handler")}
     if !Multipart(){panic("multipart")}

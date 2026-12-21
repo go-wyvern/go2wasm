@@ -79,6 +79,23 @@ func (e *emitter) call(x *ssa.Call) error {
 	}
 	id, ok := e.indices[fn]
 	if !ok {
+		if fn.Blocks == nil && serviceFunc(fn, "time", "sampleClock") {
+			// Only modules already using syscall/js may sample the host
+			// clock. In particular guests never acquire a new import.
+			for i, imp := range e.module.Imports {
+				if imp.Module == wasm.JSModule && imp.Export == "call" {
+					e.i32(20) // time sample, see web/javascript.js
+					for range 4 {
+						e.i32(0)
+					}
+					e.Code.Op(wasm.Call)
+					e.Code.Index(i)
+					e.Code.Op(wasm.Drop)
+					break
+				}
+			}
+			return nil
+		}
 		// Only the embedded reflect package may declare these private
 		// primitives. User packages must provide concrete function bodies.
 		if fn.Blocks == nil && fn.Pkg != nil && fn.Pkg.Pkg.Path() == "reflect" {

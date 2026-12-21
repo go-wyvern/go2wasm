@@ -636,6 +636,75 @@ func Step() int32 {
 	checkCall(t, other, "Step", 2*n+2)
 }
 
+func TestLinkedMemoryLimits(t *testing.T) {
+	check := func(host, guest []byte, pages uint32) {
+		t.Helper()
+		h := openHost(t, host)
+		if max, ok := h.mod.Memory().Definition().Max(); !ok || max != pages {
+			t.Fatalf("host maximum = %d, %v, want %d", max, ok, pages)
+		}
+		if h.mod.Memory().Size() >= wasm.LinkedMemoryPages*wasm.PageSize {
+			t.Fatal("expanded memory maximum should not increase initial memory")
+		}
+		g := loadGuest(t, h, guest)
+		if max, ok := g.compiled.ImportedMemories()[0].Max(); !ok || max != pages {
+			t.Fatalf("guest import maximum = %d, %v, want %d", max, ok, pages)
+		}
+	}
+	legacy, script := buildPair(t)
+	check(legacy, script, 4096)
+
+	const path = "example.org/service"
+	builder := New()
+	builder.Packages = map[string]map[string][]byte{path: files("package service; func Add(x int) int { return x+1 }")}
+	app := files(`package main; import _ "example.org/service";func main(){}`)
+	host, err := builder.CompileHostPackages(app, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := files(`package main; import "example.org/service";func Step() int{return service.Add(1)}`)
+	guest, err := New().CompileGuest(entry, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(host, guest, 16384)
+
+	// A new compiler must still accept package bundles published without
+	// a memory maximum and produce guests for their original 256 MiB ABI.
+	c, err := linker.Read(host, linker.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encode := func(c linker.Contract) []byte {
+		raw, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wasm.Encode(wasm.Module{Contract: raw})
+	}
+	c.MaxMemoryPages = 0
+	if _, err := New().CompileGuest(entry, encode(c)); err == nil || !strings.Contains(err.Error(), "fingerprint") {
+		t.Fatalf("changed memory limit accepted with stale fingerprint: %v", err)
+	}
+	old := linker.NewHost(path, c.API).WithReflection(c.ReflectFlags)
+	oldGuest, err := New().CompileGuest(entry, encode(old))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, host)
+	if _, err := h.Load(t.Context(), oldGuest); err == nil {
+		t.Fatal("guest with a smaller memory import attached to new host")
+	}
+	module, err := h.rt.CompileModule(t.Context(), oldGuest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer module.Close(t.Context())
+	if max, ok := module.ImportedMemories()[0].Max(); !ok || max != 4096 {
+		t.Fatalf("old guest import maximum = %d, %v", max, ok)
+	}
+}
+
 func TestLinkGroupSizeContract(t *testing.T) {
 	host, guest := buildPair(t)
 	h := openHost(t, host)
@@ -1999,5 +2068,233 @@ import _ "bridge"`), path)
 import _ "example.org/service"
 func Value() {}`), path); err == nil || !strings.Contains(err.Error(), `duplicate host export "Value"`) {
 		t.Fatalf("unexpected name collision result: %v", err)
+	}
+}
+
+func TestCompileHostPackages(t *testing.T) {
+	const a, b = "example.org/first", "example.org/second"
+	builder := New()
+	builder.Packages = map[string]map[string][]byte{
+		a: files(`package first
+type Value struct{N int32}
+func (v *Value) private() int32 {return v.N}
+type Sealed interface{private() int32;Extra() int32}
+func Read(s Sealed) int32{return s.private()+s.Extra()}
+func Add(v int32) int32{return v+7}
+`),
+		b: files(`package second
+import "example.org/first"
+type Alias = first.Value
+func Add(v int32)int32{return v+10}
+func Run(f func(int32) int32) int32{return f(20)}
+func Create() Alias {return Alias{N:2}}`),
+	}
+	app := files(`package main; import _ "example.org/second";func main(){}`)
+	for _, paths := range [][]string{nil, {a, a}, {"example.org/missing"}} {
+		if _, err := builder.CompileHostPackages(app, paths...); err == nil {
+			t.Fatal(paths)
+		}
+	}
+	for _, paths := range [][]string{{a, b}, {b, a}} {
+		host, err := builder.CompileHostPackages(app, paths...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := openHost(t, host)
+		build, err := New().PrepareGuests(host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			script, err := build(files(`package main
+import "example.org/first"
+import "example.org/second"
+type Box struct{second.Alias}
+func(b *Box) Extra() int32{return first.Add(second.Run(second.Add))}
+func Step() int32{return first.Read(&Box{second.Create()})}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := loadGuest(t, h, script)
+			checkCall(t, g, "Step", 39)
+			if err := g.Close(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// The guest does not import reflect. The host constructs a new value of
+// its previously unknown type, populates an embedded host object, invokes
+// a guest-defined method and calls back through an ordinary Go interface.
+func TestLinkReflectedGuest(t *testing.T) {
+	const path = "example.org/service"
+	const service = `package service
+import ("reflect"; "runtime")
+type Base struct { Count int32 }
+func (b *Base) Add(v int32) int32 {b.Count+=v; return b.Count}
+type Worker interface { Run() int32; Add(int32) int32 }
+var previous reflect.Type
+func Check(w Worker) int32 {
+ t:=reflect.TypeOf(w).Elem()
+ if t==previous{return -1}
+ previous=t
+ field:=t.Field(0)
+ if !field.Anonymous || field.Type!=reflect.TypeFor[Base]() ||
+    !field.Type.AssignableTo(reflect.TypeOf(Base{})) {return -2}
+ clone:=reflect.New(t)
+ base:=clone.Elem().Field(0).Addr()
+ b,ok:=base.Interface().(*Base)
+ if !ok{return -3}
+ b.Count=10
+ base.MethodByName("Add").Call([]reflect.Value{reflect.ValueOf(int32(2))})
+ state:=clone.Elem().Field(1).Addr()
+ m,ok:=state.Type().MethodByName("InitFrom")
+ if !ok || m.Type==nil || !m.Func.IsValid() || m.Type.NumIn()!=2 ||
+    m.Type.In(1)!=state.Type() {return -4}
+ src:=reflect.ValueOf(w).Elem().Field(1).Addr()
+ state.Method(m.Index).Call([]reflect.Value{src})
+ runtime.GC()
+ out:=clone.Interface().(Worker)
+ return out.Run()
+}
+`
+	const script = `package main
+import "example.org/service"
+type State struct { N int32 }
+func (s *State) InitFrom(src *State) {s.N=src.N+1}
+type Item struct {service.Base; State}
+func (i *Item) Run() int32 { return i.Add(i.N) }
+func CheckGuest() int32 {return service.Check(&Item{State:State{N:29}})}
+`
+	e := New()
+	e.Packages = map[string]map[string][]byte{path: files(service)}
+	host, err := e.CompileHostPackage(files(`package main
+import _ "example.org/service"`), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := New().CompileGuest(files(script), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, host)
+	for range 2 {
+		g := loadGuest(t, h, guest)
+		checkCall(t, g, "CheckGuest", 42)
+		if err := g.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The signature is only present in the guest. Both the typed call and
+// the adapter returned by MakeFunc must use the shared function table.
+func TestLinkReflectFunction(t *testing.T) {
+	const service = `package service
+import "reflect"
+func Wrap(f any)any{
+ v:=reflect.ValueOf(f)
+ return reflect.MakeFunc(v.Type(),func(args []reflect.Value) []reflect.Value{return v.Call(args)}).Interface()
+}`
+	const guest = `package main
+import "host"
+func Run()int32{
+ factor:=int32(6)
+ f:=host.Wrap(func(n float64,k int32)int32{return int32(n)*k*factor}).(func(float64,int32)int32)
+ return f(7,1)
+}`
+	e := New()
+	host, err := e.CompileHost(files(service))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := e.CompileGuest(files(guest), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkCall(t, loadGuest(t, openHost(t, host), g), "Run", 42)
+	basic, err := e.CompileHost(files("package service\nfunc Wrap(f any)any{return f}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openHost(t, basic).Load(t.Context(), g); err == nil {
+		t.Fatal("loaded a guest into a host with a different reflection contract")
+	}
+}
+
+// Entering guest code must not strand a host-created child on a queue
+// that the waiting host task cannot drive.
+func TestLinkNestedGoroutines(t *testing.T) {
+	e := New()
+	host, err := e.CompileHost(files(`package host
+ var result int32
+ var entry func()
+ var done=make(chan int32)
+ func Set(fn func()){entry=fn}
+ func Start(){go func(){entry(); result=<-done}()}
+ func Spawn(){go func(){done<-42}()}
+ func Result()int32{return result}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := e.CompileGuest(files(`package main
+ import "host"
+ func init(){host.Set(func(){host.Spawn()})}
+ func main(){}`), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := openHost(t, host)
+	g := loadGuest(t, h, script)
+	if _, err = h.Call(t.Context(), "Start"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err = h.Dispatch(t.Context(), 0, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkCall(t, h, "Result", 42)
+	if err = g.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGeneratedGuestIntegerArguments(t *testing.T) {
+	e := New()
+	host, err := e.CompileHost(files(`package host
+ func At(x int) int {return x}
+ func Box(values ...any) int64 {return values[0].(int64)}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := files(`package main
+ import "host"
+ func Check() int32 {
+  if host.At(190000000000000000)==2147483647 && host.At(-3333333333)==-2147483648 && host.Box(109017817990)==109017817990{return 1}
+  return 0
+ }`)
+	if _, err = e.CompileGuest(script, host); err == nil {
+		t.Fatal("accepted int overflow by default")
+	}
+	e.PortableGuestArgs = true
+	for _, prepare := range []func([]byte, ...string) (func(map[string][]byte) ([]byte, error), error){e.PrepareGuest, e.PrepareGuests} {
+		build, err := prepare(host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, err := build(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := openHost(t, host)
+		g := loadGuest(t, h, code)
+		checkCall(t, g, "Check", 1)
+	}
+	for _, body := range []string{"var x int = 109017817990", "func main(){_ = int(109017817990)}", "func f(n int32){};func main(){f(109017817990)}"} {
+		if _, err := e.CompileGuest(files("package main;"+body), host); err == nil {
+			t.Fatal("accepted invalid assignment or conversion", body)
+		}
 	}
 }

@@ -253,3 +253,28 @@ func TestEncodeLargeSections(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Late initializers must keep previously emitted call_indirect type indices
+// unchanged. The indirect call is type-checked but its table slot is empty.
+func TestLateInitializerSignatures(t *testing.T) {
+	code := Encode(Module{
+		TableSize: 1,
+		Types:     []Function{{Results: []byte{I32}}},
+		Functions: []Function{
+			{Export: "run", Code: Buf{Call, 1, Return, I32Const, 0, CallIndirect, 1, 0, Drop, End}},
+			{Code: Buf{Call, 2, End}},
+			{Code: Buf{End}},
+		},
+		Tail: 2,
+	})
+	ctx := t.Context()
+	rt := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfigInterpreter())
+	defer rt.Close(ctx)
+	mod, err := rt.Instantiate(ctx, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mod.ExportedFunction("run").Call(ctx); err != nil {
+		t.Fatal(err)
+	}
+}

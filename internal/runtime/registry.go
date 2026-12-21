@@ -72,3 +72,43 @@ func detach(handle uint32) {
 	zero(queue, QueueBytes)
 	store(entry, 0)
 }
+
+// TypeDirectory points to immutable host metadata outside the GC roots.
+// No guest addresses may be published here, including on a guest reload.
+const TypeDirectory = 40
+
+// bindTypes resolves references to the host's canonical reflect.Type nodes.
+// Compare both halves of the descriptor ID, including the generation XOR
+// used to distinguish types defined by independent guest instances.
+func bindTypes(pool, offsets, count uint32) {
+	table := load(TypeDirectory)
+	if table == 0 {
+		return
+	}
+	mask := load(table)
+	for i := uint32(0); i < count; i++ {
+		edge := pool + load(offsets+i*4)
+		node := load(edge)
+		desc := load(node)
+		low, high := load(desc), load(desc+4)
+		for index := low & mask; ; index = (index + 1) & mask {
+			host := load(table + 4 + index*4)
+			if host == 0 {
+				break
+			}
+			candidate := load(host)
+			if load(candidate) != low || load(candidate+4) != high {
+				continue
+			}
+			// A type reachable only as layout metadata in the host might
+			// lack call adapters needed by code running in the guest.
+			if load(candidate+12) >= load(desc+12) &&
+				(load(node+104) == 0 || load(host+104) != 0) &&
+				(load(node+108) == 0 || load(host+108) != 0) &&
+				(load(node+112) == 0 || load(host+112) != 0) {
+				store(edge, host)
+			}
+			break
+		}
+	}
+}

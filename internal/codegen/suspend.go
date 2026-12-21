@@ -94,7 +94,7 @@ func (p *program) findSuspensions(funcs []*ssa.Function) {
 				}
 				if f.Blocks == nil && f.Pkg != nil {
 					path := f.Pkg.Pkg.Path()
-					if path == p.hostPath || path == frontend.EventPath && f.Name() == "Wait" ||
+					if p.linkedPath(path) || path == frontend.EventPath && f.Name() == "Wait" ||
 						path == "reflect" && f.Name() == "selectChannels" || runtimeHelperName(f) == "gosched" {
 						mark(f)
 					}

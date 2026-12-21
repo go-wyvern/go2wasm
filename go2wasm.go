@@ -28,6 +28,11 @@ type Engine struct {
 	Packages map[string]map[string][]byte
 	// HostPath names the package exposed by CompileHost. It defaults to "host".
 	HostPath string
+	// PortableGuestArgs accepts generated code targeting wider words. Only
+	// signed integer literals in guest calls are adapted: preserve them as
+	// int64 for empty interfaces and saturate arguments of type int to the
+	// wasm32 range. The default rejects overflows using ordinary Go rules.
+	PortableGuestArgs bool
 }
 
 // New creates an engine. Compilation does not instantiate a Wasm runtime.
