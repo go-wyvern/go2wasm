@@ -19,6 +19,7 @@ type Module struct {
 	Imports        []Function
 	Functions      []Function
 	Types          []Function // extra signatures for call_indirect, after all function types
+	Tail           int        // defined functions whose signatures follow Types
 	MemoryPages    int        // initial memory pages, zero for memory-free modules
 	MaxMemoryPages int        // optional maximum; zero selects the mode's default
 	TableSize      int        // fixed funcref table capacity, zero to omit the table

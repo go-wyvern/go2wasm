@@ -126,8 +126,12 @@ func Encode(m Module) []byte {
 	codeSize := indexSize(len(m.Functions))
 	for i, fn := range m.Functions {
 		index := i + len(m.Imports)
-		types.signature(fn)
-		functions.Index(index)
+		if m.Tail > 0 && i >= len(m.Functions)-m.Tail {
+			functions.Index(index + len(m.Types))
+		} else {
+			types.signature(fn)
+			functions.Index(index)
+		}
 		if fn.Export != "" {
 			exports++
 			names.vector([]byte(fn.Export))
@@ -141,6 +145,11 @@ func Encode(m Module) []byte {
 	}
 	for _, fn := range m.Types {
 		types.signature(fn)
+	}
+	if m.Tail > 0 {
+		for _, fn := range m.Functions[len(m.Functions)-m.Tail:] {
+			types.signature(fn)
+		}
 	}
 	mod := Buf(moduleHeader)
 	mod.section(1, types)

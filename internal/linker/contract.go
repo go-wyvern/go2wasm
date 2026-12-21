@@ -40,6 +40,7 @@ type Contract struct {
 	Paths            []string               `json:"paths,omitempty"`
 	Symbols          []string               `json:"symbols,omitempty"`
 	GroupSize        int                    `json:"groupSize,omitempty"`
+	ReflectFlags     uint8                  `json:"reflectFlags,omitempty"`
 	GoIntBits        int                    `json:"intBits,omitempty"`
 	MaxMemoryPages   int                    `json:"maxMemoryPages,omitempty"`
 	WallClock        bool                   `json:"wallClock,omitempty"`
@@ -95,7 +96,19 @@ func NewHostPackages(path string, packages map[string][]byte, symbols []string) 
 }
 
 func (h Contract) Guest() Contract {
-	return Contract{Version: h.Version, Kind: Guest, Path: h.Path, ID: h.ID, Paths: h.Paths, Symbols: h.Symbols, Types: h.Types, ReflectCalls: h.ReflectCalls, Suspends: h.Suspends, TypeMetadata: h.TypeMetadata, RuntimeFunctions: h.RuntimeFunctions, SymbolEncoding: h.SymbolEncoding, GroupSize: h.GroupSize, GoIntBits: h.GoIntBits, MaxMemoryPages: h.MaxMemoryPages, WallClock: h.WallClock}
+	return Contract{Version: h.Version, Kind: Guest, Path: h.Path, ID: h.ID, Paths: h.Paths, Symbols: h.Symbols, Types: h.Types, ReflectCalls: h.ReflectCalls, Suspends: h.Suspends, TypeMetadata: h.TypeMetadata, RuntimeFunctions: h.RuntimeFunctions, SymbolEncoding: h.SymbolEncoding, ReflectFlags: h.ReflectFlags, GroupSize: h.GroupSize, GoIntBits: h.GoIntBits, MaxMemoryPages: h.MaxMemoryPages, WallClock: h.WallClock}
+}
+
+// WithReflection is the legacy spelling retained for ABI v4 contract readers.
+// New code uses the richer type metadata and reflection call capabilities.
+func (c Contract) WithReflection(flags uint8) Contract {
+	if flags == 0 {
+		return c
+	}
+	id := sha256.Sum256([]byte(fmt.Sprintf("%s\nreflection flags %d", c.ID, flags)))
+	c.ID = fmt.Sprintf("%x", id)
+	c.ReflectFlags = flags
+	return c
 }
 
 // WithSymbolEncoding leaves canonical Go names in the public manifest while
@@ -257,11 +270,11 @@ func Read(module []byte, kind string) (Contract, error) {
 	}
 	if kind == Host {
 		if len(c.Packages) != 0 {
-			want := NewHostPackages(c.Path, c.Packages, c.Symbols).WithMaxMemoryPages(c.MaxMemoryPages).WithSymbolEncoding(c.SymbolEncoding).WithIntBits(c.GoIntBits).WithWallClock(c.WallClock).WithTypeMetadata(c.TypeMetadata).WithRuntimeFunctions(c.RuntimeFunctions).WithTypes(c.Types).WithReflectCalls(c.ReflectCalls).WithSuspends(c.Suspends)
+			want := NewHostPackages(c.Path, c.Packages, c.Symbols).WithMaxMemoryPages(c.MaxMemoryPages).WithSymbolEncoding(c.SymbolEncoding).WithReflection(c.ReflectFlags).WithIntBits(c.GoIntBits).WithWallClock(c.WallClock).WithTypeMetadata(c.TypeMetadata).WithRuntimeFunctions(c.RuntimeFunctions).WithTypes(c.Types).WithReflectCalls(c.ReflectCalls).WithSuspends(c.Suspends)
 			if c.API != "" || c.ID != want.ID || !slices.Equal(c.Paths, want.Paths) {
 				return Contract{}, fmt.Errorf("invalid host package fingerprint")
 			}
-		} else if c.API == "" || c.ID != NewHost(c.Path, c.API).WithMaxMemoryPages(c.MaxMemoryPages).WithSymbolEncoding(c.SymbolEncoding).WithIntBits(c.GoIntBits).WithWallClock(c.WallClock).WithTypeMetadata(c.TypeMetadata).WithRuntimeFunctions(c.RuntimeFunctions).WithReflectCalls(c.ReflectCalls).ID {
+		} else if c.API == "" || c.ID != NewHost(c.Path, c.API).WithMaxMemoryPages(c.MaxMemoryPages).WithSymbolEncoding(c.SymbolEncoding).WithReflection(c.ReflectFlags).WithIntBits(c.GoIntBits).WithWallClock(c.WallClock).WithTypeMetadata(c.TypeMetadata).WithRuntimeFunctions(c.RuntimeFunctions).WithReflectCalls(c.ReflectCalls).ID {
 			return Contract{}, fmt.Errorf("invalid host API fingerprint")
 		}
 	}
