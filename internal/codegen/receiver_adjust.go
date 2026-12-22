@@ -21,8 +21,8 @@ const (
 )
 
 type embeddedReceiver struct {
-	receiver types.Type
-	field    int
+	receiver    types.Type
+	field, path int
 }
 
 // Each method entry may carry a receiver path instead of a dedicated
@@ -32,37 +32,38 @@ func (e *emitter) receiverAdjustment(sel *types.Selection) (int, error) {
 	if path, ok := e.receiverSelections[sel]; ok {
 		return path, nil
 	}
-	// Keep the cached path hot without allocating a deferred closure
-	// for every promoted method. Only successful resolutions are final.
-	path, err := e.resolveReceiver(sel)
-	if err != nil {
-		return 0, err
-	}
-	if e.receiverSelections == nil {
-		e.receiverSelections = make(map[*types.Selection]int)
-	}
-	e.receiverSelections[sel] = path
-	return path, nil
-}
-
-func (e *emitter) resolveReceiver(sel *types.Selection) (int, error) {
 	if pkg, _ := e.hostWrapper(sel); pkg != nil {
 		return 0, nil // the imported host wrapper already adjusts its receiver
 	}
+	ancestor, _ := e.firstSharedAncestor(sel)
+	// Methods promoted through the same direct field all adjust to the
+	// same receiver. Adjacent selections are common in both method tables.
+	if ancestor != nil && ancestor.depth == 1 && e.lastAncestor.receiver == sel.Recv() && e.lastAncestor.field == sel.Index()[0] {
+		return e.lastAncestor.path, nil
+	}
+	path, err := e.resolveReceiver(sel, ancestor)
+	if err != nil {
+		return 0, err
+	}
+	if ancestor != nil && ancestor.depth == 1 {
+		e.lastAncestor = embeddedReceiver{sel.Recv(), sel.Index()[0], path}
+	} else {
+		if e.receiverSelections == nil {
+			e.receiverSelections = make(map[*types.Selection]int)
+		}
+		e.receiverSelections[sel] = path
+	}
+	return path, nil
+}
+
+func (e *emitter) resolveReceiver(sel *types.Selection, ancestor *sharedAncestor) (int, error) {
 	fn := sel.Obj().(*types.Func)
 	declared := fn.Signature().Recv().Type()
 	fieldPath := sel.Index()[:len(sel.Index())-1]
-	ancestor, usesAncestor := e.firstSharedAncestor(sel)
+	usesAncestor := ancestor != nil
 	if usesAncestor {
-		declared = ancestor.receiver
-		fieldPath = ancestor.fields
-		// A direct embedded field always has the same receiver path,
-		// independent of which promoted method was selected.
-		if len(fieldPath) == 1 {
-			if path := e.ancestorPaths[embeddedReceiver{sel.Recv(), fieldPath[0]}]; path != 0 {
-				return path, nil
-			}
-		}
+		declared = ancestor.records.pointer
+		fieldPath = fieldPath[:ancestor.depth]
 	}
 	if types.Identical(declared, sel.Recv()) {
 		return 0, nil
@@ -132,11 +133,6 @@ func (e *emitter) resolveReceiver(sel *types.Selection) (int, error) {
 		e.receiverPaths = make(map[string]int)
 	}
 	if path := e.receiverPaths[key.String()]; path != 0 {
-		// A second receiver can reuse a path interned for a different
-		// type. Remember it for every subsequent method of this field.
-		if usesAncestor && len(fieldPath) == 1 {
-			e.cacheAncestor(sel, fieldPath[0], path)
-		}
 		return path, nil
 	}
 	lazy := e.guest && len(e.sharedReflectCalls) != 0
@@ -147,9 +143,6 @@ func (e *emitter) resolveReceiver(sel *types.Selection) (int, error) {
 	path := e.typeStorage(size)
 	e.receiverPaths[key.String()] = path
 
-	if usesAncestor && len(fieldPath) == 1 {
-		e.cacheAncestor(sel, fieldPath[0], path)
-	}
 	flags := int(kind)
 	if usesAncestor {
 		flags |= receiverAncestor
@@ -196,13 +189,6 @@ func (e *emitter) resolveReceiver(sel *types.Selection) (int, error) {
 		}
 	}
 	return path, nil
-}
-
-func (e *emitter) cacheAncestor(sel *types.Selection, field, path int) {
-	if e.ancestorPaths == nil {
-		e.ancestorPaths = make(map[embeddedReceiver]int)
-	}
-	e.ancestorPaths[embeddedReceiver{sel.Recv(), field}] = path
 }
 
 // adjustReceiver leaves an address or pointer. The final scalar load is

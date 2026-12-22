@@ -77,3 +77,52 @@ func TestHostStaticData(t *testing.T) {
 		}
 	}
 }
+
+func TestDescriptorCopyBoundaries(t *testing.T) {
+	p := new(program)
+	p.addDescriptorCopy(-16, 100, 2, -8)
+	p.addDescriptorCopy(-32, 100, 3, -8)
+	p.addDescriptorCopy(-48, 100, 4, -16)
+	p.addDescriptorCopy(-64, 200, 5, -16)
+	p.addDescriptorCopy(-80, 200, 7, -16)
+	p.addDescriptorCopy(-112, 200, 8, -16)
+	want := []descriptorCopy{
+		{-16, 100, 2, -8, 2},
+		{-48, 100, 4, -16, 1},
+		{-64, 200, 5, -16, 1},
+		{-80, 200, 7, -16, 1},
+		{-112, 200, 8, -16, 1},
+	}
+	if len(p.descriptorCopies) != len(want) {
+		t.Fatalf("copies %v", p.descriptorCopies)
+	}
+	for i, c := range want {
+		if p.descriptorCopies[i] != c {
+			t.Fatalf("copy %d: got %+v, want %+v", i, p.descriptorCopies[i], c)
+		}
+	}
+}
+
+func TestRelocationGroupsPreserveOrder(t *testing.T) {
+	p := &program{guest: true, module: &wasm.Module{Globals: 3, Data: make([]byte, 64)}}
+	e := emitter{program: p}
+	e.literal(nil)
+	e.metaRef(^8, ^16)
+	e.address(^12)
+	e.Code.Op(wasm.GlobalGet)
+	e.Code.Index(tableBase)
+	e.Code.Mem(wasm.I32Store, 2, 0)
+	p.typeInit = e.Code
+	e.metaRef(^16, ^32)
+	p.compactMetadata()
+	if len(p.typeInit) != 0 || len(p.metadataTables) != 2 {
+		t.Fatalf("unexpected metadata tables: %+v", p.metadataTables)
+	}
+	a, b := p.metadataTables[0], p.metadataTables[1]
+	data := p.module.Data
+	if a.value.base != p.literalGlobal+1 || b.value.base != tableBase+1 || a.count != 2 || b.count != 1 ||
+		binary.LittleEndian.Uint32(data[^a.offset:]) != 8 || binary.LittleEndian.Uint32(data[(^a.offset)+4:]) != 16 ||
+		binary.LittleEndian.Uint32(data[^b.offset:]) != 12 {
+		t.Fatalf("wrong or reordered relocation groups: %+v", p.metadataTables)
+	}
+}

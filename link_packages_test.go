@@ -132,6 +132,9 @@ func (c Cell) Read() int32 { return c.Value }
 func (c Cell) hidden() int32 { return c.Value }
 func Hidden(v interface{hidden() int32}) int32 { return v.hidden() }
 func (c Cell) Add(v int32) int32 { return c.Value + v }
+type Scale struct { Factor int32 }
+func (s *Scale) Gain() int32 { return s.Factor }
+func (s *Scale) Half() int32 { return s.Factor / 2 }
 type Alt struct { Cell }
 func (Alt) Read() int32 { return 77 }
 func Read(v interface{Read() int32}) int32 { return v.Read() }
@@ -180,6 +183,14 @@ type A struct { base.Cell }
 type B struct { base.Cell }
 type Ambiguous struct { A; B }
 func NoAmbiguousMethod() bool { _, ok := any(Ambiguous{}).(interface{Read() int32}); return !ok }
+// The sorted method list switches from Cell to Scale and back.
+type Mixed struct { Pad int64; base.Cell; *base.Scale }
+func MixedPaths() int32 {
+ v := &Mixed{99, base.Cell{10}, &base.Scale{20}}
+ gain := reflect.ValueOf(v).MethodByName("Gain").Call(nil)[0].Int()
+ half := reflect.ValueOf(v).MethodByName("Half").Call(nil)[0].Int()
+ return base.ReflectAdd(v) + int32(gain + half)
+}
 type NilOuter struct { *base.Cell }
 func NilInterface() (ok bool) { defer func(){ok=recover()!=nil}();base.Read(&NilOuter{});return false }
 func NilReflect() (ok bool) { defer func(){ok=recover()!=nil}();base.ReflectRead(&NilOuter{});return false }
@@ -189,7 +200,7 @@ func NilReflect() (ok bool) { defer func(){ok=recover()!=nil}();base.ReflectRead
 			}
 			h := openHost(t, host)
 			g := loadGuest(t, h, guest)
-			for _, name := range []string{"Direct", "Interface", "Reflected", "ReflectedAdd", "ByValue", "Hidden"} {
+			for _, name := range []string{"Direct", "Interface", "Reflected", "ReflectedAdd", "ByValue", "Hidden", "MixedPaths"} {
 				checkCall(t, g, name, 42)
 			}
 			checkCall(t, g, "Identity", 1)

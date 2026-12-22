@@ -606,7 +606,7 @@ func (e *emitter) writeDescriptor(t types.Type, kind byte, methods []*types.Sele
 				if err != nil {
 					return err
 				}
-				e.descriptorCopies = append(e.descriptorCopies, descriptorCopy{destination: bases[0] - 16 - 16*i, sourceDescriptor: ancestor.metadata.Descriptor, sourceIndex: ancestor.source.sourceIndex, path: path})
+				e.addDescriptorCopy(bases[0]-16-16*i, ancestor.records.metadata.Descriptor, ancestor.index, path)
 				continue
 			}
 		}

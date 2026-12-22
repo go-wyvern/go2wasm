@@ -45,8 +45,18 @@ func (e *emitter) typeStorage(n int) int {
 	if e.literals == nil {
 		e.literal(nil)
 	}
-	off := len(e.module.Data)
-	e.module.Data = append(e.module.Data, make([]byte, (n+7)&^7)...)
+	// Grow the literal pool geometrically. Some large method tables are
+	// entirely zero-filled until the guest copies records from its host.
+	data := e.module.Data
+	off := len(data)
+	end := off + ((n + 7) &^ 7)
+	if end > cap(data) {
+		e.module.Data = make([]byte, end, max(end, 2*cap(data)))
+		copy(e.module.Data, data)
+	} else {
+		e.module.Data = data[:end]
+		clear(e.module.Data[off:])
+	}
 	return ^off
 }
 
@@ -524,13 +534,10 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 	if e.wantMethods {
 		methodKey.WriteString("callable:")
 	}
-	// A run of promoted methods often refers to one host type.
-	// Reuse the decimal prefix and append the ordinal without a temporary string.
-	var prefix string
-	var lastInfo int
-	var digits [24]byte
-	fullSignatures := make([]*types.Signature, len(methods))
-	methodSources := make([]reflectionCopy, len(methods))
+	// Record host methods as ranges while building the interning key. The
+	// destination is only known on an interning miss, after metaSlice.
+	var copies []reflectionCopy
+	var fullSignatures []*types.Signature
 	for i, sel := range methods {
 		if e.wantMethods {
 			adjusted := false
@@ -543,16 +550,20 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 					adjusted = path != 0
 					if adjusted {
 						if source, ok := e.hostMethodRecord(sel); ok {
-							// A copied record already contains both signatures.
-							// Its exact source and method identity determine every
-							// immutable field; avoid reconstructing unused types.
-							methodSources[i] = source
-							if prefix == "" || lastInfo != source.sourceInfo {
-								lastInfo = source.sourceInfo
-								prefix = "@host:" + strconv.Itoa(lastInfo) + "/"
+							if n := len(copies); n != 0 {
+								last := &copies[n-1]
+								if last.sourceInfo == source.sourceInfo && last.sourceIndex+last.count == source.sourceIndex && last.index+last.count == i {
+									last.count++
+									methodKey.WriteByte('+')
+									continue
+								}
 							}
-							methodKey.WriteString(prefix)
-							methodKey.Write(strconv.AppendInt(digits[:0], int64(source.sourceIndex), 10))
+							source.index, source.count = i, 1
+							copies = append(copies, source)
+							methodKey.WriteString("@host:")
+							methodKey.WriteString(strconv.Itoa(source.sourceInfo))
+							methodKey.WriteByte('/')
+							methodKey.WriteString(strconv.Itoa(source.sourceIndex))
 							methodKey.WriteByte(';')
 							continue
 						}
@@ -570,6 +581,9 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 				} else {
 					full = e.methodSignature(t, sig)
 				}
+			}
+			if fullSignatures == nil {
+				fullSignatures = make([]*types.Signature, len(methods))
 			}
 			fullSignatures[i] = full
 		}
@@ -592,13 +606,18 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 		e.reflectMethods = make(map[string]int)
 	}
 	e.reflectMethods[methodKey.String()] = a
-	for i, sel := range methods {
-		pos := a - e.reflectMethodSize()*i
-		if source := methodSources[i]; source.sourceInfo != 0 {
-			source.destination, source.index = pos, i
+	stride := e.reflectMethodSize()
+	for i := 0; i < len(methods); i++ {
+		pos := a - stride*i
+		if len(copies) != 0 && copies[0].index == i {
+			source := copies[0]
+			source.destination = pos
 			e.reflectionCopies = append(e.reflectionCopies, source)
+			copies = copies[1:]
+			i += source.count - 1
 			continue
 		}
+		sel := methods[i]
 		m := sel.Obj().(*types.Func)
 		init := emitter{program: e.program}
 		init.address(pos)

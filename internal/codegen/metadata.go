@@ -297,15 +297,27 @@ func (p *program) compactStores(literalBase int) {
 		}
 	}
 	p.typeInit = nil
-	groups := make(map[metadataValue][]int)
-	var order []metadataValue
+	// Adjacent offsets usually share one relocation expression. Keep the
+	// current group handy and write offsets directly in their table format.
+	type group struct {
+		kind metadataValue
+		data []byte
+	}
+	var order []*group
+	groups := make(map[metadataValue]*group)
+	var current *group
 	record := func(off, index int) {
 		kind := writes[index].value
 		kind.bits = 0
-		if _, ok := groups[kind]; !ok {
-			order = append(order, kind)
+		if current == nil || current.kind != kind {
+			current = groups[kind]
+			if current == nil {
+				current = &group{kind: kind}
+				groups[kind] = current
+				order = append(order, current)
+			}
 		}
-		groups[kind] = append(groups[kind], off)
+		current.data = binary.LittleEndian.AppendUint32(current.data, uint32(off))
 	}
 	if dense != nil {
 		for slot, index := range dense {
@@ -324,13 +336,8 @@ func (p *program) compactStores(literalBase int) {
 		}
 	}
 	e := emitter{program: p}
-	for _, kind := range order {
-		offsets := groups[kind]
-		data := make([]byte, 4*len(offsets))
-		for i, off := range offsets {
-			binary.LittleEndian.PutUint32(data[4*i:], uint32(off))
-		}
-		p.metadataTables = append(p.metadataTables, metadataTable{kind, e.literal(data), len(offsets)})
+	for _, g := range order {
+		p.metadataTables = append(p.metadataTables, metadataTable{g.kind, e.literal(g.data), len(g.data) / 4})
 	}
 }
 

@@ -108,7 +108,7 @@ type program struct {
 	reflectionCopyTable       int
 	hostMethodRecords         map[*types.Named]*methodRecords
 	methodRecordKeys          map[*types.Func]string
-	ancestorPaths             map[embeddedReceiver]int
+	lastAncestor              embeddedReceiver
 	ancestorSelections        map[*types.Selection]*sharedAncestor
 	descriptorCopies          []descriptorCopy
 	descriptorCopyTable       int
@@ -461,9 +461,7 @@ func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 	}
 	p.compactSymbols(&m, contract)
 	if p.guest || contract.Kind == linker.Host {
-		for i := range m.Functions {
-			wasm.CompactLocals(&m.Functions[i])
-		}
+		wasm.CompactModuleLocals(m.Functions)
 	}
 	return m, nil
 }

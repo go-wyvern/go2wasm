@@ -80,7 +80,7 @@ func (p *program) prepareReflectCalls(funcs []*ssa.Function) error {
 				// A promoted method copied from a host descriptor already
 				// carries its bound and unbound invocation handles.
 				if p.guest && len(p.sharedReflectCalls) != 0 && len(sel.Index()) > 1 && !isInterface && p.hasImportedAdapter(sel) {
-					if ancestor, ok := resolver.firstSharedAncestor(sel); ok && len(ancestor.fields) != 0 {
+					if ancestor, ok := resolver.firstSharedAncestor(sel); ok && ancestor.depth != 0 {
 						continue
 					}
 				}

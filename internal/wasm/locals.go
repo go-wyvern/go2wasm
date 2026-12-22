@@ -32,12 +32,34 @@ func (s *localScan) visit(op byte, start, end, id int) {
 // CompactLocals reduces baseline compilation work for large functions.
 // The incoming argument prefix and shadow memory slots are unchanged.
 func CompactLocals(f *Function) {
+	var scan localScan
+	scan.compact(f)
+}
+
+// CompactModuleLocals reuses temporary index and liveness storage across
+// functions. The rewritten instructions and local types stay with each body.
+func CompactModuleLocals(functions []Function) {
+	var scan localScan
+	for i := range functions {
+		scan.compact(&functions[i])
+	}
+}
+
+func (s *localScan) compact(f *Function) {
 	if len(f.Locals) < 16 {
 		return
 	}
 	n := len(f.Params)
-	s := localScan{spans: make([]localSpan, n+len(f.Locals)), region: 1}
-	if _, ok := scanIndices(f.Code, &s); !ok {
+	size := n + len(f.Locals)
+	if size > cap(s.spans) {
+		s.spans = make([]localSpan, size)
+	} else {
+		s.spans = s.spans[:size]
+		clear(s.spans)
+	}
+	s.region = 1
+	s.uses = s.uses[:0]
+	if _, ok := scanIndices(f.Code, s); !ok {
 		return
 	}
 	var types []byte
