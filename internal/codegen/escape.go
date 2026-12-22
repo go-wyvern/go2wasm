@@ -29,6 +29,13 @@ func readOnlyAddress(v ssa.Value, init *ssa.Store, budget *int, seen map[ssa.Val
 			return false
 		}
 		switch x := use.(type) {
+		case *ssa.Convert:
+			// A pure load through a layout-compatible pointer conversion
+			// cannot expose the source address. Reject field pointers and
+			// every other consumer of the intermediate unsafe.Pointer.
+			if !readOnlyStructCast(x) {
+				return false
+			}
 		case *ssa.FieldAddr, *ssa.IndexAddr:
 			if !readOnlyAddress(use.(ssa.Value), nil, budget, seen) {
 				return false
@@ -223,7 +230,13 @@ func readonlyParameter(a *ssa.Alloc, after []ssa.Instruction) *ssa.Store {
 	if _, ok := store.Val.(*ssa.Parameter); !ok {
 		return nil
 	}
-	if _, ok := store.Val.Type().Underlying().(*types.Struct); !ok {
+	switch t := store.Val.Type().Underlying().(type) {
+	case *types.Struct:
+	case *types.Array:
+		if !rawCell(t, true) || t.Len() == 0 {
+			return nil
+		}
+	default:
 		return nil
 	}
 	// Pointer-bearing snapshots cannot use frame storage. Preserve forwarding
@@ -338,6 +351,49 @@ func (e *emitter) readOnlySnapshotCall(call *ssa.Call, budget *int) bool {
 					return false
 				}
 			}
+		}
+	}
+	return true
+}
+
+func readOnlyStructCast(x *ssa.Convert) bool {
+	if x.Type() != types.Typ[types.UnsafePointer] || x.Referrers() == nil || len(*x.Referrers()) != 1 {
+		return false
+	}
+	src, ok := x.X.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return false
+	}
+	y, ok := (*x.Referrers())[0].(*ssa.Convert)
+	if !ok || y.X != x || len(*y.Referrers()) != 1 {
+		return false
+	}
+	u, ok := (*y.Referrers())[0].(*ssa.UnOp)
+	if !ok || u.Op != token.MUL || u.X != y {
+		return false
+	}
+	a, b := src.Elem().Underlying(), u.Type().Underlying()
+	if !rawCell(a, true) || !rawCell(b, true) {
+		return false
+	}
+	if _, ok := a.(*types.Array); ok {
+		a, b = b, a
+	}
+	st, ok := a.(*types.Struct)
+	if !ok || st.NumFields() == 0 {
+		return false
+	}
+	ar, ok := b.(*types.Array)
+	if !ok || int64(st.NumFields()) != ar.Len() {
+		return false
+	}
+	elem, ok := ar.Elem().Underlying().(*types.Basic)
+	if !ok || elem.Info()&types.IsNumeric == 0 {
+		return false
+	}
+	for i := 0; i < st.NumFields(); i++ {
+		if !types.Identical(st.Field(i).Type().Underlying(), elem) {
+			return false
 		}
 	}
 	return true

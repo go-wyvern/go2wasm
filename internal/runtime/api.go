@@ -257,13 +257,21 @@ var stackPrefix [128]byte
 var prefixN int
 var prefixID, prefixPC uint32
 
-// A cooperative task can inspect its running Wasm stack. Suspended tasks
-// hold SSA continuations, not native frames.
-func Stack(buf []byte, all bool) int {
+// GoroutineID returns the same task identifier printed by Stack.
+// This go2wasm extension is intended for instrumentation; identifiers can
+// be recycled after a task finishes.
+func GoroutineID() uint64 {
 	id := word(104)
 	if id == 0 {
 		id = 1
 	}
+	return uint64(id)
+}
+
+// A cooperative task can inspect its running Wasm stack. Suspended tasks
+// hold SSA continuations, not native frames.
+func Stack(buf []byte, all bool) int {
+	id := uint32(GoroutineID())
 	base := traceTable()
 	p := uintptr(word(uintptr(word(traceHead))))
 	hasFrame := p != 0 && uintptr(word(p+8)) == base

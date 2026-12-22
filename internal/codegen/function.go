@@ -40,6 +40,8 @@ type emitter struct {
 	truncations       map[*ssa.Slice]bool
 	paramInits        map[*ssa.Alloc]*ssa.Store
 	sliceTemps        map[ssa.Value]*types.Array
+	tempBoxes         map[*ssa.MakeInterface]int
+	tempLengths       map[*ssa.Call]int
 	tempOffset        int
 	tempSize          int
 	locals            map[ssa.Value]int
@@ -226,6 +228,11 @@ func (e *emitter) function(fn *ssa.Function) error {
 				// to a single instruction that cannot suspend.
 				refs := v.Referrers()
 				immediate := refs != nil && len(*refs) == 1 && i+1 < len(block.Instrs) && (*refs)[0] == block.Instrs[i+1] && !e.canSuspend((*refs)[0])
+				if immediate {
+					if call, ok := v.(*ssa.Call); ok && !e.canSuspend(call) {
+						e.matchResultCall(call)
+					}
+				}
 				if immediate || indexedSliceHeader(v) {
 					e.matchSnapshot(v)
 				}
@@ -650,7 +657,7 @@ func (e *emitter) value(v ssa.Value) error {
 			return e.receive(x)
 		}
 		if x.Op == token.MUL {
-			if a, ok := x.X.(*ssa.Alloc); ok && e.registerCells[a] {
+			if a, ok := x.X.(*ssa.Alloc); ok && (e.registerCells[a] || e.inlineCells[a]) {
 				return e.load(a)
 			}
 			if f, ok := x.X.(*ssa.FieldAddr); ok {
@@ -658,6 +665,16 @@ func (e *emitter) value(v ssa.Value) error {
 					e.local(wasm.LocalGet, id)
 					return nil
 				}
+			}
+			if e.resultPlan != nil && e.resultPlan.copies[x] {
+				e.local(wasm.LocalGet, e.resultParam)
+				if err := e.checkedPointer(x.X); err != nil {
+					return err
+				}
+				e.i32(e.resultPlan.size)
+				e.Code.Copy()
+				e.local(wasm.LocalGet, e.resultParam)
+				return nil
 			}
 			if err := e.checkedPointer(x.X); err != nil {
 				return err
@@ -686,7 +703,7 @@ func (e *emitter) value(v ssa.Value) error {
 			// Do not pin arguments in the caller's scanned scratch area.
 			e.tempAddress(e.layout.SliceSize())
 			e.i32(0)
-			e.i32(e.layout.Size(array))
+			e.i32(max(e.tempLengths[x], e.layout.Size(array)))
 			e.Code.Fill()
 		}
 	case *ssa.Extract:

@@ -286,6 +286,8 @@ func (j *jsRealm) bytes(id uint32) []byte {
 // The opcode order is shared with the bundled syscall/js package.
 func (j *jsRealm) dispatch(m api.Module, op, a, b, c, d uint32) uint32 {
 	switch op {
+	case 21: // Scalar arguments are only accelerated in the browser.
+		return 0
 	case 1: // string from UTF-8
 		return j.ref(j.vm.ToValue(string(jsBytes(m, a, b))))
 	case 2: // number

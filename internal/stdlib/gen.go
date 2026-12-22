@@ -454,6 +454,10 @@ func adapt(path, src string) string {
 		return src
 	}
 	switch path {
+	case "internal/filepathlite/path":
+		patch(`func Clean(path string) string {`, `func Clean(path string) string {
+ if alreadyClean(path) { return path }
+`)
 	case "hash/maphash/maphash":
 		// EscapeNonString is a compiler hint. Go2wasm already keeps
 		// addressable objects on the non-moving linear heap.

@@ -11,7 +11,7 @@ import (
 
 // These operation numbers are shared by internal/engine/javascript.go
 // and web/javascript.js. Arguments and return values are wasm32 words.
-// Only the two byte-copy operations and the argument vector use buffers.
+// String operations, byte copies and synchronous arguments borrow buffers.
 const (
 	opString uint32 = iota + 1
 	opNumber
@@ -45,6 +45,28 @@ func request(op, a, b, c, d uint32) uint32 {
 		panic(Error{Value{ref: ref}})
 	}
 	return r
+}
+
+// Browsers can borrow scalar arguments for one synchronous call. Register
+// concrete descriptors, not just underlying kinds: ValueOf rejects named types.
+// Runtimes without this extension continue to use the handle vector.
+const (
+	opScalars = 21 + iota
+	opScalarInvoke
+	opScalarSet
+	opScalarNew
+	opGetString
+	slowPath = 1 << 21
+)
+
+// Keep compact inline descriptors alive for as long as the JS realm
+// can compare their addresses, including after explicit collections.
+var scalarTypes = [...]any{Value{}, float32(0), float64(0), int32(0), uint32(0), int(0), uint(0), false, ""}
+var scalarCalls bool
+
+func init() {
+	scalarCalls = hostCall(opScalars, uint32(uintptr(unsafe.Pointer(&scalarTypes))),
+		uint32(unsafe.Sizeof(scalarTypes[0])), uint32(unsafe.Sizeof(int(0))), uint32(len(scalarTypes))) == 1
 }
 
 type Type int
@@ -209,11 +231,26 @@ func (v Value) require(method string, kind Type) {
 	}
 }
 func (v Value) Get(key string) Value {
+	if scalarCalls {
+		result := reference(request(opGetString, raw(v.ref), uint32(uintptr(unsafe.Pointer(unsafe.StringData(key)))), uint32(len(key)), 0))
+		runtime.KeepAlive(key)
+		if raw(result) != slowPath {
+			return Value{ref: result}
+		}
+	}
 	v.require("Get", TypeObject)
 	k := text(key).ref
 	return Value{ref: reference(request(opGet, raw(v.ref), raw(k), 0, 0))}
 }
 func (v Value) Set(key string, x any) {
+	if scalarCalls {
+		result := request(opScalarSet, raw(v.ref), uint32(uintptr(unsafe.Pointer(unsafe.StringData(key)))), uint32(len(key)), uint32(uintptr(unsafe.Pointer(&x))))
+		runtime.KeepAlive(key)
+		runtime.KeepAlive(&x)
+		if result != slowPath {
+			return
+		}
+	}
 	v.require("Set", TypeObject)
 	k := text(key).ref
 	val := ValueOf(x).ref
@@ -257,10 +294,23 @@ func (v Value) invoke(op uint32, key unsafe.Pointer, args []any) Value {
 	return Value{ref: id}
 }
 func (v Value) Invoke(args ...any) Value {
+	if scalarCalls {
+		result := reference(request(opScalarInvoke, raw(v.ref), uint32(uintptr(unsafe.Pointer(unsafe.SliceData(args)))), uint32(len(args)), 0))
+		runtime.KeepAlive(args)
+		if raw(result) != slowPath {
+			return Value{ref: result}
+		}
+	}
 	v.require("Invoke", TypeFunction)
 	return v.invoke(opInvoke, nil, args)
 }
 func (v Value) New(args ...any) Value {
+	if scalarCalls && len(args) == 0 {
+		result := reference(request(opScalarNew, raw(v.ref), 0, 0, 0))
+		if raw(result) != slowPath {
+			return Value{ref: result}
+		}
+	}
 	v.require("New", TypeFunction)
 	return v.invoke(opNew, nil, args)
 }
@@ -277,7 +327,17 @@ func (v Value) float(method string) float64 {
 }
 func (v Value) Float() float64 { return v.float("Float") }
 func (v Value) Int() int       { return int(v.float("Int")) }
-func (v Value) Bool() bool     { v.require("Bool", TypeBoolean); return raw(v.ref) == 3 }
+func (v Value) Bool() bool {
+	// Both realms reserve the boolean handles at initialization.
+	switch raw(v.ref) {
+	case 3:
+		return true
+	case 4:
+		return false
+	default:
+		panic(&ValueError{"Value.Bool", v.Type()})
+	}
+}
 
 func utf8String(ref unsafe.Pointer) string {
 	n := request(opUTF8, raw(ref), 0, 0, 0)

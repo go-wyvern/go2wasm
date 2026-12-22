@@ -17,6 +17,7 @@ type resultCellPlan struct {
 	size   int
 	allocs map[*ssa.Alloc]bool
 	loads  map[*ssa.UnOp]bool
+	copies map[*ssa.UnOp]bool
 	tails  map[*ssa.Call]*ssa.Function
 }
 
@@ -107,6 +108,18 @@ func (p *program) prepareResultCells(funcs []*ssa.Function) {
 				}
 				switch x := v.(type) {
 				case *ssa.UnOp:
+					// A struct or array read via an arbitrary address is
+					// a snapshot too. Copy it directly into the result cell.
+					if _, local := x.X.(*ssa.Alloc); !local && x.Op == token.MUL && pointerFree(t) {
+						switch t.Underlying().(type) {
+						case *types.Struct, *types.Array:
+							if plan.copies == nil {
+								plan.copies = make(map[*ssa.UnOp]bool)
+							}
+							plan.copies[x] = true
+							continue
+						}
+					}
 					a, ok := x.X.(*ssa.Alloc)
 					if !ok || x.Op != token.MUL || a.Heap {
 						valid = false

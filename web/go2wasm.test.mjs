@@ -264,6 +264,7 @@ func RoundTrip(x int) int {
         return n
     })
     defer cb.Release()
+    if x == 3 { return apply.Invoke(cb.Value, x).Int() + <-result }
     return apply.Invoke(cb, x).Int() + <-result
 }
 
@@ -272,6 +273,14 @@ func RoundTrip(x int) int {
 func Churn() int {
     obj := js.Global().Get("Object").New()
     obj.Set("n", 17)
+    obj.Set("水", "abc")
+    obj.Set("flag", true)
+    if !obj.Get("flag").Bool() || obj.Get("水").String() != "abc" { panic("invalid values") }
+    check := js.Global().Get("Function").New("o", "x", "y", "z", "w", "return o.n+x+y+z+w")
+    for i := 0; i < 20; i++ {
+        if check.Invoke(obj, int32(i), float64(i), float32(i), i).Int() != 17+4*i { panic("invalid scalars") }
+        runtime.GC()
+    }
     for i := 0; i < (1<<20)+32; i++ {
         if js.ValueOf(i).Int() != i { panic("stale handle") }
         if i%8192 == 0 { runtime.GC() }
@@ -369,8 +378,8 @@ func Count() int32 { return count }` } })
     return { guest, host: Array.from(host) }
   })
   await workers(page)
-  const jsPair = await page.evaluate(async () => {
-    const host = await sdk.compile({ mode: 'host', files: { 'host.go': `package host
+  const compilePair = wallClock => page.evaluate(async wallClock => {
+    const host = await sdk.compile({ mode: 'host', wallClock, files: { 'host.go': `package host
 import ("runtime"; "syscall/js"; "crypto/rand"; "time"; "github.com/go-wyvern/go2wasm/event")
 var boot = time.Now()
 func Started() int64 { return boot.Unix() }
@@ -411,7 +420,9 @@ func Step(v int32) int32 { return host.Step(v) }
 func Deadline() bool { return host.Deadline() }
 func main() {}` } })
     return { host: Array.from(host), wasm: Array.from(wasm) }
-  })
+  }, wallClock)
+  const jsPair = await compilePair(false)
+  const timedPair = await compilePair(true)
   await workers(page)
   assert.ok(requests.includes('/compiler.wasm.gz'))
   if (process.argv.includes('--self-host')) assert.ok(!requests.includes('/wasm_exec.js'))
@@ -537,14 +548,14 @@ func main() {}` } })
     return answers
   }, jsPair), [41, 42, 44, 147, 149, true])
   console.log('Checked linked host callbacks in a Worker and the Window across events')
-  // The same binary must support deterministic virtual time by default
+  // The clock import is selected when compiling the host. Check virtual time
   // and opt-in monotonic time even inside one synchronous call. A virtual
   // timer jump must not freeze later samples until wall time catches up.
-  assert.deepEqual(await cold.evaluate(async ({ host, wasm }) => {
+  assert.deepEqual(await cold.evaluate(async pairs => {
     const { instantiateHost } = await import('./javascript.js')
     const results = []
-    for (const realtime of [false, true]) {
-      const parent = await instantiateHost(Uint8Array.from(host), { javascript: true, realtime })
+    for (const { host, wasm } of pairs) {
+      const parent = await instantiateHost(Uint8Array.from(host), { javascript: true })
       const { instance } = await WebAssembly.instantiate(Uint8Array.from(wasm), { host: parent.exports })
       results.push(parent.exports.Started() > 1577836800n, instance.exports.Deadline(),
         parent.exports.Advance(), instance.exports.Deadline())
@@ -552,7 +563,7 @@ func main() {}` } })
       delete window.onSample
     }
     return results
-  }, jsPair), [false, 0, 1, 0, true, 1, 1, 1])
+  }, [jsPair, timedPair]), [false, 0, 1, 0, true, 1, 1, 1])
   assert.equal(await cold.evaluate(async ({host}) => {
     const { instantiateHost, readHeapStats } = await import('./javascript.js')
     const { exports } = await instantiateHost(Uint8Array.from(host), { javascript: true })

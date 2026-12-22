@@ -265,15 +265,39 @@ func (c *Cond) Broadcast() {
 // user code, which may block or call other methods on the same Map.
 type Map struct {
 	entries map[any]any
+	// Avoid creating a bucket array and a fresh entry on every cycle of a
+	// one-key map. Once promoted, leave all mutation to the built-in map.
+	single     bool
+	key, value any
 }
 
 func (m *Map) Load(key any) (value any, ok bool) {
+	if m.single && key == m.key {
+		return m.value, true
+	}
 	value, ok = m.entries[key]
 	return
 }
 func (m *Map) Store(key, value any) {
 	if m.entries == nil {
-		m.entries = make(map[any]any)
+		if m.single {
+			if key == m.key {
+				m.key, m.value = key, value
+				return
+			}
+			m.entries = make(map[any]any)
+			m.entries[m.key] = m.value
+			m.single, m.key, m.value = false, nil, nil
+		} else {
+			// Compare only plain scalar keys here. Unhashable and non-reflexive
+			// keys must still take the normal map path.
+			switch key.(type) {
+			case uint64, int, string, uintptr:
+				m.single, m.key, m.value = true, key, value
+				return
+			}
+			m.entries = make(map[any]any)
+		}
 	}
 	m.entries[key] = value
 }
@@ -291,7 +315,13 @@ func (m *Map) LoadAndDelete(key any) (value any, loaded bool) {
 	}
 	return
 }
-func (m *Map) Delete(key any) { delete(m.entries, key) }
+func (m *Map) Delete(key any) {
+	if m.single && m.key == key {
+		m.single, m.key, m.value = false, nil, nil
+		return
+	}
+	delete(m.entries, key)
+}
 func (m *Map) Swap(key, value any) (previous any, loaded bool) {
 	previous, loaded = m.Load(key)
 	m.Store(key, value)
@@ -311,8 +341,12 @@ func (m *Map) CompareAndDelete(key, old any) bool {
 	m.Delete(key)
 	return true
 }
-func (m *Map) Clear() { clear(m.entries) }
+func (m *Map) Clear() { m.single, m.key, m.value = false, nil, nil; clear(m.entries) }
 func (m *Map) Range(f func(key, value any) bool) {
+	if m.single {
+		f(m.key, m.value)
+		return
+	}
 	for key, value := range m.entries {
 		if !f(key, value) {
 			return

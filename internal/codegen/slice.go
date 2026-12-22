@@ -495,7 +495,7 @@ func truncateInPlace(s *ssa.Slice, ins []ssa.Instruction) bool {
 	return true
 }
 
-const maxTempBytes = 64
+const maxTempBytes = 160
 
 // Only a straight-line, fully initialized array followed immediately by
 // a single full slice and call may use the shared shadow-stack slot. This
@@ -603,7 +603,8 @@ func (e *emitter) matchSliceTemp(a *ssa.Alloc, rest []ssa.Instruction) {
 		return
 	}
 	budget := 64
-	if !appendSource(s, call) && !e.readsSlice(call, s, &budget) {
+	borrow := e.jsArguments(call, s)
+	if !borrow && !appendSource(s, call) && !e.readsSlice(call, s, &budget) {
 		return
 	}
 	if e.sliceTemps == nil {
@@ -617,6 +618,38 @@ func (e *emitter) matchSliceTemp(a *ssa.Alloc, rest []ssa.Instruction) {
 		}
 	}
 	e.sliceTemps[a], e.sliceTemps[s], e.sliceTemps[call] = array, array, array
+	if borrow && e.reflection != nil {
+		// The caller owns the payload as well as the temporary interface array.
+		// Only the immediate use in this exact initializer is eligible.
+		for i, inst := range rest {
+			if inst == s {
+				break
+			}
+			box, ok := inst.(*ssa.MakeInterface)
+			if !ok || i == 0 || len(*box.Referrers()) != 1 {
+				continue
+			}
+			idx, ok := rest[i-1].(*ssa.IndexAddr)
+			if !ok || idx.X != a {
+				continue
+			}
+			store, ok := rest[i+1].(*ssa.Store)
+			if !ok || store.Addr != idx || store.Val != box {
+				continue
+			}
+			if _, constant := box.X.(*ssa.Const); constant {
+				continue
+			}
+			if e.tempBoxes == nil {
+				e.tempBoxes = make(map[*ssa.MakeInterface]int)
+				e.tempLengths = make(map[*ssa.Call]int)
+			}
+			offset := e.layout.Size(array) + 16*int(idx.Index.(*ssa.Const).Int64())
+			e.tempBoxes[box] = e.layout.SliceSize() + offset
+			size = max(size, offset+16)
+			e.tempLengths[call] = size
+		}
+	}
 	e.tempSize = max(e.tempSize, e.layout.SliceSize()+(size+3)&^3)
 }
 
@@ -624,4 +657,18 @@ func (e *emitter) tempAddress(off int) {
 	e.local(wasm.LocalGet, e.frame)
 	e.i32(e.tempOffset + off)
 	e.Code.Op(wasm.I32Add)
+}
+
+// The synchronous syscall/js bridge converts the argument vector before
+// dispatch and never publishes Go interface slots to the JavaScript realm.
+func (e *emitter) jsArguments(call *ssa.Call, s *ssa.Slice) bool {
+	fn, ok := call.Call.Value.(*ssa.Function)
+	if !ok || fn.Pkg == nil || fn.Pkg.Pkg.Path() != "syscall/js" || fn.Signature.Recv() == nil || e.canSuspend(call) || len(fn.Blocks) == 0 || e.guest {
+		return false
+	}
+	switch fn.Name() {
+	case "Invoke", "Call", "New":
+		return call.Call.Args[len(call.Call.Args)-1] == s
+	}
+	return false
 }

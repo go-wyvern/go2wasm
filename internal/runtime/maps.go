@@ -83,9 +83,16 @@ func mapSlot(m, key, kind, op uint32) uint32 {
 	// Pointer keys and interfaces holding a pointer dominate many graphs.
 	// Keep their common path out of the recursive composite-key walker.
 	var hash uint32
-	var wordKey bool
+	var wordKey, wideKey bool
 	if kind == MapWord {
 		hash = mapMix(0, load(a))
+	} else if kind == MapWide {
+		hash = mapMix(mapMix(0, load(a)), load(a+4))
+	} else if kind == MapInterface && load(a+4) != 0 && load(load(a+4)+8) == 0x7e {
+		wideKey = true
+		desc := load(a + 4)
+		p := load(a)
+		hash = mapMix(mapMix(mapMix(mapMix(0, load(p)), load(p+4)), load(desc)), load(desc+4))
 	} else if kind == MapInterface && load(a+4) != 0 && load(load(a+4)+8) == 0x7f {
 		wordKey = true
 		desc := load(a + 4)
@@ -105,6 +112,10 @@ func mapSlot(m, key, kind, op uint32) uint32 {
 			var equal bool
 			if kind == MapWord {
 				equal = load(a) == load(b)
+			} else if kind == MapWide {
+				equal = load64(a) == load64(b)
+			} else if wideKey {
+				equal = load(b+4) != 0 && load64(load(a+4)) == load64(load(b+4)) && load64(load(a)) == load64(load(b))
 			} else if wordKey {
 				equal = load(b+4) != 0 && load64(load(a+4)) == load64(load(b+4)) && load(load(a)) == load(load(b))
 			} else {

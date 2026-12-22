@@ -273,6 +273,14 @@ func (e *emitter) makeInterface(x *ssa.MakeInterface) error {
 		return nil
 	}
 
+	if off := e.tempBoxes[x]; off != 0 && rec != nil {
+		get := func() { e.tempAddress(off) }
+		if err := e.writeBox(x.X, kind, rec, nil, get); err != nil {
+			return err
+		}
+		get()
+		return nil
+	}
 	if b, ok := types.Unalias(t).(*types.Basic); ok {
 		if id, ok := e.smallBoxes[b]; ok {
 			if err := e.load(x.X); err != nil {

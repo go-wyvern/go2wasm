@@ -28,6 +28,11 @@ func systemClock() *int64 { return (*int64)(unsafe.Pointer(uintptr(232))) }
 // requested. Raw Wasm and the default compiler keep the virtual fallback.
 func wallNow() int64 { return *clock() }
 
+// A timer may move virtual time ahead of the imported clock. Keep the
+// lead when sampling elapsed wall time after that jump. In virtual-only
+// builds wallNow reads systemClock itself, so the offset stays zero.
+var wallOffset int64
+
 func nowNanos() int64 {
 	var now int64
 	if bubble := runtime.BubbleClock(); bubble != nil {
@@ -35,6 +40,11 @@ func nowNanos() int64 {
 	} else {
 		current := systemClock()
 		now = wallNow()
+		if now > 1<<63-1-wallOffset {
+			now = 1<<63 - 1
+		} else {
+			now += wallOffset
+		}
 		if *current > now {
 			now = *current
 		} else {
@@ -225,6 +235,11 @@ func (q *alarmQueue) deliver() {
 		when := a.when
 		if *q.clock() < when {
 			*q.clock() = when
+			if q.bubble == 0 {
+				if raw := wallNow(); raw >= 0 && raw < when {
+					wallOffset = when - raw
+				}
+			}
 		}
 		if a.period > 0 {
 			// Coalesce overdue ticks while preserving the original phase.

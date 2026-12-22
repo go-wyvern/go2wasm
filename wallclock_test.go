@@ -41,6 +41,35 @@ func Stamp()int64{return time.Now().UnixNano()}
 	}
 }
 
+func TestWallClockAfterTimerJump(t *testing.T) {
+	const source = `package main
+import "time"
+func Advances() bool {
+    start := time.Now()
+    time.Sleep(time.Hour)
+    after := time.Now()
+    if after.Sub(start) < time.Hour {return false}
+    for i := 0; i < 1000000; i++ {
+        if time.Since(after) >= time.Millisecond {return true}
+    }
+    return false
+}`
+	for _, bits := range []int{32, 64} {
+		e := New()
+		e.IntBits, e.WallClock = bits, true
+		module, err := e.Compile("jump.go", []byte(source))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		result, err := e.Call(ctx, module, "Advances")
+		cancel()
+		if err != nil || len(result) != 1 || result[0] != 1 {
+			t.Fatalf("model%d clock stopped after Sleep: %v, %v", bits, result, err)
+		}
+	}
+}
+
 func TestLinkWallClockCapability(t *testing.T) {
 	e := New()
 	e.WallClock = true

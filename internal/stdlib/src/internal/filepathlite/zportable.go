@@ -53,6 +53,10 @@ func (b *lazybuf) string() string {
 	return b.volAndPath[:b.volLen] + string(b.buf[:b.w])
 }
 func Clean(path string) string {
+	if alreadyClean(path) {
+		return path
+	}
+
 	originalPath := path
 	volLen := volumeNameLen(path)
 	path = path[volLen:]

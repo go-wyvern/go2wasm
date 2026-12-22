@@ -136,6 +136,10 @@ export function javascriptImports(instance) {
   // Map treats +0 and -0 as the same key, but Float must preserve the sign.
   const keyFor = value => Object.is(value, -0) ? negativeZero : value
   function save(value) {
+    if (value === undefined) return 0
+    if (value === null) return 1
+    if (value === true) return 3
+    if (value === false) return 4
     const key = keyFor(value)
     const id = handles.get(key)
     if (id !== undefined) return id
@@ -222,10 +226,48 @@ export function javascriptImports(instance) {
     return count
   }
 
+  // Equivalent to ValueOf for the registered scalar types. A Go interface
+  // holds a payload slot and a descriptor pointer, both wasm32. Descriptor
+  // addresses are private to this realm. Unknown types take the Go path
+  // before any getter, setter or target function can run.
+  const slow = Symbol()
+  const slowPath = 1 << 21
+  let descriptors, stride, word
+  function textAt(data, ptr, n) {
+    if (!n) return ''
+    if (n === 1) {
+      const ch = data.getUint8(ptr)
+      if (ch < 128) return String.fromCharCode(ch)
+    }
+    return decoder.decode(new Uint8Array(data.buffer, ptr, n))
+  }
+
+  function scalar(data, box) {
+    const desc = data.getUint32(box + 4, true)
+    if (!desc) return null
+    const p = data.getUint32(box, true)
+    if (desc === descriptors[0]) {
+      const value = data.getUint32(p, true)
+      return value ? load(data.getUint32(value, true) & ~0x6a400000) : undefined
+    }
+    if (desc === descriptors[1]) return data.getFloat32(p, true)
+    if (desc === descriptors[2]) return data.getFloat64(p, true)
+    if (desc === descriptors[3]) return data.getInt32(p, true)
+    if (desc === descriptors[4]) return data.getUint32(p, true)
+    if (desc === descriptors[5]) return word === 8 ? Number(data.getBigInt64(p, true)) : data.getInt32(p, true)
+    if (desc === descriptors[6]) return word === 8 ? Number(data.getBigUint64(p, true)) : data.getUint32(p, true)
+    if (desc === descriptors[7]) return data.getUint8(p) !== 0
+    if (desc === descriptors[8]) {
+      const h = data.getUint32(p, true)
+      return h ? textAt(data, data.getUint32(h, true), data.getUint32(h + word, true)) : ''
+    }
+    return slow
+  }
+
   // Keep operation numbers in sync with the guest syscall/js package.
   function dispatch(op, a, b, c, d) {
     switch (op) {
-      case 1: return save(decoder.decode(new Uint8Array(memory(), a, b)))
+      case 1: return save(textAt(dataView(), a, b))
       case 2: return save(dataView().getFloat64(a, true))
       case 3: return typeOf(load(a))
       case 4:
@@ -261,6 +303,46 @@ export function javascriptImports(instance) {
       case 17: return save(String(load(a)))
       case 18: return copy(true, a, b, load(c))
       case 19: return copy(false, b, c, load(a))
+      case 21: {
+        if (descriptors || d !== 9 || (c !== 4 && c !== 8) || b !== 8) return 0
+        const data = dataView()
+        const ids = Array.from({ length: d }, (_, i) => data.getUint32(a + i * b + 4, true))
+        if (ids.includes(0) || new Set(ids).size !== d) return 0
+        descriptors = ids
+        stride = b
+        word = c
+        return 1
+      }
+      case 22: {
+        const fn = load(a)
+        if (typeof fn !== 'function' || c > limit) return slowPath
+        const data = dataView()
+        const args = new Array(c)
+        for (let i = 0; i < c; ++i) {
+          const value = scalar(data, b + i * stride)
+          if (value === slow) return slowPath
+          args[i] = value
+        }
+        return save(Reflect.apply(fn, undefined, args))
+      }
+      case 23: {
+        const obj = load(a)
+        if (typeof obj !== 'function' && (!obj || typeof obj !== 'object')) return slowPath
+        const data = dataView()
+        const value = scalar(data, d)
+        if (value === slow) return slowPath
+        Reflect.set(obj, textAt(data, b, c), value)
+        return 0
+      }
+      case 24: {
+        const fn = load(a)
+        return typeof fn === 'function' ? save(new fn()) : slowPath
+      }
+      case 25: {
+        const obj = load(a)
+        if (typeof obj !== 'function' && (!obj || typeof obj !== 'object')) return slowPath
+        return save(Reflect.get(obj, textAt(dataView(), b, c)))
+      }
       default: throw new RangeError('Unknown syscall/js operation')
     }
   }

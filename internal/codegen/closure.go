@@ -31,25 +31,13 @@ func slotOps(kind byte) (load, store byte, align int) {
 	}
 }
 
-// An address initialized once and consumed by just one closure can
-// live in the high word of the eight-byte capture slot. The low word
-// still points at the cell, preserving the normal closure ABI. Only
-// accept whole-word values and a callee that never observes the address.
+// Store an immutable word in the high half of each capture slot. The lower
+// half points to it, so the closure ABI is unchanged. Direct loads in the
+// defining function use the same register. No reader may observe the
+// address and the initialization must dominate every use.
 func (p *program) inlineCapture(a *ssa.Alloc, after []ssa.Instruction) bool {
-	if len(*a.Referrers()) != 2 {
-		return false
-	}
-	var init *ssa.Store
-	var cl *ssa.MakeClosure
-	for _, r := range *a.Referrers() {
-		switch x := r.(type) {
-		case *ssa.Store:
-			init = x
-		case *ssa.MakeClosure:
-			cl = x
-		}
-	}
-	if init == nil || init.Addr != a || cl == nil || init.Block() != a.Block() || cl.Block() != a.Block() {
+	refs := *a.Referrers()
+	if len(refs) < 2 || len(after) == 0 {
 		return false
 	}
 	t := a.Type().Underlying().(*types.Pointer).Elem()
@@ -59,28 +47,60 @@ func (p *program) inlineCapture(a *ssa.Alloc, after []ssa.Instruction) bool {
 	if k, err := p.representation(t); err != nil || k != wasm.I32 {
 		return false
 	}
-	fn, ok := cl.Fn.(*ssa.Function)
-	if !ok || len(fn.FreeVars) != len(cl.Bindings) {
-		return false
-	}
-	// Bounded work even in large basic blocks.
-	for _, i := range after[:min(len(after), 32)] {
-		if i == cl {
-			return false
-		}
-		if i == init {
-			for n, b := range cl.Bindings {
-				if b != a {
+	var init *ssa.Store
+	var captured bool
+	for _, use := range refs {
+		switch x := use.(type) {
+		case *ssa.Store:
+			if init != nil || x.Addr != a || x.Val == a || x.Block() != a.Block() {
+				return false
+			}
+			init = x
+		case *ssa.UnOp:
+			if x.Op != token.MUL {
+				return false
+			}
+		case *ssa.MakeClosure:
+			fn, ok := x.Fn.(*ssa.Function)
+			if !ok || len(fn.FreeVars) != len(x.Bindings) {
+				return false
+			}
+			for j, v := range x.Bindings {
+				if v != a {
 					continue
 				}
-				for _, use := range *fn.FreeVars[n].Referrers() {
-					if u, ok := use.(*ssa.UnOp); !ok || u.Op != token.MUL {
+				captured = true
+				for _, read := range *fn.FreeVars[j].Referrers() {
+					if u, ok := read.(*ssa.UnOp); !ok || u.Op != token.MUL {
 						return false
 					}
 				}
-				return true
 			}
+		default:
 			return false
+		}
+	}
+	if init == nil || !captured {
+		return false
+	}
+	// Alloc dominates every use. An immediately following store therefore
+	// also dominates uses in successor blocks, including a closure in a loop.
+	if after[0] == init {
+		return true
+	}
+	if len(refs) != 2 {
+		return false
+	}
+	for _, i := range after[:min(len(after), 32)] {
+		if i == init {
+			return true
+		}
+		if cl, ok := i.(*ssa.MakeClosure); ok {
+			for _, v := range cl.Bindings {
+				if v == a {
+					return false
+				}
+			}
 		}
 	}
 	return false

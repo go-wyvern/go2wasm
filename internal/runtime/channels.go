@@ -259,6 +259,16 @@ func tryRecv(c, node uint32) bool {
 
 func selectCases(op, blocking uint32) {
 	n := load(op + CommCount)
+	// A one-case nonblocking receive often finds an open, empty channel.
+	// Neither shuffle nor selection changes the seed in this case. Keep
+	// channelTick and the normal resume path for fairness.
+	if n == 1 && blocking == 0 && load(op+CommHeader+CaseSend) == 0 {
+		c := load(op + CommHeader + CaseChannel)
+		if c == 0 || load(c+channelBubble) == 0 && load(c+chanClosed) == 0 && load(c+ChanLen) == 0 && load(c+sendQueue) == 0 {
+			store(op+CommIndex, ^uint32(0))
+			return
+		}
+	}
 	for i := uint32(0); i < n; i++ {
 		if c := load(caseAt(op, i) + CaseChannel); c != 0 && !channelAllowed(c) {
 			return
