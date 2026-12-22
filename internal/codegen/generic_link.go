@@ -104,7 +104,7 @@ func (p *program) linkGenericInstances(funcs []*ssa.Function) ([]string, error) 
 			if !p.sharedGenericArguments(fn) {
 				return nil, fmt.Errorf("generic specialization %s requires a body for guest-owned type arguments", fn)
 			}
-			if _, exists := slices.BinarySearch(p.hostCallbacks, p.functionName(fn)); !exists {
+			if _, exists := p.symbolIndex(p.functionName(fn)); !exists {
 				return nil, fmt.Errorf("host does not provide generic specialization %s", fn)
 			}
 		}

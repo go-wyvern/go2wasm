@@ -1,7 +1,6 @@
 package codegen
 
 import (
-	"slices"
 	"strconv"
 
 	"github.com/go-wyvern/go2wasm/internal/linker"
@@ -11,7 +10,7 @@ import (
 // Canonical names determine Go ownership, callback slots, effect summaries and
 // type identity. Only the final Wasm names use ordinals from that same sorted
 // manifest. '$' cannot collide with an application Go export or runtime name.
-func compactSymbols(module *wasm.Module, contract linker.Contract) {
+func (p *program) compactSymbols(module *wasm.Module, contract linker.Contract) {
 	if contract.SymbolEncoding == 0 {
 		return
 	}
@@ -19,7 +18,7 @@ func compactSymbols(module *wasm.Module, contract linker.Contract) {
 		if name == "" {
 			return ""
 		}
-		if i, ok := slices.BinarySearch(contract.Symbols, name); ok {
+		if i, ok := p.symbolIndex(name); ok {
 			return "$" + strconv.FormatInt(int64(i), 36)
 		}
 		return ""

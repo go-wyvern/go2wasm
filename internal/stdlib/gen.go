@@ -582,6 +582,24 @@ if (t.wall|u.wall)&hasMonotonic==0 {
 	case "text/scanner/scanner":
 		patch(`"os"`, "")
 		patch("fmt.Fprintf(os.Stderr, ", "fmt.Printf(")
+	case "go/types/named":
+		// Importers add methods one at a time. Index large method lists at
+		// mutation time so concurrent readers never need to populate a cache.
+		patch("type Named struct {", "type Named struct {\n methodNames map[string]int")
+		patch("t.methods = append(t.methods, m)", `t.methods = append(t.methods, m)
+            if t.methodNames != nil {
+                t.methodNames[m.name] = len(t.methods)-1
+            } else if len(t.methods) >= 16 {
+                t.methodNames = make(map[string]int, len(t.methods))
+                for i, method := range t.methods {
+                    t.methodNames[method.name] = i
+                }
+            }`)
+		patch("func (t *Named) methodIndex(name string, foldCase bool) int {", `func (t *Named) methodIndex(name string, foldCase bool) int {
+            if t.methodNames != nil && !foldCase && name != "_" {
+                if i, ok := t.methodNames[name]; ok { return i }
+                return -1
+            }`)
 	case "go/types/methodset":
 		// The methodSet map is already keyed by Func.Id. Sort those keys
 		// once instead of calling Object.Id twice per comparison in Wasm.

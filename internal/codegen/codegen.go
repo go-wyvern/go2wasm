@@ -71,6 +71,7 @@ type program struct {
 	sharedPaths               []string
 	sharedSet                 map[string]bool
 	hostCallbacks             []string
+	lookupSymbol              func(string) (int, bool)
 	importedMethods           map[*types.Func]*ssa.Function
 	sharedTypes               map[string]linker.Type
 	lookupType                func(string) (linker.Type, bool)
@@ -191,6 +192,7 @@ func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 	m := wasm.Module{MaxMemoryPages: contract.MaxMemoryPages}
 	p := program{layout: model, root: pkg, hostAPI: hostAPI, mountRoot: mountRoot, hostPath: contract.Path, table: contract.Kind != "", indices: make(map[*ssa.Function]int), globals: make(map[*ssa.Global]int), guest: contract.Kind == linker.Guest}
 	p.sharedPaths, p.hostCallbacks = contract.Paths, contract.Symbols
+	p.lookupSymbol = contract.LookupSymbol
 	p.sharedTypes = contract.Types
 	p.lookupType, p.lookupSuspend = contract.LookupType, contract.LookupSuspend
 	p.sharedReflectCalls = contract.ReflectCalls
@@ -441,7 +443,7 @@ func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 	if p.guest {
 		wasm.CompactImports(&m)
 	}
-	compactSymbols(&m, contract)
+	p.compactSymbols(&m, contract)
 	if p.guest || contract.Kind == linker.Host {
 		for i := range m.Functions {
 			wasm.CompactLocals(&m.Functions[i])

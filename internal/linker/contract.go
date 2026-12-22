@@ -32,6 +32,7 @@ const (
 // declarations. Guests need only the version and a fingerprint of the ABI.
 type Contract struct {
 	// A self-hosted compiler may consult the running module's manifest on demand.
+	LookupSymbol  func(string) (int, bool)  `json:"-"`
 	LookupType    func(string) (Type, bool) `json:"-"`
 	LookupSuspend func(string) (bool, bool) `json:"-"`
 
@@ -101,7 +102,7 @@ func NewHostPackages(path string, packages map[string][]byte, symbols []string) 
 }
 
 func (h Contract) Guest() Contract {
-	return Contract{LookupType: h.LookupType, LookupSuspend: h.LookupSuspend, Version: h.Version, Kind: Guest, Path: h.Path, ID: h.ID, Paths: h.Paths, Symbols: h.Symbols, Types: h.Types, ReflectCalls: h.ReflectCalls, Suspends: h.Suspends, TypeMetadata: h.TypeMetadata, RuntimeFunctions: h.RuntimeFunctions, SymbolEncoding: h.SymbolEncoding, ReflectFlags: h.ReflectFlags, GroupSize: h.GroupSize, GoIntBits: h.GoIntBits, MaxMemoryPages: h.MaxMemoryPages, WallClock: h.WallClock}
+	return Contract{LookupSymbol: h.LookupSymbol, LookupType: h.LookupType, LookupSuspend: h.LookupSuspend, Version: h.Version, Kind: Guest, Path: h.Path, ID: h.ID, Paths: h.Paths, Symbols: h.Symbols, Types: h.Types, ReflectCalls: h.ReflectCalls, Suspends: h.Suspends, TypeMetadata: h.TypeMetadata, RuntimeFunctions: h.RuntimeFunctions, SymbolEncoding: h.SymbolEncoding, ReflectFlags: h.ReflectFlags, GroupSize: h.GroupSize, GoIntBits: h.GoIntBits, MaxMemoryPages: h.MaxMemoryPages, WallClock: h.WallClock}
 }
 
 // WithReflection is the legacy spelling retained for ABI v4 contract readers.

@@ -47,6 +47,7 @@ func (p *program) prepareReflectCalls(funcs []*ssa.Function) error {
 	if !call && !makeFunc {
 		return nil
 	}
+	resolver := emitter{program: p}
 	shapes := make(map[string]wasm.Function)
 	seen := make(map[types.Type]bool)
 	var visit func(types.Type)
@@ -56,7 +57,7 @@ func (p *program) prepareReflectCalls(funcs []*ssa.Function) error {
 		}
 		seen[t] = true
 		if p.guest && (len(p.sharedTypes) != 0 || p.lookupType != nil) && len(p.sharedReflectCalls) != 0 {
-			key := interfaceKey{emitter: &emitter{program: p}}
+			key := interfaceKey{emitter: &resolver}
 			key.typ(t)
 			if _, shared := p.sharedType(key.String()); shared {
 				// reflectType reuses this complete host record, including its
@@ -71,20 +72,21 @@ func (p *program) prepareReflectCalls(funcs []*ssa.Function) error {
 		if p.wantMethods {
 			// A method value omits the receiver. Method.Func passes it as the
 			// first argument. Visit both shapes and any function parameters.
+			isInterface := types.IsInterface(t)
 			for _, sel := range p.interfaceMethods(t) {
 				if !sel.Obj().Exported() {
 					continue
 				}
 				// A promoted method copied from a host descriptor already
 				// carries its bound and unbound invocation handles.
-				if p.guest && len(p.sharedReflectCalls) != 0 && len(sel.Index()) > 1 && !types.IsInterface(t) && p.hasImportedAdapter(sel) {
-					if ancestor, ok := (&emitter{program: p}).firstSharedAncestor(sel); ok && len(ancestor.fields) != 0 {
+				if p.guest && len(p.sharedReflectCalls) != 0 && len(sel.Index()) > 1 && !isInterface && p.hasImportedAdapter(sel) {
+					if ancestor, ok := resolver.firstSharedAncestor(sel); ok && len(ancestor.fields) != 0 {
 						continue
 					}
 				}
 				sig := sel.Type().(*types.Signature)
 				visit(sig)
-				if !types.IsInterface(t) {
+				if !isInterface {
 					if f, err := p.signature(sig); err == nil {
 						if receiver, err := p.representation(t); err == nil {
 							f.Params = append([]byte{receiver}, f.Params...)

@@ -2051,3 +2051,51 @@ func Value() {}`), path); err == nil || !strings.Contains(err.Error(), `duplicat
 		t.Fatalf("unexpected name collision result: %v", err)
 	}
 }
+
+// Each branch owns different live pointers and tuple values when the receive
+// suspends. The back edge swaps two values and carries a third through the phi.
+func TestLinkDisjointSuspendedLocals(t *testing.T) {
+	var branches strings.Builder
+	for i := 0; i < 16; i++ {
+		fmt.Fprintf(&branches, `
+        case %d:
+            x, y := pair(a, b+%d)
+            p := cell(x + y)
+            v, ok := <-ch
+            if !ok || v != i || *p != a+b+i || x != a || y != b+i {return -1}
+            sum += *p + v`, i, i)
+	}
+	for _, bits := range []int{32, 64} {
+		t.Run(fmt.Sprint(bits), func(t *testing.T) {
+			e := New()
+			e.IntBits = bits
+			host, err := e.CompileHost(files(`package service
+import "runtime"
+func cell(x int32) *int32 {return &x}
+func pair(x,y int32) (int32,int32) {return x,y}
+func Run() int32 {
+    ch := make(chan int32)
+    go func(){for i:=int32(0); i<16; i++ {runtime.GC(); ch<-i}}()
+    a, b, sum := int32(2), int32(5), int32(0)
+    for i:=int32(0); i<16; i++ {
+        switch i {` + branches.String() + `
+        }
+        a,b=b,a
+    }
+    return sum
+}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			guest, err := New().CompileGuest(files(`package main
+import "host"
+func Check() int32 {return host.Run()}`), host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := openHost(t, host)
+			g := loadGuest(t, h, guest)
+			checkCall(t, g, "Check", 16*7+2*120)
+		})
+	}
+}

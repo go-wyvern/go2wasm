@@ -15,7 +15,13 @@ type Buf []byte
 func (b *Buf) Op(bytes ...byte) { *b = append(*b, bytes...) }
 
 // Index writes an unsigned LEB128 index or length.
-func (b *Buf) Index(n int) { *b = binary.AppendUvarint(*b, uint64(n)) }
+func (b *Buf) Index(n int) {
+	if uint(n) < 128 {
+		*b = append(*b, byte(n))
+		return
+	}
+	*b = binary.AppendUvarint(*b, uint64(n))
+}
 
 // indexSize is the number of bytes written by Index, including for zero.
 func indexSize(n int) int { return max(1, (bits.Len(uint(n))+6)/7) }
@@ -26,17 +32,21 @@ func (b *Buf) Int(n int64) {
 		x := byte(n) & 0x7f
 		n >>= 7
 		if (n == 0 && x&0x40 == 0) || (n == -1 && x&0x40 != 0) {
-			b.Op(x)
+			*b = append(*b, x)
 			return
 		}
-		b.Op(x | 0x80)
+		*b = append(*b, x|0x80)
 	}
 }
 
 // Mem emits a load or store with a power-of-two alignment exponent
 // and a static byte offset.
 func (b *Buf) Mem(op byte, align, offset int) {
-	b.Op(op)
+	if uint(align|offset) < 128 {
+		*b = append(*b, op, byte(align), byte(offset))
+		return
+	}
+	*b = append(*b, op)
 	b.Index(align)
 	b.Index(offset)
 }

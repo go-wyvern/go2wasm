@@ -2,7 +2,6 @@ package compiler
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -29,21 +28,39 @@ func runningHost(data []byte, declarationsOnly bool) (linker.Contract, func(stri
 	if !view.Truthy() || !view.Get("packages").Truthy() || !view.Get("symbols").Truthy() || !view.Get("types").Truthy() || !view.Get("suspends").Truthy() {
 		return c, nil, nil
 	}
-	// Transfer small scalar properties together. Keep the large per-type
-	// and per-symbol records in the loader until the guest uses them.
-	header := js.Global().Get("JSON").Call("stringify", view, []any{
-		"version", "path", "kind", "id", "paths", "groupSize", "reflectFlags",
-		"intBits", "maxMemoryPages", "wallClock", "typeMetadata", "runtimeFunctions", "symbolEncoding",
-	})
-	if err := json.Unmarshal([]byte(header.String()), &c); err != nil {
-		return c, nil, err
+	// The loader already decoded the link section. Read its header directly
+	// instead of serializing the manifest back through encoding/json.
+	number := func(key string) int {
+		if x := view.Get(key); !x.IsUndefined() {
+			return x.Int()
+		}
+		return 0
 	}
+	list := func(key string) []string {
+		items := view.Get(key)
+		if !items.Truthy() || items.Length() == 0 {
+			return nil
+		}
+		return strings.Split(items.Call("join", "\x00").String(), "\x00")
+	}
+	c.Version, c.Kind = number("version"), view.Get("kind").String()
+	c.ID, c.Path = view.Get("id").String(), view.Get("path").String()
+	c.GroupSize, c.GoIntBits = number("groupSize"), number("intBits")
+	c.ReflectFlags = uint8(number("reflectFlags"))
+	c.MaxMemoryPages = number("maxMemoryPages")
+	c.WallClock = view.Get("wallClock").Truthy()
+	c.TypeMetadata, c.SymbolEncoding = number("typeMetadata"), number("symbolEncoding")
+	c.Paths, c.RuntimeFunctions = list("paths"), list("runtimeFunctions")
 	if host.Get("exports").Get(c.Symbol("attach")).Type() != js.TypeFunction {
 		return c, nil, fmt.Errorf("running host has no matching attachment export")
 	}
 	if calls := view.Get("reflectCalls"); !declarationsOnly && calls.Truthy() {
-		if err := json.Unmarshal([]byte(js.Global().Get("JSON").Call("stringify", calls).String()), &c.ReflectCalls); err != nil {
-			return c, nil, err
+		keys := js.Global().Get("Object").Call("keys", calls)
+		c.ReflectCalls = make(map[string]linker.ReflectCall, keys.Length())
+		for i := range keys.Length() {
+			key := keys.Index(i).String()
+			v := calls.Get(key)
+			c.ReflectCalls[key] = linker.ReflectCall{Invoke: v.Get("Invoke").Int(), Adapter: v.Get("Adapter").Int()}
 		}
 	}
 	if err := c.Check(linker.Host); err != nil {
@@ -63,10 +80,17 @@ func runningHost(data []byte, declarationsOnly bool) (linker.Contract, func(stri
 	if declarationsOnly {
 		return c, load, nil
 	}
-	names := view.Get("symbols")
-	if names.Length() != 0 {
-		c.Symbols = strings.Split(names.Call("join", "\x00").String(), "\x00")
-		if len(c.Symbols) != names.Length() {
+	if index := host.Get("symbolIndex"); index.Type() == js.TypeFunction {
+		c.LookupSymbol = func(name string) (int, bool) {
+			v := index.Invoke(name)
+			if v.IsUndefined() {
+				return 0, false
+			}
+			return v.Int(), true
+		}
+	} else {
+		c.Symbols = list("symbols")
+		if len(c.Symbols) != view.Get("symbols").Length() {
 			return c, nil, fmt.Errorf("invalid host symbol list")
 		}
 	}
@@ -106,7 +130,7 @@ func (e *Engine) prepareRunning(host []byte) (func(map[string][]byte) ([]byte, e
 		return nil, err
 	}
 	if load != nil && slices.Equal(current.RuntimeFunctions, frontend.SharedPanicFunctions) {
-		root, err := frontend.LinkedGuests(current.Path, current.Paths, load, abi.Model{IntBits: current.GoIntBits})
+		root, err := frontend.LinkedGuests(current.Paths, load, abi.Model{IntBits: current.GoIntBits})
 		if err != nil || root == nil {
 			return nil, err
 		}
@@ -125,29 +149,7 @@ func (e *Engine) prepareRunning(host []byte) (func(map[string][]byte) ([]byte, e
 			}
 			return emitModel(pkg, nil, current.Guest(), false, abi.Model{IntBits: current.GoIntBits}, current.WallClock)
 		}
-		if _, err := compile(map[string][]byte{"warmup.go": []byte(warmupSource)}); err != nil {
-			return nil, fmt.Errorf("prepare guest compiler: %w", err)
-		}
 		return compile, nil
 	}
 	return nil, nil
 }
-
-// Browsers compile Wasm functions lazily. During preparation, exercise
-// the Go front end, SSA, interface dispatch and closure lowering once.
-// This import-free program is never instantiated. Its output is discarded
-// and the first project still resolves its own imports and compiles in full.
-const warmupSource = `package main
-
-type Counter struct{ Value int }
-func (c *Counter) Add(n int) { c.Value += n }
-type Accumulator struct{ *Counter }
-type Adder interface{ Add(int) }
-func apply(a Adder, f func(int) int) {
-	for i := 0; i < 3; i++ { a.Add(f(i)) }
-}
-func main() {
-	c := Accumulator{new(Counter)}
-	apply(&c, func(i int) int { return i + 1 })
-	if c.Value != 6 { panic("unexpected result") }
-}`

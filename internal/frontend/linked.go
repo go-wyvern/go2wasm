@@ -18,49 +18,39 @@ import (
 // A guest without an explicit runtime dependency needs only their signatures.
 var SharedPanicFunctions = []string{"newArrayPanic", "newAssertionPanic", "newBoundsPanic", "newFault", "newMethodPanic", "newPanic"}
 
-const panicImports = `package runtime
-func newArrayPanic(have, want int) *any
-func newAssertionPanic(source, concrete, target, missing string) *any
-func newBoundsPanic(limit int, lo, hi, max uint64, flags int) *any
-func newFault(code int, name string) *any
-func newMethodPanic(message string) *any
-func newPanic(value any, code int) *any
-`
+// These runtime declarations have no bodies in the guest. Install them
+// directly instead of parsing and checking a synthetic source file for each
+// compilation. The signatures are checked against the runtime in tests.
+func panicDeclarations() *types.Package {
+	pkg := types.NewPackage("runtime", "runtime")
+	anyType := types.Universe.Lookup("any").Type()
+	result := types.NewTuple(types.NewVar(token.NoPos, pkg, "", types.NewPointer(anyType)))
+	declare := func(name string, params ...types.Type) {
+		args := make([]*types.Var, len(params))
+		for j, t := range params {
+			args[j] = types.NewVar(token.NoPos, pkg, "", t)
+		}
+		sig := types.NewSignatureType(nil, nil, nil, types.NewTuple(args...), result, false)
+		pkg.Scope().Insert(types.NewFunc(token.NoPos, pkg, name, sig))
+	}
+	i, u, s := types.Typ[types.Int], types.Typ[types.Uint64], types.Typ[types.String]
+	declare("newArrayPanic", i, i)
+	declare("newAssertionPanic", s, s, s, s)
+	declare("newBoundsPanic", i, u, u, u, i)
+	declare("newFault", i, s)
+	declare("newMethodPanic", s)
+	declare("newPanic", anyType, i)
+	pkg.MarkComplete()
+	return pkg
+}
 
 // LinkedGuests uses the self-contained exports of the packages imported
 // directly by the guest. Referenced named types from other packages are
 // already in those exports. Install their partial scopes for SSA as well.
 // A source dependency or a reference to runtime types needs the full importer.
-func LinkedGuests(primary string, paths []string, load func(string) ([]byte, error), model abi.Model) (func(map[string][]byte) (*ssa.Package, error), error) {
-	// The primary package is the host API selected by the builder. Prepare
-	// its public declarations once. Other imports depend on guest source.
-	first := newImporter(nil)
-	first.model = model
-	fset := first.prog.Fset
-	data, err := load(primary)
-	if err != nil {
-		return nil, err
-	}
-	base, err := ReadExportPackages(fset, map[string][]byte{primary: data}, nil)
-	if err != nil {
-		return nil, err
-	}
-	if base["runtime"] != nil || base[EventPath] != nil {
-		return nil, nil
-	}
-	first.register(dependency{pkg: base[primary]}, true)
-	// Prepare the primary API's concrete method sets once. Guest types
-	// that embed the API use these same method sets during linking.
-	scope := base[primary].Scope()
-	for _, name := range scope.Names() {
-		obj, ok := scope.Lookup(name).(*types.TypeName)
-		if !ok || !obj.Exported() {
-			continue
-		}
-		if n, ok := obj.Type().(*types.Named); ok && n.TypeParams().Len() == 0 && !types.IsInterface(n) && n.NumMethods() > 0 {
-			first.prog.MethodSets.MethodSet(n)
-		}
-	}
+func LinkedGuests(paths []string, load func(string) ([]byte, error), model abi.Model) (func(map[string][]byte) (*ssa.Package, error), error) {
+	// Decode only the declarations the source imports. Preparing a host does
+	// not need a speculative package graph or any SSA method sets.
 	var previous []string
 	var checked map[string]*types.Package
 	var positions []*token.File
@@ -95,30 +85,18 @@ func LinkedGuests(primary string, paths []string, load func(string) ([]byte, err
 		}
 		slices.Sort(imports)
 		imports = slices.Compact(imports)
-		// Keep the prepared primary package for its first actual importer.
-		// An import-free program must not evict these declarations.
-		var i *importer
-		var initial map[string]*types.Package
-		if first != nil && slices.Contains(imports, primary) {
-			i, initial = first, base
-			first, base = nil, nil
-		} else {
-			i = newImporter(nil)
-			i.model = model
-		}
+		i := newImporter(nil)
+		i.model = model
 		if checked == nil || !slices.Equal(previous, imports) {
 			exports := make(map[string][]byte, len(imports))
 			for _, path := range imports {
-				if initial != nil && path == primary {
-					continue
-				}
 				data, err := load(path)
 				if err != nil {
 					return nil, err
 				}
 				exports[path] = data
 			}
-			pkgs, err := ReadExportPackages(i.prog.Fset, exports, initial)
+			pkgs, err := ReadExportPackages(i.prog.Fset, exports, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -137,9 +115,7 @@ func LinkedGuests(primary string, paths []string, load func(string) ([]byte, err
 				i.register(dependency{pkg: checked[path]}, true)
 			}
 		}
-		if _, err := i.source("runtime", map[string][]byte{"panic.go": []byte(panicImports)}, true, true); err != nil {
-			return nil, err
-		}
+		i.register(dependency{pkg: panicDeclarations()}, true)
 		return i.root(files, false)
 	}, nil
 }

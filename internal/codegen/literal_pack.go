@@ -2,6 +2,8 @@ package codegen
 
 import (
 	"encoding/binary"
+	"runtime"
+	"unsafe"
 
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 )
@@ -9,6 +11,11 @@ import (
 // The compressor visits overlapping windows at almost every byte. Read by
 // index so the self-hosted compiler doesn't allocate a subslice per window.
 func literalWord(src []byte, i int) uint32 {
+	// WebAssembly permits unaligned little-endian loads. Every caller
+	// has already established that this four-byte window fits.
+	if runtime.GOARCH == "wasm" {
+		return *(*uint32)(unsafe.Pointer(&src[i]))
+	}
 	return uint32(src[i]) | uint32(src[i+1])<<8 | uint32(src[i+2])<<16 | uint32(src[i+3])<<24
 }
 
@@ -44,19 +51,28 @@ func packLiterals(src []byte) []byte {
 		bits--
 	}
 	positions := make([]int, 4<<bits)
-	var out []byte
+	out := make([]byte, 0, len(src)/2)
 	anchor, at := 0, 0
 	for at+4 <= len(src) {
 		word := literalWord(src, at)
 		h := int((word*2654435761)>>(32-bits)) * 4
 		prev, n := -1, 0
+		limit := min(1<<20, len(src)-at)
 		for i := 0; i < 4; i++ {
 			candidate := positions[h+i] - 1
-			if candidate < 0 || literalWord(src, candidate) != word {
+			if candidate < 0 {
+				break
+			}
+			if (n >= 4 && src[candidate+n] != src[at+n]) || literalWord(src, candidate) != word {
 				continue
 			}
 			length := 4
-			for length < min(1<<20, len(src)-at) && src[candidate+length] == src[at+length] {
+			if runtime.GOARCH == "wasm" {
+				for length+8 <= limit && *(*uint64)(unsafe.Pointer(&src[candidate+length])) == *(*uint64)(unsafe.Pointer(&src[at+length])) {
+					length += 8
+				}
+			}
+			for length < limit && src[candidate+length] == src[at+length] {
 				length++
 			}
 			if at-candidate > 65535 && length < 12 {
@@ -64,6 +80,9 @@ func packLiterals(src []byte) []byte {
 			}
 			if length > n {
 				prev, n = candidate, length
+				if n == limit {
+					break
+				}
 			}
 		}
 		insertLiteralPosition(positions, h, at)

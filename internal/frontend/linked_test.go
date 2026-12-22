@@ -12,20 +12,20 @@ func TestLinkedGuestImports(t *testing.T) {
 	data := exportedGraph(t)
 	const a, b = "example.org/a", "example.org/b"
 	var loaded []string
-	build, err := LinkedGuests(a, []string{a, b, "example.org/unrelated"}, func(path string) ([]byte, error) {
+	build, err := LinkedGuests([]string{a, b, "example.org/unrelated"}, func(path string) ([]byte, error) {
 		loaded = append(loaded, path)
 		return data[path], nil
 	}, abi.Model{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(loaded, []string{a}) {
+	if len(loaded) != 0 {
 		t.Fatalf("prepared %v", loaded)
 	}
 	if _, err := build(source("package main; func main() {}")); err != nil {
 		t.Fatal(err)
 	}
-	// An import-free warm-up must not discard the prepared package.
+	// An import-free build and full-frontend fallbacks need no host exports.
 	for _, fallback := range []string{
 		"package p; import _ \"runtime\"",
 		"package p; import _ \"example.org/extra\"",
@@ -39,6 +39,9 @@ func TestLinkedGuestImports(t *testing.T) {
 import "example.org/a"
 func Value() int32 { return a.Current.Read() }
 `
+	if len(loaded) != 0 {
+		t.Fatalf("unused exports loaded: %v", loaded)
+	}
 	first, err := build(source(guest))
 	if err != nil {
 		t.Fatal(err)
@@ -81,16 +84,13 @@ func TestLinkedRuntimeDeclarations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decls, err := BuildRuntime(source(panicImports))
-	if err != nil {
-		t.Fatal(err)
-	}
+	decls := panicDeclarations()
 	if !slices.IsSorted(SharedPanicFunctions) {
 		t.Fatal("runtime functions must be sorted")
 	}
 	for _, name := range SharedPanicFunctions {
 		actual := real.Scope().Lookup(name)
-		stub := decls.Pkg.Scope().Lookup(name)
+		stub := decls.Scope().Lookup(name)
 		if actual == nil || stub == nil || !types.Identical(actual.Type(), stub.Type()) {
 			t.Errorf("runtime signature mismatch for %s: %v, %v", name, actual, stub)
 		}

@@ -53,10 +53,20 @@ export async function instantiateHost(input, { javascript = false } = {}) {
   if (requiresJS) {
     // Package initialization is synchronous. Let exec capture this instance
     // before main, even if several hosts share a Window or Worker.
+    // The Go compiler usually needs only a few names from the host.
+    // Keep the original ABI ordinals and build the index only on first use.
+    let slots
+    function symbolIndex(name) {
+      if (!slots) {
+        slots = new Map()
+        contract.symbols.forEach((symbol, i) => slots.set(symbol, i))
+      }
+      return slots.get(name)
+    }
     const key = Symbol.for('go2wasm.host')
     const previous = Object.getOwnPropertyDescriptor(globalThis, key)
     Object.defineProperty(globalThis, key, {
-      configurable: true, value: {exports: instance.exports, module, contract}
+      configurable: true, value: {exports: instance.exports, module, contract, symbolIndex}
     })
     try {
       instance.exports.__go2wasm_start()

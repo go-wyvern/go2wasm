@@ -9721,8 +9721,9 @@ func (w *monoGraph) addEdge(dst, src, weight int, pos token.Pos, typ Type) {
 
 // named.go
 type Named struct {
-	check *Checker
-	obj   *TypeName
+	methodNames map[string]int
+	check       *Checker
+	obj         *TypeName
 
 	allowNilRHS        bool
 	allowNilUnderlying bool
@@ -10013,9 +10014,23 @@ func (t *Named) AddMethod(m *Func) {
 	t.unpack()
 	if t.methodIndex(m.name, false) < 0 {
 		t.methods = append(t.methods, m)
+		if t.methodNames != nil {
+			t.methodNames[m.name] = len(t.methods) - 1
+		} else if len(t.methods) >= 16 {
+			t.methodNames = make(map[string]int, len(t.methods))
+			for i, method := range t.methods {
+				t.methodNames[method.name] = i
+			}
+		}
 	}
 }
 func (t *Named) methodIndex(name string, foldCase bool) int {
+	if t.methodNames != nil && !foldCase && name != "_" {
+		if i, ok := t.methodNames[name]; ok {
+			return i
+		}
+		return -1
+	}
 	if name == "_" {
 		return -1
 	}

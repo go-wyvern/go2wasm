@@ -291,6 +291,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 	e.prepareUnwind(fn)
 	if e.suspends[fn] {
 		e.live = e.savedLocals(fn)
+		e.shareBlockLocals(fn)
 	}
 	if e.guest {
 		// A host may wrap a script callback in its own closure. Associate
@@ -400,7 +401,11 @@ func (e *emitter) addRoot(id int, t types.Type) {
 }
 
 func (e *emitter) local(op byte, id int) {
-	e.Code.Op(op)
+	if uint(id) < 128 {
+		e.Code = append(e.Code, op, byte(id))
+		return
+	}
+	e.Code = append(e.Code, op)
 	e.Code.Index(id)
 }
 

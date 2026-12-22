@@ -81,11 +81,11 @@ func (p *program) globalSymbol(g *ssa.Global) string {
 }
 
 func (p *program) callbackSlot(pkg *types.Package, name string) (int, bool) {
-	symbols := p.hostCallbacks
 	if len(p.sharedPaths) == 0 {
-		symbols = p.publicSymbols(pkg)
+		i, ok := slices.BinarySearch(p.publicSymbols(pkg), name)
+		return i + 1, ok
 	}
-	i, ok := slices.BinarySearch(symbols, name)
+	i, ok := p.symbolIndex(name)
 	return i + 1, ok
 }
 
@@ -120,4 +120,11 @@ func (p *program) sharedSuspend(name string) (bool, bool) {
 	}
 	v, ok := p.sharedSuspends[name]
 	return v, ok
+}
+
+func (p *program) symbolIndex(name string) (int, bool) {
+	if p.lookupSymbol != nil {
+		return p.lookupSymbol(name)
+	}
+	return slices.BinarySearch(p.hostCallbacks, name)
 }

@@ -524,6 +524,11 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 	if e.wantMethods {
 		methodKey.WriteString("callable:")
 	}
+	// A run of promoted methods often refers to one host type.
+	// Reuse the decimal prefix and append the ordinal without a temporary string.
+	var prefix string
+	var lastInfo int
+	var digits [24]byte
 	fullSignatures := make([]*types.Signature, len(methods))
 	methodSources := make([]reflectionCopy, len(methods))
 	for i, sel := range methods {
@@ -542,10 +547,12 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 							// Its exact source and method identity determine every
 							// immutable field; avoid reconstructing unused types.
 							methodSources[i] = source
-							methodKey.WriteString("@host:")
-							methodKey.WriteString(strconv.Itoa(source.sourceInfo))
-							methodKey.WriteByte('/')
-							methodKey.WriteString(strconv.Itoa(source.sourceIndex))
+							if prefix == "" || lastInfo != source.sourceInfo {
+								lastInfo = source.sourceInfo
+								prefix = "@host:" + strconv.Itoa(lastInfo) + "/"
+							}
+							methodKey.WriteString(prefix)
+							methodKey.Write(strconv.AppendInt(digits[:0], int64(source.sourceIndex), 10))
 							methodKey.WriteByte(';')
 							continue
 						}
