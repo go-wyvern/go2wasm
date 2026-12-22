@@ -29,7 +29,7 @@
         <a href="{{ home }}"{% if file == '' %} aria-current="page"{% endif %}>{% if zh %}概览{% else %}Overview{% endif %}</a>
         <a href="{{ home }}showcase.html"{% if file == 'showcase.html' %} aria-current="page"{% endif %}>{% if zh %}在线示例{% else %}Demos{% endif %}</a>
         <a href="{{ home }}document.html"{% unless file == '' or file == 'showcase.html' %} aria-current="page"{% endunless %}>{% if zh %}文档{% else %}Document{% endif %}</a>
-        <a id="benchmark" href="/go2wasm-bench/games.html?lang={% if zh %}zh{% else %}en{% endif %}">{% if zh %}性能对比{% else %}Benchmark{% endif %}<svg class="icon ext" aria-hidden="true"><use href="#external"/></svg></a>
+        <a id="benchmark" href="https://go-wyvern.github.io/go2wasm-bench/{% if zh %}?lang=zh{% endif %}">{% if zh %}性能对比{% else %}Benchmark{% endif %}<svg class="icon ext" aria-hidden="true"><use href="#external"/></svg></a>
       </nav>
       <div class="tools">
         <a class="language" href="{{ other }}{{ file }}" lang="{% if zh %}en{% else %}zh-CN{% endif %}"><svg class="icon" aria-hidden="true"><use href="#globe"/></svg>{% if zh %}English{% else %}中文{% endif %}</a>
