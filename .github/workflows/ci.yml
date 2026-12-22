@@ -43,9 +43,9 @@ jobs:
           fail_ci_if_error: false
 
   benchmark:
-    uses: go-wyvern/go2wasm-bench/.github/workflows/benchmark.yml@3395cead3a9f8ba86fea1e6e7a0d148438ce9d0d
+    uses: go-wyvern/go2wasm-bench/.github/workflows/benchmark.yml@daeaa7932d0a4fe21533bc4f639eebb6d37bfb8d
     with:
-      revision: &bench_revision 3395cead3a9f8ba86fea1e6e7a0d148438ce9d0d
+      revision: &bench_revision daeaa7932d0a4fe21533bc4f639eebb6d37bfb8d
 
   results:
     needs: benchmark

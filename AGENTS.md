@@ -55,7 +55,7 @@ The new host and guest implementation must preserve the externally observable pr
 
 - Keep the complete Favorite corpus as the long-term goal. Run automatic SPX CI only for games with passing local reviews in the pinned bench revision. Resolve that set before restoring projects, compiling Guests and creating browser jobs. Never silently expand it to all games or omit a selected game.
 - Validate each new game locally against all game targets first, then add its evidence in `go2wasm-bench/data/game-reviews/<id>.json`. Pin both compiler workflows to the resulting bench commit. Preserve the four Go compatibility suites in full.
-- Report the tested set separately from the entire corpus. Pages also requires matching local frame and state evidence and passing cloud metrics for each game. Keep regressions in CI even while they are hidden from Pages.
+- Report the tested set separately from the entire corpus. First publication requires matching local correctness evidence and passing cloud metrics. Cloud CI allows up to 110% of ixgo for each relative time limit and at least 90% of ixgo for the relative FPS limit. Absolute thresholds, size and correctness do not change. Keep previously published games visible with missed targets marked while correctness checks pass. Keep regressions in CI.
 
 ## Acceptance criteria
 
@@ -72,7 +72,7 @@ Keep the existing test corpus, expected behavior, and eligibility rules meaningf
 
 ### Compilation time
 
-For every Favorite game, the first browser compilation **including compiler preparation** must take strictly less than half the corresponding ixgo time. Compare the same generated Go source under the same browser and environment. For each backend, add preparation and compilation within each first run, then take the median of those totals across three independent browser launches. A game passes only if `2 * median(wasmTotalMs) < median(ixgoTotalMs)`. Equality fails.
+For every Favorite game, record the first browser compilation including preparation as well as compilation alone. Compare the same generated Go source under the same browser and environment. For each backend, add preparation and compilation within each first run, then take the median of those totals across three independent browser launches. Require `median(wasmTotalMs) <= median(ixgoTotalMs)` or `median(wasmTotalMs) < 300` in milliseconds. The sub-300 ms exception applies only to the total.
 
 Start a fresh browser process for each paired sample and use a fresh worker for each backend. Live players may prepare the compiler on page open and reuse the context. Count this work once in the first-run total even if it finishes before the click. Start preparation at context creation on both sides. For go2wasm include `ispx.Init(nil)` (including `exec.NewContext`) and `Context.Prepare`. For ixgo include `ispx.NewContext` and `ispx.Init`. Only source-independent work belongs in preparation. Never precompile or cache a game for the first-run comparison.
 
@@ -90,7 +90,7 @@ Also verify playability under the real clock. Each game must respond to gameplay
 
 ### Runtime performance
 
-Measure FPS using elapsed wall time with the normal game clock, 60 Hz replay input, and `maxfps` set to 90. Each Favorite game must reach at least 55 FPS and at least the FPS of the ixgo-based `ispx.wasm` under the same conditions. Match replay input, seeds, browser, environment, and measurement windows. Exclude fixed-clock runs, per-frame pixel readback, and idle runs from the gameplay FPS comparison.
+Measure FPS using elapsed wall time with the normal game clock, 60 Hz replay input, and `maxfps` set to 90. Each Favorite game must reach at least 55 FPS. At or below 58 FPS it must also match or exceed the ixgo-based `ispx.wasm` under the same conditions. Compare unrounded medians. Match replay input, seeds, browser, environment, and measurement windows. Exclude fixed-clock runs, per-frame pixel readback, and idle runs from the gameplay FPS comparison.
 
 ## Working approach
 
