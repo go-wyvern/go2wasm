@@ -60,6 +60,12 @@ func (b *Buf) Copy() { b.Op(0xfc, 10, 0, 0) }
 // Fill emits memory.fill for memory zero.
 func (b *Buf) Fill() { b.Op(0xfc, 11, 0) }
 
+// TableInit copies from passive element segment zero to the shared table.
+func (b *Buf) TableInit() { b.Op(0xfc, 12, 0, 0) }
+
+// TableFill overwrites a range of the shared table.
+func (b *Buf) TableFill() { b.Op(0xfc, 17, 0) }
+
 func (b *Buf) vector(v []byte) {
 	b.Index(len(v))
 	b.Op(v...)
@@ -211,9 +217,12 @@ func Encode(m Module) []byte {
 		mod.section(8, start)
 	}
 	if len(m.Declared) > 0 {
-		// One declarative segment permits ref.func without touching any
-		// table slot until a guest explicitly registers its functions.
+		// A guest installs a passive segment after its host assigns a
+		// contiguous range. Other modules only need ref.func declarations.
 		elements := Buf{1, 3, 0}
+		if m.ImportFrom != "" {
+			elements[1] = 1
+		}
 		elements.Index(len(m.Declared))
 		for _, index := range m.Declared {
 			elements.Index(index)

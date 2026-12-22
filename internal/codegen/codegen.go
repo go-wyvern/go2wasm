@@ -25,6 +25,7 @@ type program struct {
 	wallClock   bool
 	clockImport int // system clock import index plus one
 
+	guestEnter, guestPanic    int // private helpers shared by larger guests
 	smallFrames               int // first fixed-size shadow frame helper in a linked host
 	invokeAdapters            map[string]int
 	smallBoxes                map[*types.Basic]int
@@ -442,6 +443,7 @@ func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 	}
 	if p.guest {
 		wasm.CompactImports(&m)
+		wasm.ShareBodies(&m)
 	}
 	p.compactSymbols(&m, contract)
 	if p.guest || contract.Kind == linker.Host {
@@ -615,6 +617,9 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 			e.Code.Op(wasm.End)
 			m.Functions = append(m.Functions, e.Function)
 		}
+	}
+	if p.guest && len(funcs) >= 8 {
+		p.addGuestHelpers(m)
 	}
 	funcs = p.prepareTrace(funcs)
 	if p.reflection != nil {

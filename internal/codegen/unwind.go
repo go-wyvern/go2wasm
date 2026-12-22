@@ -274,6 +274,16 @@ func (e *emitter) propagate() {
 		e.rememberFault()
 	}
 	e.leaveFrame()
+	if e.guestPanic != 0 && (e.drainExit == nil || e.Export == "") {
+		e.Code.Op(wasm.Call)
+		e.Code.Index(e.guestPanic)
+	} else {
+		e.checkUnhandled()
+	}
+	e.zeroReturn()
+}
+
+func (e *emitter) checkUnhandled() {
 	e.word(runtime.Handlers)
 	e.Code.Op(wasm.I32Eqz, wasm.If, wasm.Empty)
 	e.word(runtime.Pending)
@@ -281,7 +291,6 @@ func (e *emitter) propagate() {
 	e.Code.Op(wasm.I32Ne, wasm.If, wasm.Empty, wasm.Unreachable, wasm.End)
 	e.drainGoexit()
 	e.Code.Op(wasm.End)
-	e.zeroReturn()
 }
 
 // A new panic supersedes any earlier one that reached this same frame.
@@ -341,19 +350,34 @@ func (e *emitter) emitFaultExits(body int) error {
 	}
 	// The first guard targets the innermost block. Wrap the dispatch
 	// loop (including its suspension exit) only in labels actually used.
-	n := 2 * len(e.faultExits)
+	// Each guard still constructs its own panic. All paths share the
+	// same frame cleanup and propagation, just outside the final label.
+	labels := len(e.faultExits)
+	if labels > 1 {
+		labels++
+	}
+	n := 2 * labels
 	e.Code = append(e.Code, make([]byte, n)...)
 	copy(e.Code[body+n:], e.Code[body:])
-	for i, code := range e.faultExits {
+	for i := range labels {
 		e.Code[body+2*i], e.Code[body+2*i+1] = wasm.Block, wasm.Empty
+	}
+	for i, code := range e.faultExits {
 		e.Code.Op(wasm.End)
 		if code != 0 {
 			if err := e.makePanic(nil, code); err != nil {
 				return err
 			}
 		}
-		e.propagate()
+		if remaining := len(e.faultExits) - 1 - i; remaining > 0 {
+			e.Code.Op(wasm.Br)
+			e.Code.Index(remaining)
+		}
 	}
+	if len(e.faultExits) > 1 {
+		e.Code.Op(wasm.End)
+	}
+	e.propagate()
 	return nil
 }
 

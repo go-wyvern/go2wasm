@@ -99,26 +99,10 @@ func (e *emitter) subString(x *ssa.Slice) error {
 // A string and a byte slice start with identical data and length words.
 // Only reuse those words if no use can observe capacity, nilness, a pointer
 // identity or a change to the source bytes.
-func borrowBytes(x *ssa.Convert, tail []ssa.Instruction) bool {
+func (e *emitter) borrowBytes(x *ssa.Convert, tail []ssa.Instruction) bool {
 	if isString(x.X.Type()) && byteSlice(x.Type()) {
-		// The input is immutable. An index address must only feed loads,
-		// even if the range loop keeps it alive across multiple blocks.
-		for _, ref := range *x.Referrers() {
-			switch u := ref.(type) {
-			case *ssa.IndexAddr:
-				if !readOnlyAfter(u, nil) {
-					return false
-				}
-			case *ssa.Call:
-				b, ok := u.Call.Value.(*ssa.Builtin)
-				if !ok || b.Name() != "len" {
-					return false
-				}
-			default:
-				return false
-			}
-		}
-		return true
+		budget := 48
+		return e.readOnlyBytes(x, &budget)
 	}
 	if !isString(x.Type()) || !byteSlice(x.X.Type()) || len(*x.Referrers()) != 1 || len(tail) == 0 {
 		return false
@@ -194,4 +178,51 @@ func (e *emitter) stringConvert(v ssa.Value, target types.Type) error {
 	}
 	e.helper("runeString")
 	return nil
+}
+
+// A borrowed string header has no capacity field. Follow only direct
+// in-module calls that cannot inspect capacity, retain or modify the view.
+// Bound the work even for recursive functions.
+func (e *emitter) readOnlyBytes(v ssa.Value, budget *int) bool {
+	if v.Referrers() == nil {
+		return false
+	}
+	for _, ref := range *v.Referrers() {
+		*budget--
+		if *budget < 0 {
+			return false
+		}
+		switch u := ref.(type) {
+		case *ssa.IndexAddr:
+			if !readOnlyAfter(u, nil) {
+				return false
+			}
+		case *ssa.Convert:
+			if !isString(u.Type()) {
+				return false
+			}
+		case *ssa.Call:
+			if b, ok := u.Call.Value.(*ssa.Builtin); ok {
+				if b.Name() != "len" {
+					return false
+				}
+				continue
+			}
+			fn, ok := u.Call.Value.(*ssa.Function)
+			if !ok || len(fn.Blocks) == 0 || len(fn.Params) != len(u.Call.Args) || e.suspends[fn] {
+				return false
+			}
+			if id, ok := e.indices[fn]; !ok || id < len(e.module.Imports) {
+				return false
+			}
+			for i, arg := range u.Call.Args {
+				if arg == v && !e.readOnlyBytes(fn.Params[i], budget) {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }

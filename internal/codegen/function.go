@@ -61,7 +61,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 		}
 	}
 	e.findInlineScalars(fn)
-	if e.guest {
+	if e.guest && e.guestEnter == 0 {
 		// A JavaScript caller may still hold an export or table reference after close.
 		e.Code.Op(wasm.GlobalGet, dataBase)
 		e.helper("nonnull")
@@ -101,7 +101,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 	for _, block := range fn.Blocks {
 		for i := 0; i < len(block.Instrs); i++ {
 			inst := block.Instrs[i]
-			if x, ok := inst.(*ssa.Convert); ok && borrowBytes(x, block.Instrs[i+1:]) {
+			if x, ok := inst.(*ssa.Convert); ok && e.borrowBytes(x, block.Instrs[i+1:]) {
 				if e.byteViews == nil {
 					e.byteViews = make(map[*ssa.Convert]bool)
 				}
@@ -297,12 +297,13 @@ func (e *emitter) function(fn *ssa.Function) error {
 		// A host may wrap a script callback in its own closure. Associate
 		// registrations with the calling guest, independent of code ownership.
 		e.caller = e.scratch()
-		e.i32(runtime.Owner)
-		e.Code.Mem(wasm.I32Load, 2, 0)
+		if e.guestEnter != 0 {
+			e.Code.Op(wasm.Call)
+			e.Code.Index(e.guestEnter)
+		} else {
+			e.switchOwner()
+		}
 		e.local(wasm.LocalSet, e.caller)
-		e.i32(runtime.Owner)
-		e.Code.Op(wasm.GlobalGet, dataBase)
-		e.Code.Mem(wasm.I32Store, 2, 0)
 	}
 	size := len(e.roots) * 4
 	if !leaf && e.trace != nil && e.trace.entries[fn] != 0 {

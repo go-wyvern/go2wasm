@@ -389,9 +389,12 @@ func collect() {
 	if roots < heapStatic || roots > base {
 		trap()
 	}
-	// Stay within the existing one-word-per-block scratch reservation.
+	// The collector owns the unused tail while the mutator is stopped.
+	// Use committed slack for the dense owner index and mark bitmap, never
+	// grow memory for them. The per-block index always fits on a tight heap.
 	count := load(heapCount)
-	dense := count >= 256 && (top-base+ownerSpan-1)/ownerSpan <= count
+	limit := pages() * heapPage
+	dense := count >= 256 && (top-base+ownerSpan-1)/ownerSpan <= (limit-top)/4
 	var marks uint32
 	if dense {
 		index, boundary := top, base
@@ -410,7 +413,7 @@ func collect() {
 		// Sweep just the marked headers. Profiling needs each dead footer,
 		// and finalizers can mark additional objects after the main trace.
 		words := (top - base + 255) / 256
-		if index+4*words <= top+4*count && load(heapLive) < count/4 && load(profileBase) == 0 && load(finalizerHead) == 0 {
+		if index+4*words <= limit && load(heapLive) < count/4 && load(profileBase) == 0 && load(finalizerHead) == 0 {
 			marks = index
 			zero(marks, 4*words)
 		}

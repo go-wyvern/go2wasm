@@ -302,11 +302,21 @@ func (p *program) start(m *wasm.Module, end int, memory bool) error {
 			e.Code.Mem(wasm.I32Store, 2, 0)
 		}
 	}
-	for i, id := range m.Declared {
-		e.tableIndex(i + 1)
-		e.Code.Op(wasm.RefFunc)
-		e.Code.Index(id)
-		e.Code.Op(wasm.TableSet, 0)
+	// A guest owns one generation of a contiguous group. The link-time
+	// slot limit keeps the full range in that group. Validate the generation
+	// once, then install the passive element segment in declaration order.
+	if p.guest && len(m.Declared) > 0 {
+		e.tableIndex(1)
+		e.i32(0)
+		e.i32(len(m.Declared))
+		e.Code.TableInit()
+	} else {
+		for i, id := range m.Declared {
+			e.tableIndex(i + 1)
+			e.Code.Op(wasm.RefFunc)
+			e.Code.Index(id)
+			e.Code.Op(wasm.TableSet, 0)
+		}
 	}
 	for _, init := range p.inits {
 		id := p.indices[init]
@@ -346,9 +356,11 @@ func (p *program) start(m *wasm.Module, end int, memory bool) error {
 		close := emitter{program: p}
 		close.Export = linker.Close
 		close.Code.Op(wasm.GlobalGet, dataBase, wasm.I32Eqz, wasm.If, wasm.Empty, wasm.Return, wasm.End)
-		for i := range m.Declared {
-			close.tableIndex(i + 1)
-			close.Code.Op(wasm.RefNull, wasm.FuncRef, wasm.TableSet, 0)
+		if len(m.Declared) > 0 {
+			close.tableIndex(1)
+			close.Code.Op(wasm.RefNull, wasm.FuncRef)
+			close.i32(len(m.Declared))
+			close.Code.TableFill()
 		}
 		close.Code.Op(wasm.GlobalGet, tableBase)
 		close.helper("detach")
@@ -546,4 +558,32 @@ func (e *emitter) consoleAddress() {
 	e.Code.Op(wasm.Else)
 	e.address(e.consoleAddr)
 	e.Code.Op(wasm.End)
+}
+
+// switchOwner leaves the previous owner on the operand stack.
+func (e *emitter) switchOwner() {
+	e.word(runtime.Owner)
+	e.i32(runtime.Owner)
+	e.Code.Op(wasm.GlobalGet, dataBase)
+	e.Code.Mem(wasm.I32Store, 2, 0)
+}
+
+// Share the stale-reference guard, owner switch and last-handler check
+// without exporting helpers or changing the host ABI.
+func (p *program) addGuestHelpers(m *wasm.Module) {
+	p.guestEnter = len(m.Imports) + len(m.Functions)
+	enter := emitter{program: p}
+	enter.Results = []byte{wasm.I32}
+	enter.Code.Op(wasm.GlobalGet, dataBase)
+	enter.helper("nonnull")
+	enter.Code.Op(wasm.Drop)
+	enter.switchOwner()
+	enter.Code.Op(wasm.End)
+	m.Functions = append(m.Functions, enter.Function)
+
+	p.guestPanic = len(m.Imports) + len(m.Functions)
+	check := emitter{program: p}
+	check.checkUnhandled()
+	check.Code.Op(wasm.End)
+	m.Functions = append(m.Functions, check.Function)
 }

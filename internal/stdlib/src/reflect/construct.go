@@ -63,20 +63,13 @@ func canonicalFunc(t *rtype) *rtype {
 	if t == nil || t.kind != Func {
 		return t
 	}
-	var previous *rtype
+	// Only the head and the heap-allocated prefix are scanned by GC.
+	// Moving a static descriptor to the front could make its unscanned
+	// next field the only reference to all constructed types.
 	for u := knownTypes; u != nil; u = u.next {
 		if u.kind == Func && sameType(t, u) {
-			// Repeated method calls revisit only a few signatures. Keep
-			// their existing records near the head without adding a cache
-			// that would retain another module's type metadata.
-			if previous != nil {
-				previous.next = u.next
-				u.next = knownTypes
-				knownTypes = u
-			}
 			return u
 		}
-		previous = u
 	}
 	copy := *t
 	copy.next = nil

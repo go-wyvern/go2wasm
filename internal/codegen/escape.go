@@ -91,6 +91,23 @@ func confinedSnapshot(v ssa.Value, budget *int, seen map[ssa.Value]bool) bool {
 			if _, ok := v.Type().Underlying().(*types.Slice); !ok {
 				return false
 			}
+		case *ssa.Convert:
+			// The caller keeps a parameter alive for the whole call. For
+			// a local header, however, dropRoot clears its frame slot at
+			// the last use. Only allow a materialized string here, never a
+			// borrowed string view that could still be reading that slot.
+			if !byteSlice(v.Type()) || !isString(x.Type()) {
+				return false
+			}
+			if _, param := v.(*ssa.Parameter); !param {
+				if len(*x.Referrers()) != 1 {
+					return false
+				}
+				call, ok := (*x.Referrers())[0].(*ssa.Call)
+				if !ok || call.Call.StaticCallee() == nil {
+					return false
+				}
+			}
 		case *ssa.BinOp:
 			if x.Op != token.EQL && x.Op != token.NEQ {
 				return false

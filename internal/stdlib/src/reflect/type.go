@@ -451,11 +451,18 @@ func methodReceiver(v Value, path unsafe.Pointer) Value {
 	return Value{typ: t, ptr: clone(p, t.size)}
 }
 func (t *rtype) MethodByName(name string) (Method, bool) {
-	for i := 0; i < t.NumMethod(); i++ {
-		m := t.Method(i)
-		if m.Name == name {
-			return m, true
+	// Construct the receiver adapter and canonical signature only for the
+	// matching method. Index counts the visible methods, as in Method.
+	i := 0
+	for j := range t.methods {
+		m := &t.methods[j]
+		if m.pkg != "" && t.kind != Interface {
+			continue
 		}
+		if m.name == name {
+			return t.Method(i), true
+		}
+		i++
 	}
 	return Method{}, false
 }

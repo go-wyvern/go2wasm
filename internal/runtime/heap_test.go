@@ -657,3 +657,26 @@ func TestOwnerSpanBoundaries(t *testing.T) {
 		}
 	}
 }
+
+// A few wide blocks can make the owner index larger than the minimum
+// scratch reservation. Reuse already committed pages without growing.
+func TestHeapCommittedIndexSpace(t *testing.T) {
+	testHeap(t, 32)
+	store(heapBudget, heapMax)
+	var last uint32
+	for i := 0; i < 512; i++ {
+		last = alloc(512)
+	}
+	store(last, 42)
+	store(heapStatic, last+511)
+	store(heapShadow, heapStatic+4)
+	top := load(heapEnd)
+	if !heapEnsure(top + heapPage) {
+		t.Fatal("reserve")
+	}
+	before := pages()
+	collect()
+	if pages() != before || load(top)&1 == 0 || load(heapLive) != 1 || load(last) != 42 {
+		t.Fatalf("pages %d -> %d, index %d, survivors %d", before, pages(), load(top), load(heapLive))
+	}
+}
