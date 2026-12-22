@@ -139,7 +139,12 @@ func (e *emitter) slice(x *ssa.Slice) error {
 		}
 	}
 	e.i32(e.layout.Size(x.Type().Underlying().(*types.Slice).Elem()))
-	e.helper("subSlice")
+	if e.currentSnapshot != 0 {
+		e.tempAddress(-e.currentSnapshot)
+		e.helper("subSliceInto")
+	} else {
+		e.helper("subSlice")
+	}
 	return e.sliceFault(x)
 }
 
@@ -240,7 +245,12 @@ func (e *emitter) builtin(name string, args []ssa.Value) error {
 			}
 		}
 		e.i32(e.layout.Size(t.Elem()))
-		e.helper(name + "Slice")
+		if name == "append" && e.currentSnapshot != 0 {
+			e.tempAddress(-e.currentSnapshot)
+			e.helper("appendSliceInto")
+		} else {
+			e.helper(name + "Slice")
+		}
 		if name == "copy" {
 			e.widenInt()
 		}
@@ -335,7 +345,12 @@ func (e *emitter) unsafeView(name string, p, length ssa.Value) error {
 	e.local(wasm.LocalGet, n)
 	e.local(wasm.LocalGet, n)
 	e.i32(stride)
-	e.helper("subSlice")
+	if e.currentSnapshot != 0 && name == "Slice" {
+		e.tempAddress(-e.currentSnapshot)
+		e.helper("subSliceInto")
+	} else {
+		e.helper("subSlice")
+	}
 	return nil
 }
 
@@ -538,7 +553,7 @@ func appendSource(s *ssa.Slice, call *ssa.Call) bool {
 func (e *emitter) readsSlice(call *ssa.Call, arg ssa.Value, budget *int) bool {
 	c := &call.Call
 	if b, ok := c.Value.(*ssa.Builtin); ok {
-		return b.Name() == "len" || b.Name() == "cap"
+		return b.Name() == "len" || b.Name() == "cap" || b.Name() == "copy" || (b.Name() == "append" && len(c.Args) == 2 && c.Args[1] == arg && c.Args[0] != arg)
 	}
 	fn, ok := c.Value.(*ssa.Function)
 	if !ok || len(fn.Blocks) == 0 || e.suspends[fn] || len(fn.Params) != len(c.Args) {

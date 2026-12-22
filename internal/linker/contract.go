@@ -31,6 +31,10 @@ const (
 // Contract is the go2wasm.link custom section. Only hosts carry Go source
 // declarations. Guests need only the version and a fingerprint of the ABI.
 type Contract struct {
+	// A self-hosted compiler may consult the running module's manifest on demand.
+	LookupType    func(string) (Type, bool) `json:"-"`
+	LookupSuspend func(string) (bool, bool) `json:"-"`
+
 	Version          int                    `json:"version"`
 	Path             string                 `json:"path"`
 	Kind             string                 `json:"kind"`
@@ -50,6 +54,7 @@ type Contract struct {
 	TypeMetadata     int                    `json:"typeMetadata,omitempty"`
 	RuntimeFunctions []string               `json:"runtimeFunctions,omitempty"`
 	SymbolEncoding   int                    `json:"symbolEncoding,omitempty"`
+	TablesGZIP       []byte                 `json:"tablesGzip,omitempty"`
 }
 
 // Type points into the host's immutable type metadata in shared memory.
@@ -96,7 +101,7 @@ func NewHostPackages(path string, packages map[string][]byte, symbols []string) 
 }
 
 func (h Contract) Guest() Contract {
-	return Contract{Version: h.Version, Kind: Guest, Path: h.Path, ID: h.ID, Paths: h.Paths, Symbols: h.Symbols, Types: h.Types, ReflectCalls: h.ReflectCalls, Suspends: h.Suspends, TypeMetadata: h.TypeMetadata, RuntimeFunctions: h.RuntimeFunctions, SymbolEncoding: h.SymbolEncoding, ReflectFlags: h.ReflectFlags, GroupSize: h.GroupSize, GoIntBits: h.GoIntBits, MaxMemoryPages: h.MaxMemoryPages, WallClock: h.WallClock}
+	return Contract{LookupType: h.LookupType, LookupSuspend: h.LookupSuspend, Version: h.Version, Kind: Guest, Path: h.Path, ID: h.ID, Paths: h.Paths, Symbols: h.Symbols, Types: h.Types, ReflectCalls: h.ReflectCalls, Suspends: h.Suspends, TypeMetadata: h.TypeMetadata, RuntimeFunctions: h.RuntimeFunctions, SymbolEncoding: h.SymbolEncoding, ReflectFlags: h.ReflectFlags, GroupSize: h.GroupSize, GoIntBits: h.GoIntBits, MaxMemoryPages: h.MaxMemoryPages, WallClock: h.WallClock}
 }
 
 // WithReflection is the legacy spelling retained for ABI v4 contract readers.
@@ -240,33 +245,11 @@ func Read(module []byte, kind string) (Contract, error) {
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return Contract{}, fmt.Errorf("invalid %s contract: %w", kind, err)
 	}
-	if c.Kind != kind || c.Version != Version || c.Path == "" || c.ID == "" {
-		return Contract{}, fmt.Errorf("expected %s ABI v%d, found %q v%d", kind, Version, c.Kind, c.Version)
+	if err := c.Check(kind); err != nil {
+		return Contract{}, err
 	}
-	if c.GroupSize != contractGroupSize() {
-		return Contract{}, fmt.Errorf("incompatible %s callback group size: rebuild both modules with matching go2wasm_wide settings", kind)
-	}
-	if c.GoIntBits != 0 && c.GoIntBits != 64 {
-		return Contract{}, fmt.Errorf("invalid Go integer width %d", c.GoIntBits)
-	}
-	if c.MaxMemoryPages < 0 || c.MaxMemoryPages > wasm.MaxMemoryPages || c.MaxMemoryPages == wasm.LinkedMemoryPages {
-		return Contract{}, fmt.Errorf("invalid maximum memory pages %d", c.MaxMemoryPages)
-	}
-	if c.TypeMetadata < 0 || c.TypeMetadata > TypeMetadataAncestors {
-		return Contract{}, fmt.Errorf("unsupported type metadata version %d", c.TypeMetadata)
-	}
-	if c.SymbolEncoding < 0 || c.SymbolEncoding > 1 {
-		return Contract{}, fmt.Errorf("unsupported symbol encoding %d", c.SymbolEncoding)
-	}
-	runtimeNames := slices.Clone(c.RuntimeFunctions)
-	slices.Sort(runtimeNames)
-	if !slices.Equal(c.RuntimeFunctions, slices.Compact(runtimeNames)) {
-		return Contract{}, fmt.Errorf("invalid shared runtime function list")
-	}
-	for _, call := range c.ReflectCalls {
-		if call.Invoke < 0 || call.Adapter < 0 || call.Invoke >= runtime.TableSize-runtime.GroupSize || call.Adapter >= runtime.TableSize-runtime.GroupSize {
-			return Contract{}, fmt.Errorf("invalid host reflection callback handle")
-		}
+	if err := c.expandTables(); err != nil {
+		return Contract{}, fmt.Errorf("invalid %s link tables: %w", kind, err)
 	}
 	if kind == Host {
 		if len(c.Packages) != 0 {
@@ -279,4 +262,37 @@ func Read(module []byte, kind string) (Contract, error) {
 		}
 	}
 	return c, nil
+}
+
+// Check validates the ABI settings independently of the saved file fingerprint.
+func (c Contract) Check(kind string) error {
+	if c.Kind != kind || c.Version != Version || c.Path == "" || c.ID == "" {
+		return fmt.Errorf("expected %s ABI v%d, found %q v%d", kind, Version, c.Kind, c.Version)
+	}
+	if c.GroupSize != contractGroupSize() {
+		return fmt.Errorf("incompatible %s callback group size: rebuild both modules with matching go2wasm_wide settings", kind)
+	}
+	if c.GoIntBits != 0 && c.GoIntBits != 64 {
+		return fmt.Errorf("invalid Go integer width %d", c.GoIntBits)
+	}
+	if c.MaxMemoryPages < 0 || c.MaxMemoryPages > wasm.MaxMemoryPages || c.MaxMemoryPages == wasm.LinkedMemoryPages {
+		return fmt.Errorf("invalid maximum memory pages %d", c.MaxMemoryPages)
+	}
+	if c.TypeMetadata < 0 || c.TypeMetadata > TypeMetadataAncestors {
+		return fmt.Errorf("unsupported type metadata version %d", c.TypeMetadata)
+	}
+	if c.SymbolEncoding < 0 || c.SymbolEncoding > 1 {
+		return fmt.Errorf("unsupported symbol encoding %d", c.SymbolEncoding)
+	}
+	runtimeNames := slices.Clone(c.RuntimeFunctions)
+	slices.Sort(runtimeNames)
+	if !slices.Equal(c.RuntimeFunctions, slices.Compact(runtimeNames)) {
+		return fmt.Errorf("invalid shared runtime function list")
+	}
+	for _, call := range c.ReflectCalls {
+		if call.Invoke < 0 || call.Adapter < 0 || call.Invoke >= runtime.TableSize-runtime.GroupSize || call.Adapter >= runtime.TableSize-runtime.GroupSize {
+			return fmt.Errorf("invalid host reflection callback handle")
+		}
+	}
+	return nil
 }

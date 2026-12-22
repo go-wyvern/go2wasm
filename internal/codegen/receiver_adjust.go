@@ -20,6 +20,11 @@ const (
 	receiverAncestor = 1 << 17
 )
 
+type embeddedReceiver struct {
+	receiver types.Type
+	field    int
+}
+
 // Each method entry may carry a receiver path instead of a dedicated
 // promoted-method wrapper. The path keeps the complete concrete method set
 // while reusing the declaring method's callback slot.
@@ -39,7 +44,7 @@ func (e *emitter) receiverAdjustment(sel *types.Selection) (result int, err erro
 			e.receiverSelections[sel] = result
 		}
 	}()
-	if pkg, name := adapterSymbol(sel); name != "" && pkg != nil && e.sharedPackage(pkg.Path()) {
+	if pkg, _ := e.hostWrapper(sel); pkg != nil {
 		return 0, nil // the imported host wrapper already adjusts its receiver
 	}
 	fn := sel.Obj().(*types.Func)
@@ -49,6 +54,13 @@ func (e *emitter) receiverAdjustment(sel *types.Selection) (result int, err erro
 	if usesAncestor {
 		declared = ancestor.receiver
 		fieldPath = ancestor.fields
+		// A direct embedded field always has the same receiver path,
+		// independent of which promoted method was selected.
+		if len(fieldPath) == 1 {
+			if path := e.ancestorPaths[embeddedReceiver{sel.Recv(), fieldPath[0]}]; path != 0 {
+				return path, nil
+			}
+		}
 	}
 	if types.Identical(declared, sel.Recv()) {
 		return 0, nil
@@ -127,6 +139,12 @@ func (e *emitter) receiverAdjustment(sel *types.Selection) (result int, err erro
 	}
 	path := e.typeStorage(size)
 	e.receiverPaths[key.String()] = path
+	if usesAncestor && len(fieldPath) == 1 {
+		if e.ancestorPaths == nil {
+			e.ancestorPaths = make(map[embeddedReceiver]int)
+		}
+		e.ancestorPaths[embeddedReceiver{sel.Recv(), fieldPath[0]}] = path
+	}
 	flags := int(kind)
 	if usesAncestor {
 		flags |= receiverAncestor
@@ -177,7 +195,7 @@ func (e *emitter) receiverAdjustment(sel *types.Selection) (result int, err erro
 
 // adjustReceiver leaves an address or pointer. The final scalar load is
 // emitted by loadAdjustedReceiver for the method's actual Wasm parameter.
-func (e *emitter) adjustReceiver(value, path, adjusted int) {
+func (e *emitter) adjustReceiver(value, path, adjusted int, adapter bool) {
 	count, index, step := e.scratch(), e.scratch(), e.scratch()
 	e.local(wasm.LocalGet, value)
 	e.local(wasm.LocalSet, adjusted)
@@ -201,7 +219,7 @@ func (e *emitter) adjustReceiver(value, path, adjusted int) {
 	e.Code.Op(wasm.I32And, wasm.If, wasm.Empty)
 	e.local(wasm.LocalGet, adjusted)
 	e.Code.Op(wasm.I32Eqz)
-	e.guard(runtime.FaultNil)
+	e.receiverGuard(adapter, 4) // path, block, loop and step check
 	e.Code.Op(wasm.End)
 	e.local(wasm.LocalGet, adjusted)
 	e.local(wasm.LocalGet, step)
@@ -226,7 +244,7 @@ func (e *emitter) adjustReceiver(value, path, adjusted int) {
 	e.Code.Op(wasm.I32And, wasm.If, wasm.Empty)
 	e.local(wasm.LocalGet, adjusted)
 	e.Code.Op(wasm.I32Eqz)
-	e.guard(runtime.FaultNil)
+	e.receiverGuard(adapter, 2) // path and final nil check
 	e.Code.Op(wasm.End)
 }
 
@@ -268,4 +286,15 @@ func (e *emitter) loadAdjustedReceiver(kind byte, path, adjusted int) {
 	if kind == wasm.I32 {
 		e.Code.Op(wasm.End)
 	}
+}
+
+// An adapter has no Go frame. Its outer block handles all nil paths
+// by returning a flag so the caller can raise at the original call site.
+func (e *emitter) receiverGuard(adapter bool, depth int) {
+	if adapter {
+		e.Code.Op(wasm.BrIf)
+		e.Code.Index(depth)
+		return
+	}
+	e.guardAt(runtime.FaultNil, depth)
 }

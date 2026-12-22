@@ -60,11 +60,13 @@ func isChan(t types.Type) bool {
 // Aggregate SSA locals hold addresses of immutable snapshots.
 // Pointers, maps and channels denote shared mutable storage.
 func aggregate(t types.Type) bool {
-	switch t.Underlying().(type) {
+	switch u := t.Underlying().(type) {
 	case *types.Struct, *types.Array, *types.Slice, *types.Interface:
 		return true
+	case *types.Basic:
+		return u.Info()&(types.IsString|types.IsComplex) != 0
 	}
-	return isString(t) || isComplex(t)
+	return false
 }
 
 // Raw pointers, including SSA's internal defer stack, must stay rooted.
@@ -75,8 +77,13 @@ func isUnsafePointer(t types.Type) bool {
 }
 
 func reference(t types.Type) bool {
-	_, ptr := t.Underlying().(*types.Pointer)
-	return ptr || isMap(t) || isChan(t) || aggregate(t) || isUnsafePointer(t)
+	switch u := t.Underlying().(type) {
+	case *types.Pointer, *types.Map, *types.Chan, *types.Struct, *types.Array, *types.Slice, *types.Interface:
+		return true
+	case *types.Basic:
+		return u.Info()&(types.IsString|types.IsComplex) != 0 || u.Kind() == types.UnsafePointer
+	}
+	return false
 }
 
 func isFunc(t types.Type) bool {
@@ -383,6 +390,12 @@ func (e *emitter) read(t types.Type) error {
 			e.Code.Copy()
 			e.tempAddress(-e.currentSnapshot)
 			return nil
+		}
+		if _, ok := t.Underlying().(*types.Interface); ok {
+			if _, available := e.helpers["snapshotInterface"]; available {
+				e.helper("snapshotInterface")
+				return nil
+			}
 		}
 		e.i32(e.layout.Size(t))
 		e.helper("snapshot")

@@ -1,3 +1,30 @@
+// Keep the wire encoding private to the loader. The running compiler uses
+// these lookup tables lazily and expects the same view as an unpacked host.
+async function expandHostTables(contract) {
+  if (contract.tablesGzip === undefined) return
+  if (!contract.packages || contract.symbols || contract.types || contract.suspends) {
+    throw new Error('Unexpected packed host tables')
+  }
+  const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(contract.tablesGzip)
+    : Uint8Array.from(atob(contract.tablesGzip), c => c.charCodeAt(0))
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader()
+  const decoder = new TextDecoder('utf-8', {fatal: true})
+  let text = '', total = 0
+  for (;;) {
+    const {done, value} = await reader.read()
+    if (done) break
+    total += value.byteLength
+    if (total > 128 * 1024 * 1024) {
+      await reader.cancel()
+      throw new Error('Host link tables exceed size limit')
+    }
+    text += decoder.decode(value, {stream: true})
+  }
+  const {symbols, types, suspends} = JSON.parse(text + decoder.decode())
+  Object.assign(contract, {symbols, types, suspends})
+  delete contract.tablesGzip
+}
+
 // Instantiate one linked host in the current realm (Window or Worker).
 // Explicitly enabling syscall/js gives the host access to this realm's global
 // object. Initialize packages once, after its memory is available to imports.
@@ -17,12 +44,27 @@ export async function instantiateHost(input, { javascript = false } = {}) {
   let instance
   if (requiresJS) {
     if (javascript !== true) throw new Error('syscall/js requires javascript: true for trusted programs')
+    await expandHostTables(contract)
     imports['go2wasm.js'] = javascriptImports(() => instance.exports)
   }
   if (requiresRandom) imports['go2wasm.random'] = randomImports(() => instance.exports)
   if (requiresClock) imports['go2wasm.clock'] = clockImports()
   instance = await WebAssembly.instantiate(module, imports)
-  if (requiresJS || requiresRandom) instance.exports.__go2wasm_start()
+  if (requiresJS) {
+    // Package initialization is synchronous. Let exec capture this instance
+    // before main, even if several hosts share a Window or Worker.
+    const key = Symbol.for('go2wasm.host')
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key)
+    Object.defineProperty(globalThis, key, {
+      configurable: true, value: {exports: instance.exports, module, contract}
+    })
+    try {
+      instance.exports.__go2wasm_start()
+    } finally {
+      if (previous) Object.defineProperty(globalThis, key, previous)
+      else delete globalThis[key]
+    }
+  } else if (requiresRandom) instance.exports.__go2wasm_start()
   return instance
 }
 

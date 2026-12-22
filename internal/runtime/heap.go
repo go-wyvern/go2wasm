@@ -3,11 +3,7 @@
 package runtime
 
 func addCounter(addr, n uint32) {
-	old := load(addr)
-	store(addr, old+n)
-	if old+n < old {
-		store(addr+4, load(addr+4)+1)
-	}
+	store64(addr, load64(addr)+uint64(n))
 }
 
 func initHeap(staticEnd uint32) {
@@ -42,7 +38,16 @@ func heapEnsure(end uint32) bool {
 	}
 	need := (end + heapPage - 1) / heapPage
 	have := pages()
-	return need <= have || grow(need-have) >= 0
+	if need <= have {
+		return true
+	}
+	// Growing memory invalidates the embedder's views. On large heaps
+	// amortize small bumps over up to 1 MiB, with an exact-size retry
+	// for modules running against a tighter memory maximum.
+	if have >= 256 && need-have < 16 && have <= heapMax/heapPage-16 && grow(16) >= 0 {
+		return true
+	}
+	return grow(need-have) >= 0
 }
 
 // Each block has an aligned byte size (including this header) plus three flag
@@ -50,6 +55,72 @@ func heapEnsure(end uint32) bool {
 // A scratch index above heapEnd reserves one word per physical block. The
 // collector can always build its index, even when memory.grow has failed.
 func alloc(n uint32) uint32 {
+	// Small allocations can take an exact match or split a single free
+	// span in place. Both paths preserve class ordering. On a miss, use
+	// the bump cursor only when no free block can satisfy the request.
+	if n <= 64 && load(profileBase) == 0 {
+		size := (n + heapHeader + 7) &^ 7
+		if size < heapMinBlock {
+			size = heapMinBlock
+		}
+		budget := load(heapBudget)
+		if budget < size {
+			return allocSlow(n)
+		}
+		end := load(heapEnd)
+		count := load(heapCount) + 1
+		block := end
+		if size <= load(heapFreeLimit) {
+			block = load(heapFree)
+			if block == 0 {
+				return allocSlow(n)
+			}
+			span := load(block)
+			if span == size {
+				next := load(block + 4)
+				if next == 0 {
+					next = load(block + 8)
+				} else {
+					store(next+8, load(block+8))
+				}
+				store(heapFree, next)
+			} else if span >= size+heapMinBlock && load(block+4) == 0 && end+4*count <= pages()*heapPage {
+				rest := block + size
+				store64(rest, uint64(span-size))
+				store(rest+8, load(block+8))
+				store(heapFree, rest)
+				store(heapCount, count)
+			} else {
+				return allocSlow(n)
+			}
+		} else {
+			if end+size+4*count > pages()*heapPage {
+				return allocSlow(n)
+			}
+			store(heapEnd, end+size)
+			store(heapCount, count)
+		}
+		store(heapBudget, budget-size)
+		store(heapAllocated, load(heapAllocated)+size)
+		store64(heapTotal, load64(heapTotal)+uint64(size))
+		store64(heapMallocs, load64(heapMallocs)+1)
+		store(block, size|heapUsed)
+		store64(block+8, 0)
+		if size >= 24 {
+			store64(block+16, 0)
+			if size >= 32 {
+				store64(block+24, 0)
+				if size > 32 {
+					zero(block+32, size-32)
+				}
+			}
+		}
+		return block + heapHeader
+	}
+	return allocSlow(n)
+}
+
+func allocSlow(n uint32) uint32 {
 	extra := profileFooter()
 	if n > heapMax-heapHeader-7-extra {
 		trap()
@@ -109,11 +180,21 @@ func allocRaw(n uint32) uint32 {
 	return p
 }
 
-// Keep one chain per small size, plus a final first-fit chain for large
-// spans. Only the first block in a chain has a link to the next size
-// class. It lives in the unused payload, not in the allocated header.
-// The number of classes is bounded independently of the number of holes.
+// Keep one chain per small size and group larger spans by their leading
+// bits. A request can skip entire chains of smaller holes. Only the first
+// block in a chain has a link to the next class, in its unused payload.
 const largeSpan = 256
+
+func sameClass(a, b uint32) bool {
+	if a == b {
+		return true
+	}
+	if a < largeSpan || b < largeSpan {
+		return false
+	}
+	// Eight classes per doubling, starting with [256, 288).
+	return (a^b)>>(28-leadingZeros(a)) == 0
+}
 
 func insertFree(block, size uint32) {
 	store(block, size)
@@ -121,7 +202,7 @@ func insertFree(block, size uint32) {
 	for load(link) != 0 {
 		first := load(link)
 		n := load(first)
-		if n == size || n >= largeSpan && size >= largeSpan {
+		if sameClass(n, size) {
 			store(block+4, first)
 			store(block+8, load(first+8))
 			store(link, block)
@@ -141,7 +222,7 @@ func takeFree(size uint32, split bool) uint32 {
 	class := uint32(heapFree)
 	for load(class) != 0 {
 		first := load(class)
-		if load(first) < size && load(first) < largeSpan {
+		if n := load(first); n < size && !sameClass(n, size) {
 			class = first + 8
 			continue
 		}
@@ -150,9 +231,8 @@ func takeFree(size uint32, split bool) uint32 {
 			block := load(link)
 			span := load(block)
 			if span >= size {
-				// A large remainder stays in the same size class. Relink
-				// it in place instead of looking up that class again.
-				if span-size >= largeSpan && split {
+				// Relink a remainder in place only if its class is unchanged.
+				if split && sameClass(span, span-size) {
 					rest := block + size
 					store(rest, span-size)
 					store(rest+4, load(block+4))
@@ -196,11 +276,33 @@ func heapReserve(size uint32) uint32 {
 	count := load(heapCount)
 	indexBytes := (count + 1) * 4
 	if size <= load(heapFreeLimit) {
-		if block := takeFree(size, end+indexBytes <= pages()*heapPage); block != 0 {
+		// Grow the scratch index before splitting a span. Only consume
+		// the whole span if memory really is at its limit.
+		split := end+indexBytes <= pages()*heapPage || heapEnsure(end+indexBytes)
+		// A lone span in the smallest class can shrink without
+		// disturbing any other chain, even across class boundaries.
+		first := load(heapFree)
+		if split && first != 0 && load(first+4) == 0 && load(first) >= size+heapMinBlock {
+			rest := first + size
+			store(rest, load(first)-size)
+			store(rest+4, 0)
+			store(rest+8, load(first+8))
+			store(heapFree, rest)
+			store(first, size)
+			store(heapCount, count+1)
+			return first
+		}
+		if block := takeFree(size, split); block != 0 {
 			return block
 		}
 	}
 	if !heapEnsure(end + size + indexBytes) {
+		// A tight module limit overrides the locality preference from
+		// sweep. Re-enable ordinary reuse for subsequent allocations.
+		if size > load(heapFreeLimit) && load(heapFree) != 0 {
+			store(heapFreeLimit, heapMax)
+			return takeFree(size, end+indexBytes <= pages()*heapPage)
+		}
 		return 0
 	}
 	store(heapCount, count+1)
@@ -211,9 +313,11 @@ func heapReserve(size uint32) uint32 {
 
 // Reuse the scratch area for a denser lookup table while marking heaps
 // of many small objects. Each entry points to the block containing the
-// start of a 128-byte interval. The low bit on the first entry tags the
-// format. Even the smallest blocks occupy 16 bytes, bounding the scan.
-const ownerSpan = 128
+// start of a 256-byte interval, matching the sweep bitmap granularity.
+// This leaves space for both indexes at up to 128 bytes per block on
+// average. Each lookup walks at most 16 blocks. The first low bit tags
+// the format without changing the aligned address.
+const ownerSpan = 256
 
 func heapOwner(index, ptr uint32) uint32 {
 	if load(index)&1 != 0 {
@@ -243,7 +347,7 @@ func heapOwner(index, ptr uint32) uint32 {
 
 // Conservative, non-moving mark. All pointer slots are 4-byte aligned,
 // although the addresses they contain can point at individual bytes.
-func heapScan(begin, end, pending uint32) uint32 {
+func heapScan(begin, end, pending, marks uint32) uint32 {
 	base := load(heapBase)
 	top := load(heapEnd)
 	for p := begin; p < end; p += 4 {
@@ -257,6 +361,11 @@ func heapScan(begin, end, pending uint32) uint32 {
 			header := load(block)
 			if ptr >= block+heapHeader && header&(heapUsed|heapMarked) == heapUsed {
 				store(block, header|heapMarked)
+				if marks != 0 {
+					off := block - base
+					at := marks + (off/256)*4
+					store(at, load(at)|(0x80000000>>((off/8)&31)))
+				}
 				if header&heapNoScan != 0 {
 					continue
 				}
@@ -279,6 +388,7 @@ func collect() {
 	// Stay within the existing one-word-per-block scratch reservation.
 	count := load(heapCount)
 	dense := count >= 256 && (top-base+ownerSpan-1)/ownerSpan <= count
+	var marks uint32
 	if dense {
 		index, boundary := top, base
 		for p := base; p < top; {
@@ -291,6 +401,15 @@ func collect() {
 			p = next
 		}
 		store(top, base|1)
+		// On a heap of small objects with low survival, the remaining
+		// scratch reservation can hold one live bit per aligned address.
+		// Sweep just the marked headers. Profiling needs each dead footer,
+		// and finalizers can mark additional objects after the main trace.
+		words := (top - base + 255) / 256
+		if index+4*words <= top+4*count && load(heapLive) < count/4 && load(profileBase) == 0 && load(finalizerHead) == 0 {
+			marks = index
+			zero(marks, 4*words)
+		}
 	} else {
 		heapIndexBlocks(base, top)
 	}
@@ -298,14 +417,14 @@ func collect() {
 	// cannot point at heap storage. Incidental words in long literals
 	// can otherwise retain entire backing arrays.
 	clearJS()
-	pending := heapScan(heapStatic, load(staticRoots), 0)
-	pending = heapScan(base-load(shadowCapacity), roots, pending)
+	pending := heapScan(heapStatic, load(staticRoots), 0, marks)
+	pending = heapScan(base-load(shadowCapacity), roots, pending, marks)
 	// Keep cleanup closures and arguments strong, even if they retain
 	// their subject. The subject itself is stored complemented.
-	pending = heapScan(cleanupHead, cleanupHead+4, pending)
+	pending = heapScan(cleanupHead, cleanupHead+4, pending, marks)
 	for pending != 0 {
 		block := pending
-		pending = heapScan(block+heapHeader, block+(load(block)&^7), load(block+4))
+		pending = heapScan(block+heapHeader, block+(load(block)&^7), load(block+4), marks)
 	}
 	heapWeak(top)
 	if load(finalizerHead) != 0 {
@@ -320,7 +439,7 @@ func collect() {
 			store(f+4, 0)
 		}
 	}
-	heapSweep(base, top)
+	heapSweep(base, top, marks)
 	traceGC(1)
 }
 
@@ -370,13 +489,28 @@ func heapIndexBlocks(base, top uint32) {
 
 // Walk the headers once in address order. Each live block closes the
 // preceding free run, if any. Link the coalesced holes backwards so the
-// size classes still return low addresses first. No sweep index is needed.
-func heapSweep(base, top uint32) {
+// size classes still return low addresses first. A zero marks address selects the full walk.
+func heapSweep(base, top, marks uint32) {
 	end := base
 	freed := load(heapFreed)
 	var head, live, holes, bytes, largest uint32
 	profile := load(profileBase)
+	var bits, group uint32
+	cursor := marks
 	for block := base; block < top; {
+		if marks != 0 {
+			for bits == 0 && group < top-base {
+				bits = load(cursor)
+				cursor += 4
+				group += 256
+			}
+			if bits == 0 {
+				break
+			}
+			shift := leadingZeros(bits)
+			block = base + (group - 256) + shift*8
+			bits &^= 0x80000000 >> shift
+		}
 		header := load(block)
 		size := header &^ 7
 		if header&heapMarked != 0 {
@@ -402,6 +536,11 @@ func heapSweep(base, top uint32) {
 		}
 		block += size
 	}
+	if marks != 0 {
+		// At most heapMax/heapMinBlock objects can die in one pass.
+		// The low word difference therefore also handles counter wrap.
+		freed = load(heapMallocs) - live
+	}
 	store(heapEnd, end)
 	store(heapFree, 0)
 	for head != 0 {
@@ -409,7 +548,7 @@ func heapSweep(base, top uint32) {
 		insertFree(head, load(head))
 		head = next
 	}
-	store(heapFreeLimit, largest)
+	priorCount := load(heapCount)
 	store(heapCount, live+holes)
 	store(heapCycles, load(heapCycles)+1)
 	store(heapLive, live)
@@ -436,6 +575,28 @@ func heapSweep(base, top uint32) {
 		}
 		if bytes > allowance {
 			allowance = bytes
+			// On large heaps the cost of scanning the object graph grows
+			// independently of its payload bytes. Reserve a bounded amount
+			// of allocation work per live object before the next full pass.
+			if live > 64*heapPage/largeSpan {
+				objectCost := uint64(live) * 64
+				if objectCost > heapMax/4 {
+					objectCost = heapMax / 4
+				}
+				allowance += uint32(objectCost)
+			}
+		}
+		// Bound pause length when a few large buffers dominate the live
+		// bytes but the program creates many small transient objects.
+		// Permit up to 48 minimum-size blocks per survivor, with a
+		// 12 MiB floor to amortize scanning fixed roots.
+		const perObject = 48 * heapMinBlock
+		const minimum = 12 << 20
+		if allowance > minimum && live < allowance/perObject && priorCount > 16*live {
+			allowance = live * perObject
+			if allowance < minimum {
+				allowance = minimum
+			}
 		}
 		growth := uint64(allowance) * uint64(percent) / 100
 		if growth < heapMax {
@@ -455,6 +616,16 @@ func heapSweep(base, top uint32) {
 		budget = heapPage
 	}
 	store(heapBudget, budget)
+	// When one allocation cycle has room to grow contiguously, avoid
+	// chasing many scattered small spans. Keep the free chains intact for
+	// a failed memory.grow, and never defer more than a cycle of reuse.
+	// Respect explicit limits and keep at least half of the address space
+	// available before preferring locality.
+	const fragmented = 1 << 16
+	if holes >= fragmented && end-base-bytes <= budget && end <= heapMax/2 && budget <= heapMax-end && load(heapLimit+4) != 0 {
+		largest = 0
+	}
+	store(heapFreeLimit, largest)
 }
 
 // Scan every weak subject's outgoing references before choosing any
@@ -463,19 +634,19 @@ func heapSweep(base, top uint32) {
 func heapFinalizers(top uint32) {
 	meta := load(finalizerHead)
 	table, count := load(meta), load(meta+valueLenOffset)
-	pending := heapScan(finalizerHead, finalizerHead+4, 0)
+	pending := heapScan(finalizerHead, finalizerHead+4, 0, 0)
 	for i := uint32(0); i < count; i++ {
 		for f := load(table + 4*i); f != 0; f = load(f) {
 			ptr := ^load(f + 4)
 			block := heapOwner(top, ptr)
 			if load(block)&(heapMarked|heapNoScan) == 0 {
-				pending = heapScan(block+heapHeader, block+(load(block)&^7), pending)
+				pending = heapScan(block+heapHeader, block+(load(block)&^7), pending, 0)
 			}
 		}
 	}
 	for pending != 0 {
 		block := pending
-		pending = heapScan(block+heapHeader, block+(load(block)&^7), load(block+4))
+		pending = heapScan(block+heapHeader, block+(load(block)&^7), load(block+4), 0)
 	}
 	for i := uint32(0); i < count; i++ {
 		for f := load(table + 4*i); f != 0; f = load(f) {

@@ -31,7 +31,7 @@ The new host and guest implementation must preserve the externally observable pr
 
 - Compiler and runtime repository at `/Users/wuxinyi/go/src/github.com/go-wyvern/go2wasm`.
 - Primary correctness and performance suite at `/Users/wuxinyi/go/src/github.com/go-wyvern/go2wasm-bench`.
-- The SPX Host, control package and loader live in `go-wyvern/spx` under `cmd/ispx/go2wasm`. Submit changes to its `dev` branch by pull request. The bench pins that checkout in `games/spx-revision` and builds Guests under `games/native-original`. The historical `games/runner` and `games/native` paths contain the scene adapter. Verify the active build scripts and the original SPX package version matching the Web release.
+- The SPX Host uses `go-wyvern/spx/cmd/ispx` and `pkg/ispx`. The reusable Guest execution package is `go2wasm/exec`. Submit changes to its `dev` branch by pull request. The bench pins that checkout in `games/spx-revision` and builds Guests under `games/native-original`. The historical `games/runner` and `games/native` paths contain the scene adapter. Verify the active build scripts and the original SPX package version matching the Web release.
 - Upstream host implementation at <https://github.com/goplus/spx/tree/dev/pkg/ispx>.
 - Reference ixgo compilation timing at <https://github.com/goplus/spx/blob/dev/pkg/ispx/ispx.go#L166-L180>.
 
@@ -39,10 +39,11 @@ The new host and guest implementation must preserve the externally observable pr
 
 `go2wasm-bench` is the source of truth for the pinned SPX runner revision, XGo-to-Go generation, browser measurements, and published page data. It is part of the go2wasm acceptance surface, not an optional example repository. Treat the compiler/runtime, bench and SPX repositories as one versioned system whenever a change affects compilation, linking, the host/guest ABI, the SPX runner, or the benchmark workflows.
 
+- For routine local changes to `ispx`, validate only Favorite `30746682`. Build a fresh Host, pass `-game 30746682` to `games/native-original`, and pass positional ID `30746682` to `games/browser/measure.cjs` with `--auto --hz 60 --native --guest-dir "$out"`. For a staged player, run `node games/webcompiler/verify.cjs "$play" 30746682` to check repeated compilation and loading. Reserve corpus-wide runs for release or full acceptance work. A single game result applies only to that game.
 - Before committing a relevant change, run the acceptance checks locally against the intended `go2wasm` checkout and the intended `go2wasm-bench` revision. Record the compiler, bench and SPX commit SHAs and the exact Host/Guest build commands.
 - Complete the relevant local tests, Host/Guest builds, browser checks, and report validation before pushing. Fix failures locally and push a validated batch; do not use repeated cloud runs as the debugging loop. Unmet acceptance metrics must remain explicit in reports.
 - After every commit, verify which source revisions and build paths cloud CI will use. Inspect every workflow that consumes `go2wasm-bench` (including `.github/workflows/ci.yml`, `.github/workflows/spx.yml`, reusable workflow references, and `with.revision` inputs). Commit and push required bench changes before updating the compiler workflow pins to that exact bench commit; never assume that a local bench worktree or an unpushed commit is what a cloud runner will use.
-- Ensure the cloud runner checks out that exact bench revision and follows the locally validated original-SPX Host/Guest path (`go-wyvern/spx/cmd/ispx/go2wasm` and `go2wasm-bench/games/native-original`). The production path must not silently fall back to the removed `games/runner` scene adapter or an old cached `ispx.wasm`.
+- Ensure the cloud runner checks out that exact bench revision and follows the locally validated original-SPX Host/Guest path (`go-wyvern/spx/cmd/ispx`, `go-wyvern/spx/pkg/ispx` and `go2wasm-bench/games/native-original`). The production path must not silently fall back to the removed `games/runner` scene adapter or an old cached `ispx.wasm`.
 - Verify the cloud build artifact itself before trusting page or benchmark data: record the `ispx.wasm` SHA-256 and size, the go2wasm and bench SHAs, confirm that the Host was built from the expected original SPX packages, and confirm that each reported game uses the corresponding Guest `game.wasm` from that same run.
 - After pushing a locally validated batch, use cloud CI as the final verification. Wait for the relevant GitHub Actions runs to finish and inspect failed logs. Check the compiler, benchmark, and SPX browser runs individually. A queued, skipped, or merely green wrapper workflow is insufficient if a reusable benchmark or browser job used the wrong revision or did not publish the expected artifacts.
 - Treat page data as valid only when its published summary/artifacts are traceable to the successful run and contain the expected Host hash, bench revision, Guest results, corpus coverage, and measurement commands. If cloud CI still uses an old runner or Host, repair the bench/workflow pins before reporting acceptance results.
@@ -65,7 +66,11 @@ Keep the existing test corpus, expected behavior, and eligibility rules meaningf
 
 ### Compilation time
 
-The time to compile a game's Go source into guest Wasm must be lower than the reference time for ixgo to compile the same Go source into its interpreter representation. Use the upstream timing scope as the comparison baseline. Record XGo source generation, host compilation, guest compilation, and module loading separately where available so that the reported comparison is reproducible. Identify any caching or prepared compiler state used in a measurement.
+For every Favorite game, the first browser compilation **including compiler preparation** must take strictly less than half the corresponding ixgo time. Compare the same generated Go source under the same browser and environment. For each backend, add preparation and compilation within each first run, then take the median of those totals across independent browser launches. A game passes only if `2 * median(wasmTotalMs) < median(ixgoTotalMs)`. Equality fails.
+
+Start a fresh browser process for each paired sample and use a fresh worker for each backend. Live players may prepare the compiler on page open and reuse the context. Count this work once in the first-run total even if it finishes before the click. Start preparation at context creation on both sides. For go2wasm include `ispx.Init(nil)` (including `exec.NewContext`) and `Context.Prepare`. For ixgo include `ispx.NewContext` and `ispx.Init`. Only source-independent work belongs in preparation. Never precompile or cache a game for the first-run comparison.
+
+Compare first compilation after preparation separately. Time `Context.CompileFile` through the returned Guest bytes against ixgo's `LoadFile` plus `NewInterp` on the same Go bytes. Require `median(wasmMs) < median(ixgoMs)`. Include any source-dependent imports in compilation. Report each first-run sample, setup, compilation, and total separately. Keep subsequent compilations and any wait for unfinished setup after a click distinct from pure compilation. Report XGo-to-Go generation, Host build and loading, and Guest loading and instantiation separately from both comparisons.
 
 ### Guest module size
 
@@ -73,11 +78,13 @@ For every Favorite game, the generated `game.wasm` must be at most five times th
 
 ### Playability and replay correctness
 
-Every Favorite game must actually run and accept gameplay input. Validate frame-by-frame equivalence against the current ixgo-based `ispx.wasm` using SPX Replay with identical random seeds and replay input. Compilation success, module instantiation, and an idle scene alone do not establish gameplay correctness. Investigate differences in game state, visible output, event order, and random behavior with the existing replay facilities.
+For every Favorite game, use SPX Replay with identical input, random seeds, engine version, and viewport on both backends. Validate frame-by-frame equivalence against the current ixgo-based `ispx.wasm` with a fixed 60 Hz logic clock. Advance game time by 1/60 second per logical tick and hold it constant within the tick. Require matching observable game state at each corresponding tick and pixel-identical rendered frames. Report tick and frame coverage, missing observations, and which state was compared.
+
+Also verify playability under the real clock. Each game must respond to gameplay input, continue rendering, and run without unexpected errors. Record real-time frame differences for diagnosis. Pixel differences alone do not fail this check when the two runs render at different times. Investigate discrepancies in game state, visible output, event order, and random behavior in either mode.
 
 ### Runtime performance
 
-Run Favorite games with input and 60 Hz replay, with `maxfps` configured to 90. Each game's measured FPS must be at least 55 and must be at least the FPS of the ixgo-based `ispx.wasm` under the same conditions. Use comparable replay input, seeds, browser, environment, and measurement windows. Keep measurements without input distinguishable from the required gameplay measurements.
+Measure FPS using elapsed wall time with the normal game clock, 60 Hz replay input, and `maxfps` set to 90. Each Favorite game must reach at least 55 FPS and at least the FPS of the ixgo-based `ispx.wasm` under the same conditions. Match replay input, seeds, browser, environment, and measurement windows. Exclude fixed-clock runs, per-frame pixel readback, and idle runs from the gameplay FPS comparison.
 
 ## Working approach
 

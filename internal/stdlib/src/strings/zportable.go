@@ -1550,7 +1550,20 @@ func TrimRightFunc(s string, f func(rune) bool) string {
 	return s[0:i]
 }
 func TrimFunc(s string, f func(rune) bool) string {
-	return TrimRightFunc(TrimLeftFunc(s, f), f)
+	if len(s) > 0 && s[0] < utf8.RuneSelf {
+		if f(rune(s[0])) {
+			s = TrimLeftFunc(s[1:], f)
+		}
+	} else {
+		s = TrimLeftFunc(s, f)
+	}
+	if len(s) > 0 && s[len(s)-1] < utf8.RuneSelf {
+		if !f(rune(s[len(s)-1])) {
+			return s
+		}
+		s = s[:len(s)-1]
+	}
+	return TrimRightFunc(s, f)
 }
 func IndexFunc(s string, f func(rune) bool) int {
 	return indexFunc(s, f, true)

@@ -37,26 +37,48 @@ func (e *emitter) methodRecordKey(fn *types.Func) string {
 	return result
 }
 
-func (e *emitter) sharedMethodRecord(pointer types.Type, fn *types.Func) (reflectionCopy, linker.Type, bool) {
-	key := interfaceKey{emitter: e}
-	key.typ(pointer)
-	shared, ok := e.sharedTypes[key.String()]
-	if !ok || shared.Info <= 0 || !shared.Boxed {
-		return reflectionCopy{}, linker.Type{}, false
-	}
-	methods := e.hostMethodRecords[key.String()]
-	if methods == nil {
-		methods = make(map[string]reflectionCopy)
-		for i, candidate := range e.interfaceMethods(pointer) {
-			methods[e.methodRecordKey(candidate.Obj().(*types.Func))] = reflectionCopy{sourceInfo: shared.Info, sourceIndex: i}
-		}
+// Host records are indexed by the declaration objects already shared by
+// go/types. Separate generic instantiations can have equivalent method
+// declarations, so retain a canonical-key fallback for those selections.
+type methodRecords struct {
+	pointer  *types.Pointer
+	metadata linker.Type
+	index    map[*types.Func]int
+	keys     map[string]int
+}
+
+func (e *emitter) sharedMethodRecord(named *types.Named, fn *types.Func) (reflectionCopy, *methodRecords, bool) {
+	r, known := e.hostMethodRecords[named]
+	if !known {
 		if e.hostMethodRecords == nil {
-			e.hostMethodRecords = make(map[string]map[string]reflectionCopy)
+			e.hostMethodRecords = make(map[*types.Named]*methodRecords)
 		}
-		e.hostMethodRecords[key.String()] = methods
+		ptr := types.NewPointer(named)
+		key := interfaceKey{emitter: e}
+		key.typ(ptr)
+		if shared, ok := e.sharedType(key.String()); ok && shared.Info > 0 && shared.Boxed {
+			set := e.interfaceMethods(ptr)
+			r = &methodRecords{pointer: ptr, metadata: shared, index: make(map[*types.Func]int, len(set))}
+			for i, sel := range set {
+				r.index[sel.Obj().(*types.Func)] = i
+			}
+		}
+		e.hostMethodRecords[named] = r
 	}
-	source, ok := methods[e.methodRecordKey(fn)]
-	return source, shared, ok
+	if r == nil {
+		return reflectionCopy{}, nil, false
+	}
+	i, ok := r.index[fn]
+	if !ok {
+		if r.keys == nil {
+			r.keys = make(map[string]int, len(r.index))
+			for j, sel := range e.interfaceMethods(r.pointer) {
+				r.keys[e.methodRecordKey(sel.Obj().(*types.Func))] = j
+			}
+		}
+		i, ok = r.keys[e.methodRecordKey(fn)]
+	}
+	return reflectionCopy{sourceInfo: r.metadata.Info, sourceIndex: i}, r, ok
 }
 
 // Stop at the first shared embedded receiver whose method is the exact
@@ -73,17 +95,6 @@ func (e *emitter) firstSharedAncestor(sel *types.Selection) (*sharedAncestor, bo
 		e.ancestorSelections = make(map[*types.Selection]*sharedAncestor)
 	}
 	fn := sel.Obj().(*types.Func)
-	key := interfaceKey{emitter: e}
-	key.typ(sel.Recv())
-	key.WriteByte('/')
-	key.WriteString(e.methodRecordKey(fn))
-	if cached, ok := e.sharedAncestors[key.String()]; ok {
-		e.ancestorSelections[sel] = cached
-		return cached, cached != nil
-	}
-	if e.sharedAncestors == nil {
-		e.sharedAncestors = make(map[string]*sharedAncestor)
-	}
 	fields := sel.Index()[:len(sel.Index())-1]
 	current := sel.Recv()
 	for depth := 0; depth <= len(fields); depth++ {
@@ -92,11 +103,10 @@ func (e *emitter) firstSharedAncestor(sel *types.Selection) (*sharedAncestor, bo
 			namedType = types.Unalias(pointer.Elem())
 		}
 		if named, ok := namedType.(*types.Named); ok && named.Obj().Pkg() != nil && e.sharedPackage(named.Obj().Pkg().Path()) {
-			pointer := types.NewPointer(named)
-			source, metadata, found := e.sharedMethodRecord(pointer, fn)
-			if found && source.sourceIndex < len(metadata.Methods) && metadata.Methods[source.sourceIndex] > 0 {
-				result := &sharedAncestor{receiver: pointer, fields: slices.Clone(fields[:depth]), source: source, metadata: metadata}
-				e.sharedAncestors[key.String()] = result
+			source, records, found := e.sharedMethodRecord(named, fn)
+			if found && source.sourceIndex < len(records.metadata.Methods) && records.metadata.Methods[source.sourceIndex] > 0 {
+				result := &sharedAncestor{receiver: records.pointer, fields: slices.Clone(fields[:depth]), source: source, metadata: records.metadata}
+
 				e.ancestorSelections[sel] = result
 				return result, true
 			}
@@ -114,7 +124,7 @@ func (e *emitter) firstSharedAncestor(sel *types.Selection) (*sharedAncestor, bo
 		}
 		current = structure.Field(fields[depth]).Type()
 	}
-	e.sharedAncestors[key.String()] = nil
+
 	e.ancestorSelections[sel] = nil
 	return nil, false
 }
@@ -141,8 +151,7 @@ func (e *emitter) hostMethodRecord(sel *types.Selection) (reflectionCopy, bool) 
 	if !ok || named.Obj().Pkg() == nil || !e.sharedPackage(named.Obj().Pkg().Path()) {
 		return reflectionCopy{}, false
 	}
-	pointer := types.NewPointer(named)
-	source, _, ok := e.sharedMethodRecord(pointer, fn)
+	source, _, ok := e.sharedMethodRecord(named, fn)
 	return source, ok
 }
 

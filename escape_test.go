@@ -64,6 +64,33 @@ func projected(v *nested)int64{
 }
 func wait(p *pair,ch chan bool)int64{<-ch;runtime.GC();return p.a+p.b}
 func (p pair) Wait(ch chan bool)int64{return wait(&p,ch)}
+type headers struct{ items []*int; dynamic any }
+var current headers
+func populate(){
+    i,j:=42,73
+    current=headers{[]*int{&i}, &j}
+}
+func replace()int{ current=headers{}; runtime.GC(); return 0 }
+func Headers()bool{
+    populate()
+    p:=current.dynamic
+    // The header load precedes the call which discards its original
+    // storage. The saved interface and slice both own live references.
+    q:=current.items[replace()]
+    runtime.GC()
+    return *p.(*int)==73 && *q==42
+}
+func Ranges()bool{
+    total:=0
+    for n:=0;n<3;n++{
+        for i,r:=range string([]byte{'a',0xc3,0xa9,0xff}){
+            runtime.GC()
+            if i==0&&r!='a'||i==1&&r!='é'||i==3&&r!=0xfffd{return false}
+            total+=i
+        }
+    }
+    return total==12
+}
 func Check()bool{
     source=pair{11,19}
     if source.Read()!=30||source.Alter()!=30||source.a!=71{return false}
@@ -99,6 +126,33 @@ func Returned()bool{
     runtime.GC()
     return old.n==7&&sample.n==41&&old.ref==&marker&&wrapped.value.n==7&&scalar.value.a==13
 }
+func SliceCopies()bool{
+    src:=[]int{1,2,3,4,5}
+    var dest []int
+    dest=append(src[:1],src[2:4]...)
+    runtime.GC()
+    if len(dest)!=3 || cap(dest)!=5 || src[1]!=3 || src[2]!=4{return false}
+    dest=append(dest[:3:3],src...)
+    runtime.GC()
+    if len(dest)!=8 || dest[3]!=1 || dest[7]!=5{return false}
+    dest[0]=9
+    var nils []int
+    nils=append(nils,nils...)
+    return src[0]==1 && nils==nil
+}
+func writeBack(dst *[]int, src []int){*dst=append(*dst,src...)}
+func extend(dst *[]int)[]int{return append(*dst,5,6,7)}
+func WriteBack()bool{
+    a:=make([]int,2,5)
+    a[0],a[1]=8,9
+    writeBack(&a,nil)
+    writeBack(&a,a)
+    if len(a)!=4||a[0]!=8||a[3]!=9{return false}
+    b:=extend(&a)
+    a=nil
+    runtime.GC()
+    return len(b)==7&&b[2]==8&&b[4]==5&&b[6]==7
+}
 func Suspended()bool{
     source=pair{17,29}
     ch:=make(chan bool)
@@ -114,7 +168,7 @@ func Suspended()bool{
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, name := range []string{"Check", "NoCopies", "Returned", "Suspended"} {
+			for _, name := range []string{"Check", "NoCopies", "Returned", "Suspended", "Headers", "Ranges", "SliceCopies", "WriteBack"} {
 				got, err := e.Call(t.Context(), module, name)
 				if err != nil || len(got) != 1 || got[0] != 1 {
 					t.Fatalf("%s=%v,%v", name, got, err)

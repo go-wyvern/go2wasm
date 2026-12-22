@@ -20,6 +20,7 @@ type unwindState struct {
 	head, failure, permission int
 	exiting                   int // persistent across panicking and suspended defers
 	drain, after              int
+	faultBase                 int // first shared fault case, or zero for inline checks
 	inDefer                   bool
 	sharedHead                bool
 	checkFault                bool
@@ -290,6 +291,14 @@ func (e *emitter) acceptPanic(extra int) {
 		e.branchOnFault(wasm.Br, 0, extra)
 		return
 	}
+	if e.faultBase != 0 && !e.inDefer {
+		e.branchToDeferFault(wasm.Br, deferPending, extra)
+		return
+	}
+	e.drainPanic(extra)
+}
+
+func (e *emitter) drainPanic(extra int) {
 	e.traceFault()
 	e.word(runtime.Pending)
 	e.set(e.failure)
@@ -353,6 +362,10 @@ func (e *emitter) checkCall() {
 		return
 	}
 	e.word(runtime.Pending)
+	if e.faultBase != 0 && !e.inDefer {
+		e.branchToDeferFault(wasm.BrIf, deferPending, 0)
+		return
+	}
 	if !e.handles() {
 		e.branchOnFault(wasm.BrIf, 0, 0)
 		return
@@ -413,13 +426,26 @@ func (e *emitter) makePanic(v ssa.Value, code int) error {
 	return nil
 }
 
-func (e *emitter) guard(code int) {
+func (e *emitter) guard(code int) { e.guardAt(code, 0) }
+
+// extra counts nested Wasm control constructs at the check site.
+func (e *emitter) guardAt(code, extra int) {
 	if e.fn != nil && !e.handles() {
-		e.branchOnFault(wasm.BrIf, code, 0)
+		e.branchOnFault(wasm.BrIf, code, extra)
 		return
 	}
+	if e.faultBase != 0 && !e.inDefer {
+		switch code {
+		case runtime.Fault:
+			e.branchToDeferFault(wasm.BrIf, deferRuntime, extra)
+			return
+		case runtime.FaultNil:
+			e.branchToDeferFault(wasm.BrIf, deferNil, extra)
+			return
+		}
+	}
 	e.Code.Op(wasm.If, wasm.Empty)
-	e.raise(nil, code, 1)
+	e.raise(nil, code, extra+1)
 	e.Code.Op(wasm.End)
 }
 
@@ -432,10 +458,39 @@ func (e *emitter) faultGuard() {
 	e.guard(runtime.Fault)
 }
 
+const (
+	deferRuntime = iota
+	deferNil
+	deferPending
+	deferFaultCount
+)
+
+func (e *emitter) branchToDeferFault(op byte, target, extra int) {
+	e.Code.Op(op)
+	e.Code.Index(e.faultBase + target - 1 - e.current + extra)
+}
+
 // The final dispatch cases drain the per-invocation list. Normal returns
 // continue just after RunDefers. Recovery resumes in SSA's Recover block,
 // which reads named results and zero-initialized unnamed result cells.
 func (e *emitter) deferCases() error {
+	// Shared constructors join the same pending-panic path used by
+	// callers. Keep this inside the loop so recovery may run defers,
+	// suspend and resume using the original frame.
+	if e.faultBase != 0 {
+		for i, code := range [...]int{deferRuntime: runtime.Fault, deferNil: runtime.FaultNil} {
+			e.Code.Op(wasm.End)
+			e.current = e.faultBase + i
+			if err := e.makePanic(nil, code); err != nil {
+				return err
+			}
+			e.branchToDeferFault(wasm.Br, deferPending, 0)
+		}
+		e.Code.Op(wasm.End)
+		e.current = e.faultBase + deferPending
+		e.drainPanic(0)
+	}
+
 	e.Code.Op(wasm.End)
 	e.current = e.drain
 	e.deferHead()

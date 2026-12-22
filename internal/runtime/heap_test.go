@@ -205,8 +205,8 @@ func TestHeapScalarRoots(t *testing.T) {
 
 func TestHeapFreeClasses(t *testing.T) {
 	testHeap(t, 8)
-	// Separate each hole by a live allocation. The middle two large
-	// holes share a class, though only the second can fit a big request.
+	// Separate each hole by a live allocation. Only the second large
+	// class can fit the first request.
 	sizes := []uint32{8, 16, 256, 8, 512, 40}
 	var ptrs []uint32
 	for i, n := range sizes {
@@ -228,6 +228,38 @@ func TestHeapFreeClasses(t *testing.T) {
 	collect()
 	if load(heapCount) != 0 || load(heapFree) != 0 || load(heapFreeLimit) != 0 {
 		t.Fatal("free lists survived a full trim")
+	}
+}
+
+func TestHeapNearbySpans(t *testing.T) {
+	testHeap(t, 8)
+	// All three spans lie in [512,576). Skip the first block and
+	// split the second one into a used block and a new small class.
+	var blocks []uint32
+	for i, n := range []uint32{504, 560, 528, 584} {
+		blocks = append(blocks, alloc(n))
+		store(heapStatic+uint32(i)*4, alloc(8))
+	}
+	store(heapShadow, heapStatic+16)
+	collect()
+	if alloc(536) != blocks[1] || alloc(16) != blocks[1]+544 ||
+		alloc(528) != blocks[2] || alloc(504) != blocks[0] || alloc(584) != blocks[3] {
+		t.Fatal("split or removal corrupted a neighboring free list")
+	}
+}
+
+func TestScalarSliceRoots(t *testing.T) {
+	for _, width := range []uint32{1, 2} {
+		testHeap(t, 6)
+		buf := makeSlice(8, 8, width)
+		address := alloc(8)
+		store(load(buf), address)
+		store(heapStatic, load(buf)+3)
+		store(heapShadow, heapStatic+4)
+		collect()
+		if load(heapLive) != 1 || load(load(buf)) != address {
+			t.Fatal("scalar data retained a block or lost its own backing array")
+		}
 	}
 }
 
@@ -425,11 +457,11 @@ func TestWeakRegistryPrunesUnheldRecords(t *testing.T) {
 func TestInlineStringData(t *testing.T) {
 	testHeap(t, 6)
 	// The arbitrary bytes in a new string must not keep objects alive.
-	// Conversely, reflect can use a dynamic byte slice as typed storage.
+	// Conversely, reflect allocates typed storage in pointer-sized words.
 	keep := alloc(8)
 	drop := alloc(8)
 	store(keep, 42)
-	buf := makeSlice(8, 8, 1)
+	buf := makeSlice(2, 2, 4)
 	store(load(buf), keep)
 	store(heapStatic, buf)
 	a, b := makeString(4), makeString(4)
@@ -473,5 +505,155 @@ func TestDenseHeapPacing(t *testing.T) {
 	collect()
 	if load(heapBudget) != heapPage || load(heapLive) != 0 {
 		t.Fatal("empty heap retained dense budget")
+	}
+}
+
+// A sparse set of survivors exercises the optional mark bitmap. Include
+// unaligned interior references and addresses on either side of bit words.
+func TestHeapSparseSurvivors(t *testing.T) {
+	testHeap(t, 64)
+	store(heapGCPercent, 0xffffffff)
+	store(heapBudget, heapMax)
+	const objects = 4096
+	var keep []uint32
+	for i := 0; i < objects; i++ {
+		p := alloc(uint32(8 + i%3*8))
+		if i%127 == 0 || i == objects-1 {
+			store(p, uint32(len(keep)+1))
+			store(heapStatic+4*uint32(len(keep)), p+3)
+			keep = append(keep, p)
+		}
+	}
+	store(heapShadow, heapStatic+4*uint32(len(keep)))
+	collect()
+	if load(heapLive) != uint32(len(keep)) || load(heapFreed) != objects-uint32(len(keep)) {
+		t.Fatalf("live %d, freed %d", load(heapLive), load(heapFreed))
+	}
+	for i, p := range keep {
+		if load(p) != uint32(i+1) {
+			t.Fatalf("lost block %d", i)
+		}
+	}
+	for i := 0; i < 512; i++ {
+		alloc(8)
+	}
+	collect()
+	if load(heapFreed) != objects+512-uint32(len(keep)) {
+		t.Fatalf("reused blocks counted twice: %d", load(heapFreed))
+	}
+	store(heapShadow, heapStatic)
+	collect()
+	if load(heapEnd) != load(heapBase) || load(heapFreed) != objects+512 {
+		t.Fatal("dead blocks were retained")
+	}
+}
+
+func TestHeapDeferredReuseAtLimit(t *testing.T) {
+	testHeap(t, 5)
+	hole := alloc(32)
+	store(heapStatic, alloc(8))
+	store(heapShadow, heapStatic+4)
+	collect()
+	// A deferred free chain must still be usable after a failed grow.
+	store(heapFreeLimit, 0)
+	store(heapBudget, heapMax)
+	available := pages()*heapPage - load(heapEnd) - 4*(load(heapCount)+1)
+	alloc((available &^ 7) - heapHeader)
+	if got := alloc(32); got != hole {
+		t.Fatalf("missed free block at memory limit: got %d, want %d", got, hole)
+	}
+}
+
+func TestFragmentedHeapRespectsLimit(t *testing.T) {
+	testHeap(t, 96)
+	store(heapBudget, heapMax)
+	const count = 1 << 16
+	var first uint32
+	for i := range uint32(count) {
+		p := alloc(8)
+		if i == 0 {
+			first = p
+		}
+		store(heapStatic+4*i, alloc(8))
+	}
+	store(heapShadow, heapStatic+count*4)
+	collect()
+	if load(heapLive) != count || load(heapFree) == 0 || load(heapFreeLimit) != 0 {
+		t.Fatal("fragmented heap did not preserve the deferred chains")
+	}
+	if p := alloc(8); p < first+count*32 {
+		t.Fatal("expected consecutive allocation above the live set")
+	}
+	store(heapLimit+4, 0)
+	store(heapLimit, load(heapBase)+load(heapAllocated)+heapPage)
+	collect()
+	if p := alloc(8); p != first {
+		t.Fatal("explicit limit must prefer reuse")
+	}
+}
+
+func TestBurstBudget(t *testing.T) {
+	const maxLimit = 1<<63 - 1
+	for _, tc := range []struct {
+		used, remaining, percent uint32
+		limit                    uint64
+		want                     uint32
+	}{
+		{32, 16, 100, maxLimit, 96},
+		{64, 64, 100, maxLimit, 64},
+		{64, 70, 100, maxLimit, 70},
+		{129, 3, 100, maxLimit, 3},
+		{20, 1, 100, 128, 1},
+		{20, 1, 0, maxLimit, 1},
+		{20, 1, 200, maxLimit, 1},
+		{20, 1, ^uint32(0), maxLimit, 1},
+	} {
+		if got := burstBudget(tc.used, tc.remaining, tc.percent, tc.limit, 128); got != tc.want {
+			t.Errorf("%+v got %d", tc, got)
+		}
+	}
+}
+
+func TestSnapshotCopiesAllBytes(t *testing.T) {
+	testHeap(t, 16)
+	for size := uint32(0); size <= 33; size++ {
+		p := alloc(40)
+		for i := uint32(0); i < 40; i += 4 {
+			store(p+i, i+0x12345678)
+		}
+		q := snapshot(p, size)
+		zero(p, 40)
+		for i := uint32(0); i < size; i++ {
+			if got := byte(load(q + i)); got != byte((0x12345678+i&^3)>>(8*(i%4))) {
+				t.Fatalf("snapshot(%d) at %d got %x", size, i, got)
+			}
+		}
+	}
+}
+
+// These blocks straddle the dense index and bitmap boundaries. The next
+// collection must find interior pointers in both the first and last slots.
+func TestOwnerSpanBoundaries(t *testing.T) {
+	testHeap(t, 16)
+	store(heapBudget, heapMax)
+	base := load(heapBase)
+	var kept []uint32
+	for i := 0; i < 2048; i++ {
+		p := alloc(8)
+		store(p, uint32(i))
+		if off := (p - heapHeader - base) % ownerSpan; off == 0 || off == ownerSpan-heapMinBlock {
+			store(heapStatic+4*uint32(len(kept)), p+7)
+			kept = append(kept, p)
+		}
+	}
+	store(heapShadow, heapStatic+4*uint32(len(kept)))
+	collect()
+	if load(heapLive) != uint32(len(kept)) {
+		t.Fatalf("lost blocks on index boundary: %d survivors", load(heapLive))
+	}
+	for _, p := range kept {
+		if got, want := load(p), (p-heapHeader-base)/heapMinBlock; got != want {
+			t.Fatalf("at %d got %d, want %d", p, got, want)
+		}
 	}
 }

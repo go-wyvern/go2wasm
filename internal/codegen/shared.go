@@ -25,8 +25,13 @@ func HostPackageSymbols(root *ssa.Package, paths []string) []string {
 
 func (p *program) sharedPackage(path string) bool {
 	if len(p.sharedPaths) != 0 {
-		_, ok := slices.BinarySearch(p.sharedPaths, path)
-		return ok
+		if p.sharedSet == nil {
+			p.sharedSet = make(map[string]bool, len(p.sharedPaths))
+			for _, name := range p.sharedPaths {
+				p.sharedSet[name] = true
+			}
+		}
+		return p.sharedSet[path]
 	}
 	return p.hostPath != "" && path == p.hostPath
 }
@@ -100,4 +105,19 @@ func functionPackage(fn *ssa.Function) *types.Package {
 		}
 	}
 	return nil
+}
+
+func (p *program) sharedType(key string) (linker.Type, bool) {
+	if p.lookupType != nil {
+		return p.lookupType(key)
+	}
+	t, ok := p.sharedTypes[key]
+	return t, ok
+}
+func (p *program) sharedSuspend(name string) (bool, bool) {
+	if p.lookupSuspend != nil {
+		return p.lookupSuspend(name)
+	}
+	v, ok := p.sharedSuspends[name]
+	return v, ok
 }

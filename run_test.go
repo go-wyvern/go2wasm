@@ -1448,6 +1448,14 @@ func Stdin() bool {
 func TestVirtualTime(t *testing.T) {
 	m := gcModule(t, `package probe
 import "time"
+func Limits()bool{
+    a:=time.Unix(0,999999999)
+    b:=time.Unix(1,0)
+    const max time.Duration=1<<63-1
+    c:=a.Add(max)
+    return a.Sub(b)==-1 && b.Sub(a)==1 && c.Sub(a)==max &&
+           c.Add(1).Sub(a)==max && a.Sub(c.Add(2))==-max-1
+}
 func Zones() bool {
     loc,err:=time.LoadLocation("Europe/Zurich")
     if err!=nil {return false}
@@ -1489,9 +1497,27 @@ func Ticks() bool {
     t.Stop()
     return when.Sub(start)==time.Hour+time.Millisecond && time.Tick(0)==nil
 }`)
-	for _, name := range []string{"Zones", "Timers", "Ticks"} {
+	for _, name := range []string{"Zones", "Timers", "Ticks", "Limits"} {
 		gcCheck(t, m, name, 1)
 	}
+}
+
+func TestDecimalFloatParsing(t *testing.T) {
+	m := gcModule(t, `package probe
+import ("strconv"; "math")
+func Parse()bool{
+    for _, bits:=range []int{32,64}{
+        for s,want:=range map[string]float64{"000005":5,"9999999":9999999,"1.5e2":150,"0x1p1":2}{
+            if got,err:=strconv.ParseFloat(s,bits); err!=nil || got!=want{return false}
+        }
+        for _,s:=range []string{"","2a"," 5","5/"}{
+            if _,err:=strconv.ParseFloat(s,bits);err==nil{return false}
+        }
+        if n,err:=strconv.ParseFloat("-0",bits);err!=nil || !math.Signbit(n){return false}
+    }
+    return true
+}`)
+	gcCheck(t, m, "Parse", 1)
 }
 
 func TestReflectedImportedField(t *testing.T) {
@@ -3196,4 +3222,40 @@ func Check() bool {
     return read()==1267 && write()==11 && write()==12 && *addr()==42 && addr()==p && total==8642 && caught(-1)==-1
 }`)
 	gcCheck(t, m, "Check", 1)
+}
+
+func TestPortableFastPaths(t *testing.T) {
+	m := gcModule(t, `package probe
+import ("time"; "strings"; "strconv"; "fmt"; "math")
+type named int
+func (n named) String() string {return "named"}
+func Format()bool{
+    if fmt.Sprint(named(3))!="named"||fmt.Sprint(int64(-9223372036854775808))!="-9223372036854775808" ||fmt.Sprint(uint64(18446744073709551615))!="18446744073709551615" {return false}
+    n,err:=strconv.ParseUint("9999999999999999999",10,64)
+    if err!=nil||n!=9999999999999999999{return false}
+    _,err=strconv.ParseUint("18446744073709551616",10,64)
+    if err==nil{return false}
+    _,err=strconv.ParseUint("12345x",10,64)
+    return err!=nil
+}
+func Trimming()bool{
+    seq:=""
+    trim:=func(r rune)bool{ seq+=string(r);return r==' '||r=='界' }
+    if strings.TrimFunc(" 界a界 ",trim)!="a" || seq!=" 界a 界a" {return false}
+    seq=""
+    if strings.TrimFunc("a",trim)!="a"||seq!="aa"{return false}
+    return strings.TrimFunc("",nil)==""
+}
+func Clock()bool{
+    const max time.Duration=1<<63-1
+    now:=time.Now()
+    for _,d:=range []time.Duration{0,1,-1,max,-max,-max-1}{
+        then:=now.Add(d)
+        if time.Since(then)!=now.Sub(then) || then.Before(now)!=(d<0) {return false}
+    }
+    return math.Float64bits(math.Abs(math.Float64frombits(1<<63)))==0
+}`)
+	for _, name := range []string{"Format", "Trimming", "Clock"} {
+		gcCheck(t, m, name, 1)
+	}
 }

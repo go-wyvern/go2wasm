@@ -101,7 +101,12 @@ func move(dst, src unsafe.Pointer, n uintptr) {
 		copy(unsafe.Slice((*byte)(dst), n), unsafe.Slice((*byte)(src), n))
 	}
 }
-func alloc(n uintptr) unsafe.Pointer                   { return unsafe.Pointer(&make([]byte, max(1, n))[0]) }
+// Reflected values can contain pointers. Keep the storage visible to the
+// collector even when the dynamic type is unknown at allocation time.
+func alloc(n uintptr) unsafe.Pointer {
+	const word = unsafe.Sizeof(unsafe.Pointer(nil))
+	return unsafe.Pointer(&make([]unsafe.Pointer, (max(1, n)-1)/word+1)[0])
+}
 func clone(p unsafe.Pointer, n uintptr) unsafe.Pointer { q := alloc(n); move(q, p, n); return q }
 func Zero(t Type) Value                                { u := t.(*rtype); return Value{typ: u, ptr: alloc(u.size)} }
 func (v Value) Elem() Value {

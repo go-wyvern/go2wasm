@@ -101,6 +101,13 @@ CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
 
 命令行每次运行都会创建新的宿主。要在多次调用间保留宿主状态，或同时加载多个客体，可以使用 SDK。宿主通过共享函数表调用客体的回调。
 
+如果宿主程序导入了多个包，可以重复使用 `-share` 共享这些包及其传递依赖。第一个路径是宿主的主导入路径。客体沿用原来的 Go 导入路径，只需宿主二进制就能使用这些包。要给入口包指定单个导入路径，可单独使用 `-hostpath`。
+
+```sh
+./go2wasm build -buildmode=host -share example.org/app/scene \
+    -share example.org/app/input -o host.wasm ./cmd/player
+```
+
 ## 运行事件回调
 
 [舞台宿主](examples/events/host)以 `example.org/stage` 为导入路径提供 Go 包。[脚本](examples/events/guest/main.go)导入这个包，通过接口调用计分方法，并用闭包捕获[本地规则包](examples/events/guest/rules)算出的奖励分。舞台把事件 0 定义为启动，把事件 1 定义为新的一帧，事件值为经过的秒数。宿主把这些约定封装在 [`OnStart` 和 `WaitNextFrame` 两个方法](examples/events/host/events_js_wasm.go)中。
@@ -142,7 +149,9 @@ CGO_ENABLED=0 go build -o go2wasm ./cmd/go2wasm
 
 CLI、Go SDK 和 Web Worker 共用内置源码。SDK 可用 `Engine.Packages` 显式提供依赖，普通包优先采用调用方提供的源码。CLI 对内置包直接使用随编译器分发的版本。设置 `engine.Output = os.Stdout` 或在浏览器的 `run` 参数中传入 `onOutput`，即可接收打印内容。
 
-命令行从入口递归查找依赖，依次使用最近的 `go.mod`、指向本地目录的 `replace`、`vendor`、GOROOT 和 GOPATH。目录输入按 js/wasm 的构建条件筛选文件，并关闭 cgo。解析器不会下载依赖，也不执行完整的 Go 模块版本选择。可用的标准库和其他依赖都受当前 Go 语法子集限制。
+命令行默认离线查找依赖，依次使用最近的 `go.mod`、指向本地目录的 `replace`、`vendor`、GOROOT 和 GOPATH。目录输入按 js/wasm 的构建条件筛选文件，并关闭 cgo。可用 `-tags tag1,tag2` 指定构建标签。可用的标准库和其他依赖都受当前 Go 语法子集限制。
+
+构建独立模块或宿主时，可用 `-mod=mod`、`-mod=readonly` 或 `-mod=vendor` 让 CLI 在输入目录调用 `go list` 选择依赖和嵌入资源。此时 `GOFLAGS` 中的 `-modfile` 等选项会生效。Go 可能根据所选模式下载依赖或更新模块文件。
 
 编译器直接提供事件接口、`runtime.GC()` 和 `runtime.Gosched()`。编译客体时，从保存的宿主二进制读取宿主的声明。
 

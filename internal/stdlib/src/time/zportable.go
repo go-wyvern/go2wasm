@@ -105,6 +105,9 @@ func (t Time) After(u Time) bool {
 	return ts > us || ts == us && t.nsec() > u.nsec()
 }
 func (t Time) Before(u Time) bool {
+	if (t.wall|u.wall)&hasMonotonic == 0 {
+		return t.ext < u.ext || t.ext == u.ext && t.wall < u.wall
+	}
 	if t.wall&u.wall&hasMonotonic != 0 {
 		return t.ext < u.ext
 	}
@@ -614,7 +617,13 @@ func (t Time) Sub(u Time) Duration {
 	if t.wall&u.wall&hasMonotonic != 0 {
 		return subMono(t.ext, u.ext)
 	}
-	d := Duration(t.sec()-u.sec())*Second + Duration(t.nsec()-u.nsec())
+	ts, us := t.sec(), u.sec()
+	ds := ts - us
+	d := Duration(ds)*Second + Duration(t.nsec()-u.nsec())
+	const limit = int64(maxDuration / Second)
+	if ts^us >= 0 && -limit < ds && ds < limit {
+		return d
+	}
 
 	switch {
 	case u.Add(d).Equal(t):
@@ -709,6 +718,9 @@ func (t Time) UnixMicro() int64 {
 	return t.unixSec()*1e6 + int64(t.nsec())/1e3
 }
 func (t Time) UnixNano() int64 {
+	if t.wall&hasMonotonic == 0 {
+		return (t.ext+internalToUnix)*1e9 + int64(t.wall)
+	}
 	return (t.unixSec())*1e9 + int64(t.nsec())
 }
 

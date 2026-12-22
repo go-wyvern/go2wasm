@@ -329,6 +329,10 @@ The host and every guest have separate Wasm instances. All instances refer to on
 | Call | A direct method call passes the receiver first. Interface calls look up a method handle by ID, validate the slot and instance generation and use `call_indirect`. |
 | Unload | Unlink the guest’s channel waiters and clear its queue, table entries and static root, then collect. Objects still reachable from the host or another guest survive. Stale callbacks trap after slot reuse. |
 
+Large shared hosts can store the symbol, type and suspension tables as gzip-compressed JSON in the base64 `tablesGzip` field. Package declarations and the contract ID remain directly readable. The Go linker expands the tables before verifying the fingerprint. Ship the matching `web/javascript.js` with a browser host that uses `syscall/js`. Its loader uses `DecompressionStream` for packed tables and also accepts the original plain tables.
+
+The compiler resolves static host pointers and folds constant type initializers into the data segment before packing it. Wasm startup restores the original bytes before any Go package initialization. When scratch space would exceed the configured memory limit, the compiler emits the original segment.
+
 **Rebuild both host and guest when upgrading from ABI v1, v2 or v3.** Body-only changes preserve the ABI v4 contract. Existing standalone Wasm files do not require a rebuild. Named types exposed in public host declarations must be defined in the host package. Direct references to named types in other source packages are unsupported.
 
 ### Expose one package from a larger application

@@ -3,8 +3,6 @@ package codegen
 import (
 	"go/token"
 	"go/types"
-	"maps"
-	"slices"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -18,7 +16,7 @@ func (e *emitter) elideTemporaryRoots(fn *ssa.Function) {
 	if e.intrinsics || len(e.roots) == 0 {
 		return
 	}
-	aliases := make(map[int]int)
+	aliases := make([]int, len(e.Params)+len(e.Locals))
 	for _, id := range e.locals {
 		aliases[id]++
 	}
@@ -81,8 +79,12 @@ func (e *emitter) elideTemporaryRoots(fn *ssa.Function) {
 			}
 		}
 	}
-	for i, id := range slices.Sorted(maps.Keys(e.roots)) {
-		e.roots[id] = 4 * i
+	offset := 0
+	for id := range aliases {
+		if _, ok := e.roots[id]; ok {
+			e.roots[id] = offset
+			offset += 4
+		}
 	}
 }
 

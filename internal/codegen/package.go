@@ -112,22 +112,54 @@ func adapters(n *types.Named, add func(string, *types.Selection)) {
 	}
 }
 
-func (p *program) importedAdapter(sel *types.Selection) (*types.Package, string) {
+// Determine ownership before formatting wrapper names. Most promoted
+// methods of a guest type reuse a host function without a host wrapper.
+func (p *program) hostWrapper(sel *types.Selection) (*types.Package, string) {
 	if p.guest {
-		if pkg, name := adapterSymbol(sel); pkg != nil && p.sharedPackage(pkg.Path()) {
-			return pkg, p.packageSymbol(pkg.Path(), name)
+		t := types.Unalias(sel.Recv())
+		if ptr, ok := t.(*types.Pointer); ok {
+			t = types.Unalias(ptr.Elem())
 		}
-		if fn, ok := sel.Obj().(*types.Func); ok && fn.Signature().Recv() != nil {
-			recv := types.Unalias(fn.Signature().Recv().Type())
-			if ptr, ok := recv.(*types.Pointer); ok {
-				recv = types.Unalias(ptr.Elem())
-			}
-			if named, ok := recv.(*types.Named); ok && !types.IsInterface(named) && named.Obj().Pkg() != nil && p.sharedPackage(named.Obj().Pkg().Path()) {
-				if value := p.root.Prog.FuncValue(fn); value != nil {
-					return named.Obj().Pkg(), p.functionName(value)
-				}
-			}
+		if named, ok := t.(*types.Named); ok && named.Obj().Pkg() != nil && p.sharedPackage(named.Obj().Pkg().Path()) {
+			return adapterSymbol(sel)
 		}
+	}
+	return nil, ""
+}
+
+func (p *program) hostMethod(sel *types.Selection) *ssa.Function {
+	if !p.guest {
+		return nil
+	}
+	fn := sel.Obj().(*types.Func)
+	recv := fn.Signature().Recv()
+	if recv == nil {
+		return nil
+	}
+	t := types.Unalias(recv.Type())
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(ptr.Elem())
+	}
+	if named, ok := t.(*types.Named); ok && named.Obj().Pkg() != nil && p.sharedPackage(named.Obj().Pkg().Path()) && !types.IsInterface(named) {
+		return p.root.Prog.FuncValue(fn)
+	}
+	return nil
+}
+
+func (p *program) hasImportedAdapter(sel *types.Selection) bool {
+	if p.hostMethod(sel) != nil {
+		return true
+	}
+	pkg, _ := p.hostWrapper(sel)
+	return pkg != nil
+}
+
+func (p *program) importedAdapter(sel *types.Selection) (*types.Package, string) {
+	if pkg, name := p.hostWrapper(sel); pkg != nil {
+		return pkg, p.packageSymbol(pkg.Path(), name)
+	}
+	if value := p.hostMethod(sel); value != nil {
+		return sel.Obj().Pkg(), p.functionName(value)
 	}
 	return nil, ""
 }
@@ -173,7 +205,7 @@ func (p *program) interfaceMethods(t types.Type) []*types.Selection {
 		return methods
 	}
 	set := p.root.Prog.MethodSets.MethodSet(t)
-	var methods []*types.Selection
+	methods := make([]*types.Selection, 0, set.Len())
 	for i := range set.Len() {
 		sel := set.At(i)
 		if sel.Obj().(*types.Func).Signature().TypeParams().Len() == 0 {
@@ -396,7 +428,7 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 				add(pkg.Func("newArrayPanic"))
 			}
 			if !p.guest && len(p.sharedPaths) != 0 {
-				for _, name := range []string{"newArrayPanic", "newAssertionPanic", "newBoundsPanic", "newFault", "newMethodPanic", "newPanic"} {
+				for _, name := range frontend.SharedPanicFunctions {
 					p.exports[pkg.Func(name)] = linker.Prefix + "runtime." + name
 					p.runtimeFunctions = append(p.runtimeFunctions, name)
 				}
@@ -424,6 +456,7 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 				p.table = true
 			}
 		}
+		var ops [6]*ssa.Value
 		for _, b := range fn.Blocks {
 			for _, inst := range b.Instrs {
 				if usesScheduler(inst) {
@@ -452,7 +485,7 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 						p.retainReflected(x.X.Type(), add)
 					}
 					for _, sel := range p.interfaceMethods(x.X.Type()) {
-						if _, name := p.importedAdapter(sel); name == "" {
+						if !p.hasImportedAdapter(sel) {
 							add(p.methodValue(sel))
 						}
 					}
@@ -462,7 +495,7 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 						p.table = true
 					}
 				}
-				var ops [6]*ssa.Value
+
 				for _, op := range inst.Operands(ops[:0]) {
 					if f, ok := (*op).(*ssa.Function); ok {
 						if f.Pkg == nil {

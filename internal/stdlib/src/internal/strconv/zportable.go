@@ -659,6 +659,20 @@ func atof64(s string) (f float64, n int, err error) {
 	return f, n, err
 }
 func ParseFloat(s string, bitSize int) (float64, error) {
+	if len(s) > 0 && len(s) <= 7 {
+		var v uint32
+		i := 0
+		for ; i < len(s); i++ {
+			d := s[i] - '0'
+			if d > 9 {
+				break
+			}
+			v = v*10 + uint32(d)
+		}
+		if i == len(s) {
+			return float64(v), nil
+		}
+	}
 	f, n, err := parseFloatPrefix(s, bitSize)
 	if n != len(s) {
 		return 0, ErrSyntax
@@ -818,6 +832,20 @@ const intSize = 32 << (^uint(0) >> 63)
 const IntSize = intSize
 
 func ParseUint(s string, base int, bitSize int) (uint64, error) {
+	if base == 10 && bitSize == 64 && len(s) > 0 && len(s) <= 19 {
+		var v uint64
+		i := 0
+		for ; i < len(s); i++ {
+			d := s[i] - '0'
+			if d > 9 {
+				break
+			}
+			v = v*10 + uint64(d)
+		}
+		if i == len(s) {
+			return v, nil
+		}
+	}
 	const fnParseUint = "ParseUint"
 
 	if s == "" {

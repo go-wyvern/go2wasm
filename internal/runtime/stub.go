@@ -1,5 +1,12 @@
 package runtime
 
+import "math/bits"
+
+func load64(p uint32) uint64     { return uint64(load(p)) | uint64(load(p+4))<<32 }
+func store64(p uint32, v uint64) { store(p, uint32(v)); store(p+4, uint32(v>>32)) }
+
+func leadingZeros(n uint32) uint32 { return uint32(bits.LeadingZeros32(n)) }
+
 // Native tests provide these hooks. When compiling heap.go to Wasm, the
 // frontend supplies intrinsic function declarations instead of this file.
 var (

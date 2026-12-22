@@ -532,6 +532,21 @@ func adapt(path, src string) string {
 		cut("import (", "func Expand(")
 		src = src[:strings.Index(src, "func Getenv(")]
 	case "time/time":
+		patch(`func (t Time) UnixNano() int64 {`, `func (t Time) UnixNano() int64 {
+if t.wall&hasMonotonic==0 {
+    return (t.ext+internalToUnix)*1e9+int64(t.wall)
+}`)
+		patch(`func (t Time) Before(u Time) bool {`, `func (t Time) Before(u Time) bool {
+if (t.wall|u.wall)&hasMonotonic==0 {
+    return t.ext<u.ext || t.ext==u.ext && t.wall<u.wall
+}`)
+		// Same-sign seconds subtract without overflow. Leave the boundary
+		// second and all cases requiring saturation to the upstream check.
+		patch("d := Duration(t.sec()-u.sec())*Second + Duration(t.nsec()-u.nsec())", `ts, us := t.sec(), u.sec()
+		ds := ts-us
+		d := Duration(ds)*Second + Duration(t.nsec()-u.nsec())
+		const limit = int64(maxDuration/Second)
+		if ts^us >= 0 && -limit < ds && ds < limit { return d }`)
 		// The runtime clock is a separate dependency. Calendar conversions
 		// and encodings must remain usable in import-free Wasm.
 		cut("func Since(", "func (t Time) AddDate(")
@@ -576,6 +591,45 @@ func adapt(path, src string) string {
 	case "internal/bytealg/bytealg":
 		cut("import (", "var MaxLen int")
 		patch("func MakeNoZero(n int) []byte", "func MakeNoZero(n int) []byte {return make([]byte,n)}")
+	case "strings/strings":
+		// Avoid building iterators for ASCII boundaries. Preserve the order and number of callback invocations, including a single rune.
+		patch(`return TrimRightFunc(TrimLeftFunc(s, f), f)`, `if len(s)>0 && s[0]<utf8.RuneSelf {
+    if f(rune(s[0])) {s=TrimLeftFunc(s[1:],f)}
+} else {
+    s=TrimLeftFunc(s,f)
+}
+if len(s)>0 && s[len(s)-1]<utf8.RuneSelf {
+    if !f(rune(s[len(s)-1])) {return s}
+    s=s[:len(s)-1]
+}
+return TrimRightFunc(s,f)`)
+	case "internal/strconv/atoi":
+		// Any decimal of at most 19 digits fits uint64. Other bases, widths and syntax errors use the normal parser.
+		patch(`const fnParseUint = "ParseUint"`, `if base==10 && bitSize==64 && len(s)>0 && len(s)<=19 {
+    var v uint64
+    i:=0
+    for ;i<len(s);i++ {
+        d:=s[i]-'0'
+        if d>9 {break}
+        v=v*10+uint64(d)
+    }
+    if i==len(s){return v,nil}
+}
+const fnParseUint = "ParseUint"`)
+	case "internal/strconv/atof":
+		// Small unsigned decimals are exact in both float formats.
+		// Leave signs, exponents, radix prefixes and errors to the parser.
+		patch("f, n, err := parseFloatPrefix(s, bitSize)", `if len(s) > 0 && len(s) <= 7 {
+			var v uint32
+			i := 0
+			for ; i < len(s); i++ {
+				d := s[i]-'0'
+				if d > 9 { break }
+				v = v*10 + uint32(d)
+			}
+			if i == len(s) { return float64(v), nil }
+		}
+		f, n, err := parseFloatPrefix(s, bitSize)`)
 	case "internal/strconv/deps":
 		patch("import \"unsafe\"", "import \"math\"")
 		for _, t := range []string{"32", "64"} {

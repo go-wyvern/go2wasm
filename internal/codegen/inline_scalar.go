@@ -8,16 +8,6 @@ import "golang.org/x/tools/go/ssa"
 // Unlike general inlining, this neither duplicates work nor grows the code.
 func (e *emitter) findInlineScalars(fn *ssa.Function) {
 	for _, block := range fn.Blocks {
-		positions := make(map[ssa.Instruction]int, len(block.Instrs))
-		barriers := make([]int, len(block.Instrs)+1)
-		for i, ins := range block.Instrs {
-			positions[ins] = i
-			barriers[i+1] = barriers[i]
-			_, drain := ins.(*ssa.RunDefers)
-			if e.canSuspend(ins) || drain {
-				barriers[i+1]++
-			}
-		}
 		for i, ins := range block.Instrs {
 			if i+1 == len(block.Instrs) || !tracePureScalar(ins) {
 				continue
@@ -28,12 +18,26 @@ func (e *emitter) findInlineScalars(fn *ssa.Function) {
 				continue
 			}
 			next := (*uses)[0]
-			at, present := positions[next]
-			if !present || at <= i || barriers[at+1] != barriers[i+1] {
+			if next.Block() != block {
 				continue
 			}
-			switch next.(type) {
-			case *ssa.Phi, *ssa.RunDefers:
+			if _, phi := next.(*ssa.Phi); phi {
+				continue
+			}
+			// A single-use scalar normally feeds the next instruction.
+			// Bound the scan for long expressions and keep a local on a miss.
+			found := false
+			for _, candidate := range block.Instrs[i+1 : min(len(block.Instrs), i+33)] {
+				_, drain := candidate.(*ssa.RunDefers)
+				if drain || e.canSuspend(candidate) {
+					break
+				}
+				if candidate == next {
+					found = true
+					break
+				}
+			}
+			if !found {
 				continue
 			}
 			if e.inlineScalars == nil {

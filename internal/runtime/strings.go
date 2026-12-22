@@ -5,7 +5,20 @@ package runtime
 func compareString(a, b uint32) int32 {
 	n, m := load(a+valueLenOffset), load(b+valueLenOffset)
 	p, q := load(a), load(b)
-	for i := uint32(0); i < n && i < m; i++ {
+	if p == q {
+		return int32(n) - int32(m)
+	}
+	end := n
+	if m < end {
+		end = m
+	}
+	i := uint32(0)
+	// Skip identical words, then compare the first unequal byte in
+	// lexicographic order. Neither load crosses a string boundary.
+	for end-i >= 8 && load64(p+i) == load64(q+i) {
+		i += 8
+	}
+	for ; i < end; i++ {
 		if x, y := loadByte(p+i), loadByte(q+i); x != y {
 			return int32(x) - int32(y)
 		}

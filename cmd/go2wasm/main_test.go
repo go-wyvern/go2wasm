@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/go-wyvern/go2wasm/internal/frontend"
+	"github.com/go-wyvern/go2wasm/internal/linker"
 )
 
 func writeFile(t *testing.T, path, src string) {
@@ -84,6 +87,85 @@ func main(){ Answer(40) }
 	}
 }
 
+func TestSharedHostPackages(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeFile(t, "app/go.mod", "module example.org/app\n\ngo 1.26.0\n")
+	writeFile(t, "app/main.go", `package main
+import (_ "example.org/app/service"; _ "example.org/app/counter")
+func main() {}
+`)
+	writeFile(t, "app/service/service.go", `package service
+import "example.org/app/value"
+func New() value.Number { return 40 }
+`)
+	writeFile(t, "app/value/value.go", "package value\ntype Number int32")
+	writeFile(t, "app/counter/counter_js_wasm.go", `//go:build selected
+
+package counter
+func Add(n int32) int32 { return n+2 }
+`)
+	writeFile(t, "guest.go", `package main
+import ("example.org/app/service"; "example.org/app/counter"; "example.org/app/value")
+func Answer() int32 {
+	var n value.Number = service.New()
+	return counter.Add(int32(n))
+}
+`)
+	checkCLI(t, "", "build", "-buildmode=host", "-tags=selected", "-intbits=64",
+		"-wallclock", "-max-memory-pages=16384", "-share", "example.org/app/service",
+		"-share=example.org/app/counter", "-o", "host.wasm", "app")
+	host, err := os.ReadFile("host.wasm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := linker.Read(host, linker.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Path != "example.org/app/service" || c.GoIntBits != 64 || !c.WallClock || c.MaxMemoryPages != 16384 {
+		t.Fatalf("unexpected host options: %s %d %v %d", c.Path, c.GoIntBits, c.WallClock, c.MaxMemoryPages)
+	}
+	// The guest can import both roots and a transitive dependency from the binary alone.
+	if err := os.Rename("app", "hidden"); err != nil {
+		t.Fatal(err)
+	}
+	checkCLI(t, "", "build", "-buildmode=guest", "-host", "host.wasm", "-o", "guest.wasm", "guest.go")
+	checkCLI(t, "42\n", "run", "-host", "host.wasm", "-func", "Answer", "guest.wasm")
+	checkCLI(t, "42\n", "run", "-host", "host.wasm", "-func", "Answer", "guest.go")
+}
+
+func TestListSources(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOPROXY", "off")
+	t.Setenv("GOFLAGS", "-modfile=local.mod")
+	writeFile(t, "app/go.mod", "module example.org/app\n")
+	writeFile(t, "app/local.mod", `module example.org/app
+go 1.26.0
+require example.org/dep v1.0.0
+replace example.org/dep => ../dep
+`)
+	writeFile(t, "app/main.go", "package main\nimport _ \"example.org/dep\"\nfunc main() {}")
+	writeFile(t, "dep/go.mod", "module example.org/dep\n\ngo 1.26.0\n")
+	writeFile(t, "dep/data_js_wasm.go", `//go:build selected && !cgo
+
+package dep
+import _ "embed"
+//go:embed message.txt
+var Message string
+`)
+	writeFile(t, "dep/message.txt", "hello")
+	opts := sourceOptions{tags: "selected", mod: "readonly"}
+	app, deps, err := opts.readSources("app", linker.Contract{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep := deps["example.org/dep"]
+	if app["main.go"] == nil || len(deps) != 1 || dep["data_js_wasm.go"] == nil || string(dep[frontend.EmbedPrefix+"message.txt"]) != "hello" {
+		t.Fatal("go list did not select the module replacement, Web source and embed asset")
+	}
+}
+
 func TestSourceImports(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv("PATH", "")
@@ -129,7 +211,7 @@ func Get() int {return dep.Value()}
 import _ "`+name+`"
 func main(){}
 `)
-		if _, _, err := readSources("bad.go", ""); err == nil || !strings.Contains(err.Error(), name) {
+		if _, _, err := (sourceOptions{}).readSources("bad.go", linker.Contract{}); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("import %q got %v", name, err)
 		}
 	}
@@ -192,6 +274,12 @@ func TestErrors(t *testing.T) {
 		{"build", "-buildmode=guest"},
 		{"build", "-buildmode=unknown"},
 		{"build", "-hostpath", "example.org/counter"},
+		{"build", "-share", "example.org/counter"},
+		{"build", "-buildmode=host", "-share", "example.org/missing"},
+		{"build", "-buildmode=host", "-share", "example.org/counter", "-hostpath", "api"},
+		{"build", "-buildmode=host", "-share=../bad"},
+		{"build", "-buildmode=host", "-intbits=16"},
+		{"build", "-mod=invalid"},
 		{"run", "-event", "1", "main.go"},
 		{"build", "-host", "main.go"},
 		{"build", "-buildmode=host", "-host", "main.go"},
@@ -303,7 +391,7 @@ func TestInvalidEmbed(t *testing.T) {
 	for _, pattern := range []string{"../secret", "link", "sub/document", "sub", "missing"} {
 		writeFile(t, "dir/main.go", "package main\nimport _ \"embed\"\n//go:embed "+pattern+"\nvar a string\nfunc main(){}")
 		for _, target := range []string{"dir", "dir/main.go"} {
-			if _, _, err := readSources(target, ""); err == nil {
+			if _, _, err := (sourceOptions{}).readSources(target, linker.Contract{}); err == nil {
 				t.Errorf("accepted %s from %s", pattern, target)
 			}
 		}

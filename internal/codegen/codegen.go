@@ -26,6 +26,7 @@ type program struct {
 	clockImport int // system clock import index plus one
 
 	smallFrames               int // first fixed-size shadow frame helper in a linked host
+	invokeAdapters            map[string]int
 	smallBoxes                map[*types.Basic]int
 	constantBoxes             map[boxKey]int
 	hostSymbols               map[*types.Package][]string
@@ -49,6 +50,7 @@ type program struct {
 	recursive                 bool
 	globalsEnd                int
 	reflectList               int
+	reflectHead               int // last host type in the prelinked knownTypes list
 	typeFactory               bool
 	reflectedValues           map[types.Type]bool
 	reflectCalls              map[string]reflectCall
@@ -67,8 +69,11 @@ type program struct {
 	deferSites                map[*ssa.Function][]*ssa.Defer
 	hostPath                  string
 	sharedPaths               []string
+	sharedSet                 map[string]bool
 	hostCallbacks             []string
 	sharedTypes               map[string]linker.Type
+	lookupType                func(string) (linker.Type, bool)
+	lookupSuspend             func(string) (bool, bool)
 	table                     bool
 	exports                   map[*ssa.Function]string
 	extern                    map[string]*ssa.Function
@@ -96,14 +101,15 @@ type program struct {
 	reflectMethods            map[string]int // interned immutable rtype method arrays
 	reflectionCopies          []reflectionCopy
 	reflectionCopyTable       int
-	hostMethodRecords         map[string]map[string]reflectionCopy
+	hostMethodRecords         map[*types.Named]*methodRecords
 	methodRecordKeys          map[*types.Func]string
-	sharedAncestors           map[string]*sharedAncestor
+	ancestorPaths             map[embeddedReceiver]int
 	ancestorSelections        map[*types.Selection]*sharedAncestor
 	descriptorCopies          []descriptorCopy
 	descriptorCopyTable       int
 	typeInit                  wasm.Buf
 	metadataTables            []metadataTable
+	metadataRefs              []metadataRef
 	packedLiterals            []byte
 	staticRefs                []staticRef
 	wantPointers, wantMethods bool
@@ -185,6 +191,7 @@ func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 	p := program{layout: model, root: pkg, hostAPI: hostAPI, mountRoot: mountRoot, hostPath: contract.Path, table: contract.Kind != "", indices: make(map[*ssa.Function]int), globals: make(map[*ssa.Global]int), guest: contract.Kind == linker.Guest}
 	p.sharedPaths, p.hostCallbacks = contract.Paths, contract.Symbols
 	p.sharedTypes = contract.Types
+	p.lookupType, p.lookupSuspend = contract.LookupType, contract.LookupSuspend
 	p.sharedReflectCalls = contract.ReflectCalls
 	p.sharedSuspends = contract.Suspends
 	p.typeMetadata = contract.TypeMetadata
@@ -375,20 +382,30 @@ func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 		return wasm.Module{}, err
 	}
 	p.prepareReflectionCopies()
-	p.compactMetadata()
-	p.packLiteralSegment()
 	if memory || len(p.inits) > 0 {
 		end += (p.zeroSize + 7) &^ 7
+		if p.guest {
+			p.compactMetadata()
+		} else {
+			p.finalizeStaticData(end)
+		}
 		end += len(m.Data)
 		if end > maxBytes-p.shadowBytes() {
 			return wasm.Module{}, fmt.Errorf("static data exceeds linear memory limit")
 		}
-		if p.packedScratch() > maxBytes-p.shadowBytes()-end {
+		p.packLiteralSegment()
+		available := maxBytes - end
+		if p.guest {
+			available -= p.shadowBytes()
+		}
+		if p.packedScratch() > available {
 			// Compression may use temporary scratch bytes, but must not reject
 			// an otherwise representable module close to the memory limit.
 			p.packedLiterals = nil
 		}
-		p.start(&m, end, memory)
+		if err := p.start(&m, end, memory); err != nil {
+			return wasm.Module{}, err
+		}
 	}
 	if contract.Kind == linker.Host && len(p.sharedPaths) != 0 {
 		types := make(map[string]linker.Type)
@@ -406,7 +423,10 @@ func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 		}
 		contract = contract.WithTypes(types).WithReflectCalls(reflectCalls)
 		contract = contract.WithSuspends(p.exportSuspensions())
-		m.Contract, _ = json.Marshal(contract)
+		m.Contract, err = contract.EncodeHost()
+		if err != nil {
+			return wasm.Module{}, err
+		}
 		// Attach is the one runtime symbol carrying the finalized contract ID.
 		for i := range m.Functions {
 			if strings.HasPrefix(m.Functions[i].Export, linker.Prefix+"attach_") {
@@ -420,6 +440,10 @@ func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 	compactSymbols(&m, contract)
 	if p.guest {
 		wasm.CompactImports(&m)
+	} else if contract.Kind == linker.Host {
+		for i := range m.Functions {
+			wasm.CompactLocals(&m.Functions[i])
+		}
 	}
 	return m, nil
 }
@@ -522,12 +546,13 @@ func (p *program) needsMemory(fn *ssa.Function) bool {
 	for i := 0; i < results.Len(); i++ {
 		check(results.At(i).Type())
 	}
+	var ops [6]*ssa.Value
 	for _, b := range fn.Blocks {
 		for _, inst := range b.Instrs {
 			if v, ok := inst.(ssa.Value); ok {
 				check(v.Type())
 			}
-			var ops [6]*ssa.Value
+
 			for _, operand := range inst.Operands(ops[:0]) {
 				if *operand != nil {
 					check((*operand).Type())
@@ -614,8 +639,20 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 		p.firstType++
 	}
 	p.firstType += len(p.finalizerShapes)
+	adapters, err := p.reserveInvokes(funcs)
+	if err != nil {
+		return err
+	}
 	if err := p.prepareReflectCalls(funcs); err != nil {
 		return err
+	}
+	for _, sig := range adapters {
+		f, err := p.invokeAdapter(sig)
+		if err != nil {
+			return err
+		}
+		p.invokeAdapters[reflectShape(sig)] = len(m.Imports) + len(m.Functions)
+		m.Functions = append(m.Functions, f)
 	}
 	p.prepareFinalizers()
 	first = len(m.Imports) + len(m.Functions)

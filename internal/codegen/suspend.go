@@ -86,7 +86,7 @@ func (p *program) findSuspensions(funcs []*ssa.Function) {
 				}
 				callers[f] = append(callers[f], caller)
 				if p.guest && p.sharedFunction(f) {
-					waits, known := p.sharedSuspends[p.functionName(f)]
+					waits, known := p.sharedSuspend(p.functionName(f))
 					if !known || waits {
 						mark(f)
 					}
@@ -211,7 +211,23 @@ func (e *emitter) restore() {
 	e.local(wasm.LocalTee, ptr)
 	e.Code.Mem(wasm.I32Load, 2, 4)
 	e.local(wasm.LocalSet, e.pc)
+	// A resumed activation may occupy a different part of the shadow
+	// stack. Restore private string iterators by value and rebase their
+	// locals. No Go code can hold an alias to an iterator.
+	if e.frameBytes != 0 {
+		e.tempAddress(-e.frameBytes)
+		e.local(wasm.LocalGet, ptr)
+		e.i32(8 + 8*len(e.live))
+		e.Code.Op(wasm.I32Add)
+		e.i32(e.frameBytes)
+		e.Code.Copy()
+	}
 	for i, k := range e.live {
+		if slot, ok := e.resultRootSlots[k.id]; ok {
+			e.tempAddress(-slot.offset)
+			e.set(k.id)
+			continue
+		}
 		op, _, align := slotOps(k.kind)
 		e.local(wasm.LocalGet, ptr)
 		e.Code.Mem(op, align, 8+i*8)
@@ -223,7 +239,7 @@ func (e *emitter) restore() {
 	e.i32(4)
 	e.Code.Op(wasm.I32Add)
 	e.i32(0)
-	e.i32(4 + 8*len(e.live))
+	e.i32(4 + 8*len(e.live) + e.frameBytes)
 	e.Code.Fill()
 	e.Code.Op(wasm.End)
 }
@@ -241,23 +257,39 @@ func (e *emitter) unwind(pc int) {
 // Every suspension point saves the same locals. Emit the spill sequence
 // once per function, even if hundreds of different calls can suspend.
 func (e *emitter) saveFrame() {
-	e.i32(8 + 8*len(e.live))
+	e.i32(8 + 8*len(e.live) + e.frameBytes)
 	e.local(wasm.LocalGet, e.pc)
 	e.helper("pushFrame")
 	ptr := e.scratch()
 	e.local(wasm.LocalSet, ptr)
 	for i, k := range e.live {
+		if _, ok := e.resultRootSlots[k.id]; ok {
+			continue
+		}
 		_, op, align := slotOps(k.kind)
 		e.local(wasm.LocalGet, ptr)
 		e.local(wasm.LocalGet, k.id)
 		e.Code.Mem(op, align, 8+i*8)
+	}
+	if e.frameBytes != 0 {
+		e.local(wasm.LocalGet, ptr)
+		e.i32(8 + 8*len(e.live))
+		e.Code.Op(wasm.I32Add)
+		e.tempAddress(-e.frameBytes)
+		e.i32(e.frameBytes)
+		e.Code.Copy()
 	}
 	e.leaveFrame()
 	e.zeroReturn()
 }
 
 func (e *emitter) zeroReturn() {
-	for _, t := range e.Results {
+	e.zeroValues(e.Results)
+	e.Code.Op(wasm.Return)
+}
+
+func (e *emitter) zeroValues(kinds []byte) {
+	for _, t := range kinds {
 		switch t {
 		case wasm.F32:
 			e.Code.Op(wasm.F32Const, 0, 0, 0, 0)
@@ -267,7 +299,6 @@ func (e *emitter) zeroReturn() {
 			e.integer(t, 0)
 		}
 	}
-	e.Code.Op(wasm.Return)
 }
 
 func (e *emitter) leaveFrame() {

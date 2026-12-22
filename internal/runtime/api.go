@@ -222,11 +222,7 @@ func (f *Frames) Next() (frame Frame, more bool) {
 // Write directly to the caller's buffer. In particular a short Stack
 // request should not allocate a frame, strings or a slice per field.
 func stackText(buf []byte, n int, s string) int {
-	for i := 0; n < len(buf) && i < len(s); i++ {
-		buf[n] = s[i]
-		n++
-	}
-	return n
+	return n + copy(buf[n:], s)
 }
 
 func stackUint(buf []byte, n int, value uint32) int {
@@ -247,12 +243,11 @@ func stackUint(buf []byte, n int, value uint32) int {
 // Copy only the prefix that fits, without materializing a Go string header.
 func stackName(buf []byte, n int, base, field uintptr) int {
 	src := base + uintptr(word(field))
-	length := uintptr(word(field + 4))
-	for i := uintptr(0); n < len(buf) && i < length; i++ {
-		buf[n] = *(*byte)(unsafe.Pointer(src + i))
-		n++
+	length := min(int(word(field+4)), len(buf)-n)
+	if length == 0 {
+		return n
 	}
-	return n
+	return n + copy(buf[n:], unsafe.Slice((*byte)(unsafe.Pointer(src)), length))
 }
 
 // A cooperative task can inspect its running Wasm stack. Suspended tasks

@@ -54,3 +54,34 @@ func (e *emitter) mathIntrinsic(fn *ssa.Function, args []ssa.Value) (bool, error
 	e.Code.Op(op)
 	return true, nil
 }
+
+// A direct call to a Go wrapper that forwards its parameters to a single
+// intrinsic has exactly the same result. Function values still use the
+// ordinary entry and table slot. Never bypass a user-provided definition.
+func (e *emitter) mathWrapper(fn *ssa.Function) *ssa.Function {
+	if len(fn.Blocks) != 1 || len(fn.Blocks[0].Instrs) != 2 {
+		return nil
+	}
+	body := fn.Blocks[0].Instrs
+	op, ok := body[0].(*ssa.Call)
+	if !ok || len(op.Call.Args) != len(fn.Params) {
+		return nil
+	}
+	inner, ok := op.Call.Value.(*ssa.Function)
+	if !ok || inner.Pkg == nil || inner.Blocks != nil || mathInstructions[inner.Pkg.Pkg.Path()][inner.Name()] == 0 {
+		return nil
+	}
+	if _, defined := e.indices[inner]; defined {
+		return nil
+	}
+	ret, ok := body[1].(*ssa.Return)
+	if !ok || len(ret.Results) != 1 || ret.Results[0] != op {
+		return nil
+	}
+	for i, arg := range op.Call.Args {
+		if arg != fn.Params[i] {
+			return nil
+		}
+	}
+	return inner
+}

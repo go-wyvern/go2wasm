@@ -20,6 +20,7 @@ import (
 
 	"github.com/go-wyvern/go2wasm"
 	"github.com/go-wyvern/go2wasm/internal/frontend"
+	"github.com/go-wyvern/go2wasm/internal/linker"
 	"github.com/go-wyvern/go2wasm/internal/stdlib"
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
@@ -27,14 +28,18 @@ import (
 
 const usage = `Usage:
   go2wasm build [-buildmode=standalone] [-goroot directory] [-o main.wasm] [file.go | directory]
-  go2wasm build -buildmode=host [-hostpath import/path] -o host.wasm [file.go | directory]
+  go2wasm build -buildmode=host [-hostpath import/path | -share import/path ...] -o host.wasm [file.go | directory]
   go2wasm build -buildmode=guest -host host.wasm -o guest.wasm [file.go | directory]
   go2wasm run [-goroot directory] [-host host.wasm [-event id[=value]]...] [-func main] [file.go | directory | file.wasm] [args...]
 
 Use -goroot on build and run to mount a read-only directory at /goroot.
 The input defaults to the current directory. Directory builds target js/wasm.
 The default output is main.wasm. Use -host to link a guest against a compiled host.
-The host import path defaults to "host". Source imports resolve offline.
+The host import path defaults to "host". Repeat -share to expose imported packages
+and their dependencies to guests. The first shared package is the primary import.
+Use -tags tag1,tag2 for source selection. Imports resolve offline by default.
+For host or standalone builds, -mod=mod, -mod=readonly or -mod=vendor uses go list.
+These builds also accept -intbits 32|64, -max-memory-pages N and -wallclock.
 Repeat -event to dispatch events to the guest in order after the export returns.
 Each event has a decimal uint32 ID and an optional finite float64 value (default 0).
 Arguments are decimal unless prefixed with 0x, 0o or 0b.
@@ -59,13 +64,31 @@ func cli(args []string, out io.Writer) error {
 	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var output, mode, name, hostPath, hostImport string
+	var sources sourceOptions
+	var shared []string
 	var events []event
+	engine := go2wasm.New()
 	root := flags.String("goroot", "", "read-only Go source directory")
 	wallClock := flags.Bool("wallclock", false, "sample the system clock in time.Now")
+	flags.StringVar(&sources.tags, "tags", "", "comma-separated build tags")
 	flags.StringVar(&hostPath, "host", "", "compiled host module")
 	switch cmd {
 	case "build":
 		flags.StringVar(&hostImport, "hostpath", "", "Go import path exposed to guests")
+		flags.Func("share", "share an imported package with guests", func(name string) error {
+			if err := module.CheckImportPath(name); err != nil {
+				return err
+			}
+			switch name {
+			case "runtime", "unsafe", frontend.EventPath, frontend.ConsolePath:
+				return fmt.Errorf("reserved host path %q", name)
+			}
+			shared = append(shared, name)
+			return nil
+		})
+		flags.StringVar(&sources.mod, "mod", "", "use go list with mod, readonly or vendor")
+		flags.IntVar(&engine.IntBits, "intbits", 0, "Go int width in bits")
+		flags.IntVar(&engine.MaxMemoryPages, "max-memory-pages", 0, "maximum memory in 64 KiB pages")
 		flags.StringVar(&output, "o", "main.wasm", "output file")
 		flags.StringVar(&mode, "buildmode", "standalone", "module kind")
 	case "run":
@@ -102,6 +125,25 @@ func cli(args []string, out io.Writer) error {
 		if hostImport != "" && mode != "host" {
 			return errors.New("-hostpath requires -buildmode=host")
 		}
+		if len(shared) != 0 {
+			if mode != "host" {
+				return errors.New("-share requires -buildmode=host")
+			}
+			if hostImport != "" {
+				return errors.New("-hostpath and -share are mutually exclusive")
+			}
+		}
+		if mode == "guest" && (sources.mod != "" || engine.IntBits != 0 || engine.MaxMemoryPages != 0) {
+			return errors.New("-mod, -intbits and -max-memory-pages require a standalone or host build")
+		}
+		switch sources.mod {
+		case "", "mod", "readonly", "vendor":
+		default:
+			return fmt.Errorf("unsupported -mod value %q", sources.mod)
+		}
+		if engine.IntBits != 0 && engine.IntBits != 32 && engine.IntBits != 64 {
+			return errors.New("-intbits must be 32 or 64")
+		}
 		if err := checkBuild(mode, hostPath, output); err != nil {
 			return err
 		}
@@ -120,7 +162,6 @@ func cli(args []string, out io.Writer) error {
 		}
 	}
 
-	engine := go2wasm.New()
 	if *root != "" && (hostPath != "" || cmd == "build" && mode != "standalone") {
 		return errors.New("-goroot requires a standalone module")
 	}
@@ -130,7 +171,7 @@ func cli(args []string, out io.Writer) error {
 	if cmd == "run" && filepath.Ext(input) == ".wasm" {
 		module, err = os.ReadFile(input)
 	} else {
-		module, err = compile(engine, input, mode, host)
+		module, err = sources.compile(engine, input, mode, host, shared)
 	}
 	if err != nil {
 		return err
@@ -247,16 +288,21 @@ func run(engine *go2wasm.Engine, host, module []byte, name string, args []string
 	return err
 }
 
-func compile(engine *go2wasm.Engine, path, mode string, host []byte) ([]byte, error) {
-	var hostImport string
-	var err error
+type sourceOptions struct {
+	mod, tags string
+}
+
+func (opts sourceOptions) compile(engine *go2wasm.Engine, path, mode string, host []byte, shared []string) ([]byte, error) {
+	var contract linker.Contract
 	if host != nil {
-		hostImport, err = go2wasm.HostImportPath(host)
+		var err error
+		contract, err = linker.Read(host, linker.Host)
 		if err != nil {
 			return nil, err
 		}
+		engine.IntBits = contract.GoIntBits
 	}
-	files, packages, err := readSources(path, hostImport)
+	files, packages, err := opts.readSources(path, contract)
 	if err != nil {
 		return nil, err
 	}
@@ -264,6 +310,8 @@ func compile(engine *go2wasm.Engine, path, mode string, host []byte) ([]byte, er
 	switch {
 	case host != nil:
 		return engine.CompileGuest(files, host)
+	case len(shared) != 0:
+		return engine.CompileHostPackages(files, shared...)
 	case mode == "host":
 		return engine.CompileHost(files)
 	default:
@@ -273,10 +321,16 @@ func compile(engine *go2wasm.Engine, path, mode string, host []byte) ([]byte, er
 
 // Resolve only packages reachable from the selected entry point. Synthetic
 // declarations are supplied by the SDK, even if a local package has that path.
-func readSources(input, hostImport string) (map[string][]byte, map[string]map[string][]byte, error) {
+func (opts sourceOptions) readSources(input string, contract linker.Contract) (map[string][]byte, map[string]map[string][]byte, error) {
+	if opts.mod != "" {
+		return opts.listSources(input)
+	}
 	target := build.Default
 	target.GOOS, target.GOARCH, target.CgoEnabled = "js", "wasm", false
 	target.ToolTags = nil
+	if opts.tags != "" {
+		target.BuildTags = strings.Split(opts.tags, ",")
+	}
 	if gopath := os.Getenv("GOPATH"); gopath != "" {
 		target.GOPATH = gopath
 	}
@@ -302,7 +356,10 @@ func readSources(input, hostImport string) (map[string][]byte, map[string]map[st
 	for len(pending) > 0 {
 		name := pending[0]
 		pending = pending[1:]
-		if packages[name] != nil || stdlib.Has(name) || name == "runtime" || name == "github.com/go-wyvern/go2wasm/event" || (hostImport != "" && name == hostImport) {
+		if name == contract.Path || contract.Packages[name] != nil {
+			continue
+		}
+		if packages[name] != nil || stdlib.Has(name) || name == "runtime" || name == frontend.EventPath {
 			continue
 		}
 		if modules == nil {
@@ -367,14 +424,23 @@ func readDir(target *build.Context, dir string) (map[string][]byte, []string, er
 	if err != nil {
 		return nil, nil, err
 	}
-	files := make(map[string][]byte, len(pkg.GoFiles))
-	for _, name := range pkg.GoFiles {
-		files[name], err = os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			return nil, nil, err
-		}
+	files, err := readGoFiles(dir, pkg.GoFiles)
+	if err != nil {
+		return nil, nil, err
 	}
 	return files, pkg.Imports, readAssets(dir, files, pkg.EmbedPatterns)
+}
+
+func readGoFiles(dir string, names []string) (map[string][]byte, error) {
+	files := make(map[string][]byte, len(names))
+	for _, name := range names {
+		src, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return nil, err
+		}
+		files[name] = src
+	}
+	return files, nil
 }
 
 // The nearest go.mod controls local replacements for the entire build.

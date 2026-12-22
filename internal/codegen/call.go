@@ -11,7 +11,7 @@ import (
 
 func (e *emitter) helper(name string) {
 	switch name {
-	case "makeChan", "closeChan", "communicate", "index", "asArray", "subSlice", "subString", "makeSlice", "appendSlice", "mapSlot", "interfaceEqual", "concatString", "cloneBytes", "runesFromString", "stringFromRunes":
+	case "makeChan", "closeChan", "communicate", "index", "asArray", "subSliceInto", "appendSliceInto", "subSlice", "subString", "makeSlice", "appendSlice", "mapSlot", "interfaceEqual", "concatString", "cloneBytes", "runesFromString", "stringFromRunes":
 		e.checkFault = true
 	}
 	id, ok := e.helpers[name]
@@ -78,6 +78,13 @@ func (e *emitter) call(x *ssa.Call) error {
 		return e.intrinsic(fn.Name(), c.Args)
 	}
 	id, ok := e.indices[fn]
+	if ok && id >= len(e.module.Imports) {
+		if inner := e.mathWrapper(fn); inner != nil && len(c.Args) == len(fn.Params) {
+			if handled, err := e.mathIntrinsic(inner, c.Args); handled {
+				return err
+			}
+		}
+	}
 	if !ok {
 		if fn.Blocks == nil && serviceFunc(fn, "time", "sampleClock") {
 			// Only modules already using syscall/js may sample the host
@@ -237,6 +244,8 @@ func (e *emitter) intrinsic(name string, args []ssa.Value) error {
 		}
 	}
 	switch name {
+	case "leadingZeros":
+		e.Code.Op(wasm.I32Clz)
 	case "clearJS":
 		e.word(runtime.StaticRoots)
 		e.i32(0)
@@ -284,6 +293,10 @@ func (e *emitter) intrinsic(name string, args []ssa.Value) error {
 		e.Code.Mem(wasm.I32Load8U, 0, 0)
 	case "storeByte":
 		e.Code.Mem(wasm.I32Store8, 0, 0)
+	case "load64":
+		e.Code.Mem(wasm.I64Load, 2, 0)
+	case "store64":
+		e.Code.Mem(wasm.I64Store, 2, 0)
 	case "load":
 		e.Code.Mem(wasm.I32Load, 2, 0)
 	case "store":

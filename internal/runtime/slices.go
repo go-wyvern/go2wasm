@@ -24,16 +24,29 @@ func nonnull(p uint32) uint32 {
 }
 
 func index(base, length, i, stride uint32) uint32 {
-	if i >= length || base > heapMax || stride != 0 && i > (heapMax-base)/stride {
+	// Multiplying two uint32 values and adding a uint32 fits in 64 bits.
+	at := uint64(base) + uint64(i)*uint64(stride)
+	if i >= length || at > heapMax {
 		store(fault, faultBounds)
 		return 0
 	}
-	return base + i*stride
+	return uint32(at)
 }
 
 func snapshot(p, size uint32) uint32 {
 	dst := alloc(size)
-	move(dst, p, size)
+	// Inline the immutable interface, string and slice headers.
+	if size == 8 || size == 16 || size == 24 {
+		store64(dst, load64(p))
+		if size >= 16 {
+			store64(dst+8, load64(p+8))
+		}
+		if size == 24 {
+			store64(dst+16, load64(p+16))
+		}
+	} else {
+		move(dst, p, size)
+	}
 	return dst
 }
 
@@ -65,11 +78,25 @@ func makeSlice(length, capacity, stride uint32) uint32 {
 	if size == 0 {
 		size = 8
 	}
-	p := alloc(valueSliceData + size)
+	// An element smaller than a Wasm pointer cannot hold a Go reference.
+	// The header points only into this same block. In particular, scanning
+	// arbitrary file bytes as addresses can retain unrelated allocations.
+	var p uint32
+	if stride < 4 {
+		p = allocRaw(valueSliceData + size)
+	} else {
+		p = alloc(valueSliceData + size)
+	}
 	return header(p, p+valueSliceData, length, capacity)
 }
 
 func subSlice(base, capacity, lo, hi, max, stride uint32) uint32 {
+	return subSliceInto(base, capacity, lo, hi, max, stride, 0)
+}
+
+// A caller with a confined result can supply a zeroed shadow-frame header.
+// The backing storage still follows the ordinary heap and aliasing rules.
+func subSliceInto(base, capacity, lo, hi, max, stride, slot uint32) uint32 {
 	if lo > hi || hi > max || max > capacity {
 		store(fault, faultSlice)
 		return 0
@@ -80,7 +107,10 @@ func subSlice(base, capacity, lo, hi, max, stride uint32) uint32 {
 	if lo != max {
 		base += lo * stride
 	}
-	return header(alloc(valueSliceBytes), base, hi-lo, max-lo)
+	if slot == 0 {
+		slot = alloc(valueSliceBytes)
+	}
+	return header(slot, base, hi-lo, max-lo)
 }
 
 func asArray(s, length uint32) uint32 {
@@ -105,6 +135,12 @@ func clearSlice(dst, stride uint32) {
 }
 
 func appendSlice(dst, src, stride uint32) uint32 {
+	return appendSliceInto(dst, src, stride, 0)
+}
+
+// A caller with a confined result can supply a zeroed shadow-frame header.
+// The backing storage still follows the ordinary heap and aliasing rules.
+func appendSliceInto(dst, src, stride, slot uint32) uint32 {
 	n := load(dst + valueLenOffset)
 	add := load(src + valueLenOffset)
 	if add == 0 {
@@ -117,7 +153,10 @@ func appendSlice(dst, src, stride uint32) uint32 {
 	capacity := load(dst + valueCapOffset)
 	var out uint32
 	if n+add <= capacity {
-		out = header(alloc(valueSliceBytes), load(dst), n+add, capacity)
+		if slot == 0 {
+			slot = alloc(valueSliceBytes)
+		}
+		out = header(slot, load(dst), n+add, capacity)
 	} else {
 		capacity *= 2
 		if capacity < n+add || capacity > 0x7fffffff {
@@ -132,4 +171,20 @@ func appendSlice(dst, src, stride uint32) uint32 {
 	// memory.copy preserves Go's overlapping append semantics.
 	move(load(out)+n*stride, load(src), add*stride)
 	return out
+}
+
+// A normal boxed interface is built as [payload address, descriptor, payload].
+// Assigning an interface copies just the first two words. Recover that original
+// immutable header when reading a copy, even after its container is overwritten.
+// Reflection can build headers with a separate payload. Keep copying those.
+func snapshotInterface(p uint32) uint32 {
+	h := load64(p)
+	if h == 0 {
+		return 0
+	}
+	slot := uint32(h)
+	if slot >= 8 && slot <= heapMax && load64(slot-8) == h {
+		return slot - 8
+	}
+	return snapshot(p, 8)
 }

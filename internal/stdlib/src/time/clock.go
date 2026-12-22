@@ -19,27 +19,63 @@ func clock() *int64 {
 	if bubble := runtime.BubbleClock(); bubble != nil {
 		return (*int64)(bubble)
 	}
-	return (*int64)(unsafe.Pointer(uintptr(232)))
+	return systemClock()
 }
+
+func systemClock() *int64 { return (*int64)(unsafe.Pointer(uintptr(232))) }
 
 // wallNow is replaced with a system-clock import only when WallClock is
 // requested. Raw Wasm and the default compiler keep the virtual fallback.
 func wallNow() int64 { return *clock() }
 
-func Now() Time {
-	if runtime.CurrentBubble() != 0 {
-		return Unix(0, *clock())
-	}
-	now := wallNow()
-	if *clock() > now {
-		now = *clock()
+func nowNanos() int64 {
+	var now int64
+	if bubble := runtime.BubbleClock(); bubble != nil {
+		now = *(*int64)(bubble)
 	} else {
-		*clock() = now
+		current := systemClock()
+		now = wallNow()
+		if *current > now {
+			now = *current
+		} else {
+			*current = now
+		}
 	}
-	return Unix(0, now)
+	return now
 }
 
-func Since(t Time) Duration { return Now().Sub(t) }
+func Now() Time {
+	now := nowNanos()
+	// Normalize Unix nanoseconds before constructing the result. The
+	// caller can then supply the storage for this non-escaping Time.
+	sec, nsec := now/1e9, now%1e9
+	if nsec < 0 {
+		sec--
+		nsec += 1e9
+	}
+	wall, ext, loc := uint64(nsec), sec+unixToInternal, Local
+	return Time{wall, ext, loc}
+}
+
+func Since(t Time) Duration {
+	// The portable wall clock carries no monotonic field. In the common
+	// Unix-nanosecond range, compute the signed difference directly.
+	now := nowNanos()
+	const bound = int64(maxDuration / Second)
+	sec := t.ext + internalToUnix
+	if t.wall&hasMonotonic == 0 && -bound < sec && sec < bound {
+		then := sec*1e9 + int64(t.wall)
+		d := now - then
+		if (now^then) >= 0 || (now^d) >= 0 {
+			return Duration(d)
+		}
+		if now < 0 {
+			return minDuration
+		}
+		return maxDuration
+	}
+	return Unix(0, now).Sub(t)
+}
 func Until(t Time) Duration { return t.Sub(Now()) }
 
 func Sleep(d Duration) {
@@ -88,7 +124,7 @@ func (q *alarmQueue) clock() *int64 {
 	if q.bubble != 0 {
 		return (*int64)(unsafe.Pointer(q.bubble))
 	}
-	return (*int64)(unsafe.Pointer(uintptr(232)))
+	return systemClock()
 }
 
 func (a *alarm) checkBubble() {

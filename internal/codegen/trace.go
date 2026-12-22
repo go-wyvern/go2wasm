@@ -302,3 +302,55 @@ func (e *emitter) linkTrace() {
 		e.Code.Mem(wasm.I32Store, 2, 4)
 	}
 }
+
+// A leaf made up entirely of register operations cannot observe its caller,
+// trigger a collection, suspend, or unwind a panic. Keep its PC table (the
+// function may be reflected), but omit the dynamic shadow frame.
+func (e *emitter) registerLeaf(fn *ssa.Function) bool {
+	if e.intrinsics || e.suspends[fn] || len(fn.FreeVars) != 0 || e.frameBytes != 0 || e.tempSize != 0 || e.resultPlan != nil {
+		return false
+	}
+	for _, block := range fn.Blocks {
+		for _, ins := range block.Instrs {
+			switch x := ins.(type) {
+			case *ssa.Jump, *ssa.If, *ssa.Extract:
+			case *ssa.Return:
+				for _, r := range x.Results {
+					if _, ok := r.(*ssa.Function); ok {
+						return false
+					}
+				}
+			case *ssa.Phi:
+				if isFunc(x.Type()) {
+					return false
+				}
+			case *ssa.Convert:
+				if !numericRegister(x.X.Type()) || !numericRegister(x.Type()) {
+					return false
+				}
+			case *ssa.TypeAssert:
+				if !x.CommaOk || types.IsInterface(x.AssertedType) {
+					return false
+				}
+			case *ssa.Call:
+				fn, ok := x.Call.Value.(*ssa.Function)
+				if !ok || fn.Pkg == nil || fn.Blocks != nil || mathInstructions[fn.Pkg.Pkg.Path()][fn.Name()] == 0 {
+					return false
+				}
+				if _, defined := e.indices[fn]; defined {
+					return false
+				}
+			default:
+				if !tracePureScalar(ins) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func numericRegister(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&(types.IsInteger|types.IsFloat) != 0
+}

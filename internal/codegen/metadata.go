@@ -18,10 +18,8 @@ type metadataValue struct {
 	xor        bool
 }
 
-type metadataFixup struct {
-	offset int
-	value  metadataValue
-}
+// pc is the byte position between two initializer instructions.
+type metadataRef struct{ pc, offset, target int }
 
 type metadataTable struct {
 	value         metadataValue
@@ -56,26 +54,71 @@ func metadataIndex(code []byte, at *int) (int, bool) {
 	return int(x), true
 }
 
+// All absolute pointers must be finalized before compressing a host. Resolve
+// the original static data first, then replay the initializer's stores in order.
+func (p *program) finalizeStaticData(base int) {
+	e := emitter{program: p}
+	for _, ref := range p.staticRefs {
+		e.metaWord(ref.off, base+(^ref.target))
+	}
+	for _, off := range p.stringHeaders {
+		e.metaWord(off, base+(^off)+p.layout.StringSize())
+	}
+	if p.hostPath != "" && len(p.typeInit) != 0 {
+		p.compactStores(base)
+	}
+}
+
 func (p *program) compactMetadata() {
-	if !p.guest || len(p.typeInit) == 0 {
+	if !p.guest || len(p.typeInit) == 0 && len(p.metadataRefs) == 0 {
 		return
 	}
+	p.compactStores(0)
+	if len(p.typeInit) != 0 && len(p.metadataRefs) != 0 {
+		// An unrecognized expression requires the original initializer.
+		// Restore the deferred stores at their exact positions.
+		e := emitter{program: p}
+		start := 0
+		for _, ref := range p.metadataRefs {
+			e.Code = append(e.Code, p.typeInit[start:ref.pc]...)
+			e.address(^ref.offset)
+			e.address(^ref.target)
+			e.Code.Mem(wasm.I32Store, 2, 0)
+			start = ref.pc
+		}
+		p.typeInit = append(e.Code, p.typeInit[start:]...)
+	}
+	p.metadataRefs = nil
+}
+
+func (p *program) compactStores(literalBase int) {
 	code := p.typeInit
-	var stack []metadataValue
+	// Initializers generated here only need a handful of operands. An
+	// unfamiliar expression can always run in its original Wasm form.
+	var stack [8]metadataValue
+	depth := 0
 	type write struct {
 		offset, size int
 		value        metadataValue
 	}
-	var writes []write
-	pop := func() (metadataValue, bool) {
-		if len(stack) == 0 {
-			return metadataValue{}, false
+	writes := make([]write, 0, len(p.metadataRefs)+len(code)/12)
+	stride := 4
+	next := 0
+	for at := 0; ; {
+		for next < len(p.metadataRefs) && p.metadataRefs[next].pc == at {
+			ref := p.metadataRefs[next]
+			if ref.offset%4 != 0 {
+				stride = 1
+			}
+			writes = append(writes, write{ref.offset, 4, metadataValue{base: p.literalGlobal + 1, bits: uint64(ref.target)}})
+			next++
 		}
-		v := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		return v, true
-	}
-	for at := 0; at < len(code); {
+		if at == len(code) {
+			break
+		}
+		if depth == len(stack) {
+			return
+		}
 		op := code[at]
 		at++
 		switch op {
@@ -87,7 +130,8 @@ func (p *program) compactMetadata() {
 			if op == wasm.I32Const {
 				bits = uint64(uint32(bits))
 			}
-			stack = append(stack, metadataValue{bits: bits, wide: op == wasm.I64Const})
+			stack[depth] = metadataValue{bits: bits, wide: op == wasm.I64Const}
+			depth++
 		case wasm.F32Const, wasm.F64Const:
 			n := 4
 			if op == wasm.F64Const {
@@ -101,27 +145,27 @@ func (p *program) compactMetadata() {
 				bits = binary.LittleEndian.Uint64(code[at:])
 			}
 			at += n
-			stack = append(stack, metadataValue{bits: bits, wide: n == 8})
+			stack[depth] = metadataValue{bits: bits, wide: n == 8}
+			depth++
 		case wasm.GlobalGet:
 			index, ok := metadataIndex(code, &at)
 			if !ok || index != p.literalGlobal && index != tableBase && index != dataBase {
 				return
 			}
-			stack = append(stack, metadataValue{base: index + 1})
+			stack[depth] = metadataValue{base: index + 1}
+			depth++
 		case wasm.I64ExtendI32U:
-			v, ok := pop()
-			if !ok || v.wide {
+			if depth == 0 || stack[depth-1].wide {
 				return
 			}
-			v.wide = true
-			stack = append(stack, v)
+			stack[depth-1].wide = true
 		case wasm.I32Add, wasm.I32Or, wasm.I64Xor:
-			b, ok := pop()
-			if !ok {
+			if depth < 2 {
 				return
 			}
-			a, ok := pop()
-			if !ok || a.wide != b.wide || a.base != 0 && b.base != 0 {
+			depth--
+			a, b := stack[depth-1], stack[depth]
+			if a.wide != b.wide || a.base != 0 && b.base != 0 {
 				return
 			}
 			if b.base != 0 {
@@ -149,7 +193,7 @@ func (p *program) compactMetadata() {
 				a.bits ^= b.bits
 				a.xor = a.base != 0
 			}
-			stack = append(stack, a)
+			stack[depth-1] = a
 		case wasm.I32Store, wasm.I64Store, wasm.F32Store, wasm.F64Store:
 			_, ok := metadataIndex(code, &at) // alignment
 			if !ok {
@@ -159,12 +203,12 @@ func (p *program) compactMetadata() {
 			if !ok {
 				return
 			}
-			value, ok := pop()
-			if !ok {
+			if depth < 2 {
 				return
 			}
-			addr, ok := pop()
-			if !ok || addr.base != p.literalGlobal+1 || addr.wide || addr.mask != 0 || addr.xor {
+			depth -= 2
+			addr, value := stack[depth], stack[depth+1]
+			if addr.base != p.literalGlobal+1 || addr.wide || addr.mask != 0 || addr.xor {
 				return
 			}
 			n := 4
@@ -175,27 +219,66 @@ func (p *program) compactMetadata() {
 			if offset < 0 || offset > len(p.module.Data)-n || value.wide != (n == 8) {
 				return
 			}
+			if offset%4 != 0 {
+				stride = 1
+			}
+			if !p.guest && value.base != 0 {
+				if value.base != p.literalGlobal+1 || value.wide {
+					return
+				}
+				value.bits = uint64(uint32(literalBase)+uint32(value.bits)) | value.mask
+				value.base = 0
+			}
 			writes = append(writes, write{offset, n, value})
 		default:
 			return
 		}
 	}
-	if len(stack) != 0 {
+	if depth != 0 || next != len(p.metadataRefs) {
 		return
 	}
-	fixups := make(map[int]metadataValue)
-	for _, w := range writes {
+	if !p.guest {
+		// Every value is absolute. No runtime relocation tables are needed.
+		for _, w := range writes {
+			if w.size == 8 {
+				binary.LittleEndian.PutUint64(p.module.Data[w.offset:], w.value.bits)
+			} else {
+				binary.LittleEndian.PutUint32(p.module.Data[w.offset:], uint32(w.value.bits))
+			}
+		}
+		p.typeInit = nil
+		return
+	}
+	// Track the last relocation by index. Sort offsets only, avoiding
+	// copies of large expression records during the sort.
+	// Use a direct index for dense metadata and retain a sparse
+	// fallback when the literal segment is dominated by unrelated data.
+	var dense []uint32
+	var fixups map[int]int
+	if len(p.module.Data)/stride <= 8*len(writes) {
+		dense = make([]uint32, len(p.module.Data)/stride)
+	} else {
+		fixups = make(map[int]int, len(writes))
+	}
+	for i := range writes {
+		w := &writes[i]
 		// Repeated stores to a type's descriptor pointer are common when it
 		// gains an interface method set. Preserve the last store exactly.
-		for off := max(0, w.offset-7); off < w.offset+w.size; off++ {
-			v, ok := fixups[off]
+		// When all stores are word aligned, only word boundaries can hold
+		// the start of a previously written relocation.
+		for off := max(0, w.offset-8+stride); off < w.offset+w.size; off += stride {
+			if dense != nil {
+				slot := off / stride
+				if index := dense[slot]; index != 0 && off+writes[index-1].size > w.offset {
+					dense[slot] = 0
+				}
+				continue
+			}
+			j, ok := fixups[off]
 			if !ok {
 				continue
 			}
-			n := 4
-			if v.wide {
-				n = 8
-			}
+			n := writes[j].size
 			if off < w.offset+w.size && w.offset < off+n {
 				delete(fixups, off)
 			}
@@ -206,24 +289,39 @@ func (p *program) compactMetadata() {
 			binary.LittleEndian.PutUint32(p.module.Data[w.offset:], uint32(w.value.bits))
 		}
 		if w.value.base != 0 {
-			fixups[w.offset] = w.value
+			if dense != nil {
+				dense[w.offset/stride] = uint32(i + 1)
+			} else {
+				fixups[w.offset] = i
+			}
 		}
 	}
 	p.typeInit = nil
-	var ordered []metadataFixup
-	for off, value := range fixups {
-		ordered = append(ordered, metadataFixup{off, value})
-	}
-	slices.SortFunc(ordered, func(a, b metadataFixup) int { return a.offset - b.offset })
 	groups := make(map[metadataValue][]int)
 	var order []metadataValue
-	for _, fix := range ordered {
-		kind := fix.value
+	record := func(off, index int) {
+		kind := writes[index].value
 		kind.bits = 0
 		if _, ok := groups[kind]; !ok {
 			order = append(order, kind)
 		}
-		groups[kind] = append(groups[kind], fix.offset)
+		groups[kind] = append(groups[kind], off)
+	}
+	if dense != nil {
+		for slot, index := range dense {
+			if index != 0 {
+				record(slot*stride, int(index-1))
+			}
+		}
+	} else {
+		ordered := make([]int, 0, len(fixups))
+		for off := range fixups {
+			ordered = append(ordered, off)
+		}
+		slices.Sort(ordered)
+		for _, off := range ordered {
+			record(off, fixups[off])
+		}
 	}
 	e := emitter{program: p}
 	for _, kind := range order {

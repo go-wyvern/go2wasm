@@ -86,6 +86,21 @@ func confinedSnapshot(v ssa.Value, budget *int, seen map[ssa.Value]bool) bool {
 			if aggregate(x.Type()) && !confinedSnapshot(x, budget, seen) {
 				return false
 			}
+		case *ssa.IndexAddr, *ssa.Slice:
+			// The address is in the backing array, not in the slice header.
+			if _, ok := v.Type().Underlying().(*types.Slice); !ok {
+				return false
+			}
+		case *ssa.BinOp:
+			if x.Op != token.EQL && x.Op != token.NEQ {
+				return false
+			}
+		case *ssa.TypeAssert:
+			// A concrete assertion reads the box payload. An interface
+			// assertion can forward the original header to its caller.
+			if types.IsInterface(x.AssertedType) {
+				return false
+			}
 		case *ssa.Store:
 			if x.Val != v {
 				return false
@@ -115,7 +130,10 @@ func confinedSnapshot(v ssa.Value, budget *int, seen map[ssa.Value]bool) bool {
 			}
 		case *ssa.Call:
 			if b, ok := x.Call.Value.(*ssa.Builtin); ok {
-				if b.Name() == "len" || b.Name() == "cap" {
+				if b.Name() == "append" && len(x.Call.Args) == 2 && x.Call.Args[1] == v && x.Call.Args[0] != v {
+					continue
+				}
+				if b.Name() == "len" || b.Name() == "cap" || b.Name() == "copy" || b.Name() == "clear" {
 					continue
 				}
 				return false
@@ -137,7 +155,7 @@ func confinedSnapshot(v ssa.Value, budget *int, seen map[ssa.Value]bool) bool {
 }
 
 func (e *emitter) matchSnapshot(v ssa.Value) {
-	if e.intrinsics || !aggregate(v.Type()) || !rawCell(v.Type(), true) || e.frameBytes >= maxTempBytes {
+	if e.intrinsics || e.frameBytes >= maxTempBytes {
 		return
 	}
 	switch x := v.(type) {
@@ -145,8 +163,21 @@ func (e *emitter) matchSnapshot(v ssa.Value) {
 		if x.Op != token.MUL || e.borrowed[x] {
 			return
 		}
+	case *ssa.Slice:
+		// Keep the existing linked helper ABI for separately built guests.
+		if e.guest || e.truncations[x] || isString(x.X.Type()) {
+			return
+		}
+	case *ssa.Call:
+		builtin, ok := x.Call.Value.(*ssa.Builtin)
+		if e.guest || !ok || (builtin.Name() != "append" && builtin.Name() != "Slice") {
+			return
+		}
 	case *ssa.Field, *ssa.Index:
 	default:
+		return
+	}
+	if !aggregate(v.Type()) || !resultFrameType(v.Type()) {
 		return
 	}
 	n := e.layout.Size(v.Type())

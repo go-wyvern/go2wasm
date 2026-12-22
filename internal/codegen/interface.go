@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"go/types"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -526,7 +527,8 @@ func (e *emitter) writeDescriptor(t types.Type, kind byte, methods []*types.Sele
 		e.methodID(sel.Obj().(*types.Func))
 		e.Code.Mem(wasm.I64Store, 3, 16+i*16)
 		get()
-		if pkg, name := e.importedAdapter(sel); name != "" {
+		pkg, name := e.importedAdapter(sel)
+		if name != "" {
 			index, found := e.callbackSlot(pkg, name)
 			if !found {
 				return fmt.Errorf("missing host wrapper %s", name)
@@ -542,7 +544,7 @@ func (e *emitter) writeDescriptor(t types.Type, kind byte, methods []*types.Sele
 			}
 		}
 		e.Code.Mem(wasm.I32Store, 2, 24+i*16)
-		if _, name := e.importedAdapter(sel); name != "" {
+		if name != "" {
 			path, err := e.receiverAdjustment(sel)
 			if err != nil {
 				return err
@@ -591,7 +593,11 @@ func (e *emitter) lookupMethod(desc int, m *types.Func) (int, int) {
 	e.Code.Op(wasm.I32Const, 4, wasm.I32Shl, wasm.I32Add)
 	e.local(wasm.LocalTee, row)
 	e.Code.Mem(wasm.I64Load, 3, 0)
-	e.methodID(m)
+	if m == nil {
+		e.local(wasm.LocalGet, 1) // method identity supplied to the shared adapter
+	} else {
+		e.methodID(m)
+	}
 	e.Code.Op(wasm.I64Eq, wasm.If, wasm.Empty)
 	e.local(wasm.LocalGet, row)
 	e.Code.Mem(wasm.I32Load, 2, 8)
@@ -771,26 +777,110 @@ func (e *emitter) invoke(c *ssa.CallCommon) error {
 	if err != nil {
 		return err
 	}
-	desc, err := e.descriptor(c.Value)
-	if err != nil {
+	if e.fn != nil && len(e.invokeAdapters) != 0 {
+		if index, ok := e.invokeAdapters[reflectShape(sig)]; ok {
+			if err := e.load(c.Value); err != nil {
+				return err
+			}
+			e.methodID(c.Method)
+			for _, v := range c.Args {
+				if err := e.load(v); err != nil {
+					return err
+				}
+			}
+			e.Code.Op(wasm.Call)
+			e.Code.Index(index)
+			e.guard(runtime.FaultNil)
+			return nil
+		}
+	}
+	return e.invokeBody(sig, c)
+}
+
+// Large hosts can share receiver adjustment, method lookup and checked
+// indirect calls across Go interfaces with the same Wasm calling convention.
+// The caller keeps ownership of roots, panic handling, and the resume PC.
+func (p *program) reserveInvokes(funcs []*ssa.Function) ([]wasm.Function, error) {
+	if p.hostPath == "" || p.guest {
+		return nil, nil
+	}
+	var adapters []wasm.Function
+	p.invokeAdapters = make(map[string]int)
+	for _, fn := range funcs {
+		for _, b := range fn.Blocks {
+			for _, ins := range b.Instrs {
+				call, ok := ins.(ssa.CallInstruction)
+				if !ok || !call.Common().IsInvoke() {
+					continue
+				}
+				sig, err := p.signature(call.Common().Signature())
+				if err != nil {
+					return nil, err
+				}
+				key := reflectShape(sig)
+				if _, ok := p.invokeAdapters[key]; !ok {
+					p.invokeAdapters[key] = 0
+					adapters = append(adapters, sig)
+				}
+			}
+		}
+	}
+	p.firstType += len(adapters)
+	return adapters, nil
+}
+
+func (p *program) invokeAdapter(sig wasm.Function) (wasm.Function, error) {
+	a := emitter{program: p}
+	a.Params = append([]byte{wasm.I32, wasm.I64}, sig.Params...)
+	a.Results = append(slices.Clone(sig.Results), wasm.I32)
+	a.Code.Op(wasm.Block, wasm.Empty)
+	if err := a.invokeBody(sig, nil); err != nil {
+		return wasm.Function{}, err
+	}
+	a.i32(0)
+	a.Code.Op(wasm.Return, wasm.End)
+	a.zeroValues(sig.Results)
+	a.i32(1)
+	a.Code.Op(wasm.End)
+	return a.Function, nil
+}
+
+// A nil call denotes the shared adapter. Its first two arguments hold the
+// interface and method identity. Its last result reports a nil receiver.
+func (e *emitter) invokeBody(sig wasm.Function, c *ssa.CallCommon) error {
+	loadValue := func() error {
+		if c == nil {
+			e.local(wasm.LocalGet, 0)
+			return nil
+		}
+		return e.load(c.Value)
+	}
+	if err := loadValue(); err != nil {
 		return err
 	}
-	if e.fn != nil {
+	desc := e.scratch()
+	e.Code.Mem(wasm.I32Load, 2, 4)
+	e.local(wasm.LocalSet, desc)
+	if c == nil || e.fn != nil {
 		e.local(wasm.LocalGet, desc)
 		e.Code.Op(wasm.I32Eqz)
-		e.guard(runtime.FaultNil)
+		e.receiverGuard(c == nil, 0)
 	}
-	handle, receiverPath := e.lookupMethod(desc, c.Method)
+	var method *types.Func
+	if c != nil {
+		method = c.Method
+	}
+	handle, receiverPath := e.lookupMethod(desc, method)
 	adjusted := e.scratch()
 	e.local(wasm.LocalGet, receiverPath)
 	e.Code.Op(wasm.If, wasm.Empty)
-	if err := e.load(c.Value); err != nil {
+	if err := loadValue(); err != nil {
 		return err
 	}
 	e.Code.Mem(wasm.I32Load, 2, 0)
 	e.Code.Mem(wasm.I32Load, 2, 0)
 	e.local(wasm.LocalSet, adjusted)
-	e.adjustReceiver(adjusted, receiverPath, adjusted)
+	e.adjustReceiver(adjusted, receiverPath, adjusted, c == nil)
 	e.Code.Op(wasm.End)
 	results := make([]int, len(sig.Results))
 	for i, t := range sig.Results {
@@ -813,15 +903,21 @@ func (e *emitter) invoke(c *ssa.CallCommon) error {
 		e.Code.Op(wasm.If, kind)
 		e.loadAdjustedReceiver(kind, receiverPath, adjusted)
 		e.Code.Op(wasm.Else)
-		if err := e.load(c.Value); err != nil {
+		if err := loadValue(); err != nil {
 			return err
 		}
 		e.Code.Mem(wasm.I32Load, 2, 0)
 		e.Code.Mem(load, align, 0)
 		e.Code.Op(wasm.End)
-		for _, v := range c.Args {
-			if err := e.load(v); err != nil {
-				return err
+		if c == nil {
+			for i := range sig.Params {
+				e.local(wasm.LocalGet, i+2)
+			}
+		} else {
+			for _, v := range c.Args {
+				if err := e.load(v); err != nil {
+					return err
+				}
 			}
 		}
 		e.local(wasm.LocalGet, handle)

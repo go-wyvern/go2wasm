@@ -34,6 +34,7 @@ jobs:
           mkdir public
           cp -R _site/. public/
           cp -R web/dist public/play
+          jq -n --arg compiler "$GITHUB_SHA" '{compiler:$compiler}' > public/revision.json
       - uses: actions/upload-pages-artifact@v5
         with:
           path: public

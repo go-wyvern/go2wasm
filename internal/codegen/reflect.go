@@ -64,12 +64,18 @@ func (e *emitter) metaRef(off, target int) {
 		e.staticRefs = append(e.staticRefs, staticRef{off, target})
 		return
 	}
-	// Guests relocate every time they attach to a host.
-	init := emitter{program: e.program}
-	init.address(off)
-	init.address(target)
-	init.Code.Mem(wasm.I32Store, 2, 0)
-	e.typeInit = append(e.typeInit, init.Code...)
+	// Keep guest literal relocations in store order without emitting
+	// Wasm instructions only to decode them again during compaction.
+	if e.guest && off < 0 && target < 0 {
+		e.metadataRefs = append(e.metadataRefs, metadataRef{len(e.typeInit), ^off, ^target})
+		return
+	}
+	code := e.Code
+	e.Code = e.typeInit
+	e.address(off)
+	e.address(target)
+	e.Code.Mem(wasm.I32Store, 2, 0)
+	e.typeInit, e.Code = e.Code, code
 }
 
 func (e *emitter) metaString(off int, s string) {
@@ -319,7 +325,7 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 	// on the host invoke handles embedded in the descriptor.  The marker keeps
 	// address() from relocating these absolute host addresses by guest dataBase.
 	if e.guest {
-		if shared, ok := e.sharedTypes[k.String()]; ok && shared.Info > 0 && shared.Descriptor > 0 {
+		if shared, ok := e.sharedType(k.String()); ok && shared.Info > 0 && shared.Descriptor > 0 {
 			r := &typeRecord{info: hostAddress + shared.Info, desc: hostAddress + shared.Descriptor, boxed: shared.Boxed, external: true}
 			e.reflection[k.String()] = r
 			return r, nil
@@ -332,15 +338,24 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 		e.canonicalTypeKey(t, r)
 	}
 	if e.reflectList != 0 {
-		init := emitter{program: e.program}
-		init.address(base - e.reflectOffset(128))
-		init.address(e.reflectList)
-		init.Code.Mem(wasm.I32Load, 2, 0)
-		init.Code.Mem(wasm.I32Store, 2, 0)
-		init.address(e.reflectList)
-		init.address(base)
-		init.Code.Mem(wasm.I32Store, 2, 0)
-		e.typeInit = append(e.typeInit, init.Code...)
+		if !e.guest && e.hostPath != "" {
+			// The host owns the initially empty list. Keep the same
+			// prepend order and publish the head once at startup.
+			if e.reflectHead != 0 {
+				e.metaRef(base-e.reflectOffset(128), e.reflectHead)
+			}
+			e.reflectHead = base
+		} else {
+			init := emitter{program: e.program}
+			init.address(base - e.reflectOffset(128))
+			init.address(e.reflectList)
+			init.Code.Mem(wasm.I32Load, 2, 0)
+			init.Code.Mem(wasm.I32Store, 2, 0)
+			init.address(e.reflectList)
+			init.address(base)
+			init.Code.Mem(wasm.I32Store, 2, 0)
+			e.typeInit = append(e.typeInit, init.Code...)
+		}
 		// Make the anonymous counterpart of a named composite available
 		// even if only its named form occurs in source.
 		if n, ok := t.(*types.Named); ok {
@@ -512,11 +527,10 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 	fullSignatures := make([]*types.Signature, len(methods))
 	methodSources := make([]*reflectionCopy, len(methods))
 	for i, sel := range methods {
-		methodKey.method(sel.Obj().(*types.Func))
 		if e.wantMethods {
 			adjusted := false
 			if kind != reflect.Interface && e.guest && len(e.sharedReflectCalls) != 0 {
-				if _, name := e.importedAdapter(sel); name != "" {
+				if e.hasImportedAdapter(sel) {
 					path, err := e.receiverAdjustment(sel)
 					if err != nil {
 						return nil, err
@@ -528,7 +542,7 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 							// Its exact source and method identity determine every
 							// immutable field; avoid reconstructing unused types.
 							methodSources[i] = &source
-							methodKey.WriteString("host:")
+							methodKey.WriteString("@host:")
 							methodKey.WriteString(strconv.Itoa(source.sourceInfo))
 							methodKey.WriteByte('/')
 							methodKey.WriteString(strconv.Itoa(source.sourceIndex))
@@ -551,7 +565,10 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 				}
 			}
 			fullSignatures[i] = full
-			methodKey.typ(full)
+		}
+		methodKey.method(sel.Obj().(*types.Func))
+		if e.wantMethods {
+			methodKey.typ(fullSignatures[i])
 		}
 		methodKey.WriteByte(';')
 	}
@@ -638,13 +655,13 @@ func (p *program) retainReflected(t types.Type, add func(*ssa.Function)) {
 	// and pointer methods, including synthetic receiver wrappers.
 	if n, ok := t.(*types.Named); ok {
 		for _, sel := range p.interfaceMethods(types.NewPointer(n)) {
-			if _, name := p.importedAdapter(sel); name == "" {
+			if !p.hasImportedAdapter(sel) {
 				add(p.methodValue(sel))
 			}
 		}
 	}
 	for _, sel := range p.interfaceMethods(t) {
-		if _, name := p.importedAdapter(sel); name == "" {
+		if !p.hasImportedAdapter(sel) {
 			add(p.methodValue(sel))
 		}
 	}

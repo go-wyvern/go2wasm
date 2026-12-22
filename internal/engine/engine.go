@@ -18,6 +18,22 @@ import (
 	"github.com/tetratelabs/wazero/api"
 )
 
+// CompileModule creates a runtime and translates the first module. The caller
+// owns the returned runtime even on failure. No user code runs here.
+func CompileModule(ctx context.Context, module []byte) (wazero.Runtime, wazero.CompiledModule, error) {
+	rt := NewRuntime(ctx)
+	code, err := rt.CompileModule(ctx, module)
+	// A valid Wasm function can exceed wazero's native branch displacement
+	// limit on arm64. Retry that translation failure with the portable Wasm
+	// engine, before installing services or running any user code.
+	if err != nil && strings.Contains(err.Error(), "ssa->machine code: function size exceeds the limit:") && ctx.Err() == nil {
+		rt.Close(ctx)
+		rt = wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfigInterpreter().WithCloseOnContextDone(true))
+		code, err = rt.CompileModule(ctx, module)
+	}
+	return rt, code, err
+}
+
 // Call invokes one export and releases the instance on return.
 func Call(ctx context.Context, out io.Writer, module []byte, name string, args ...uint64) ([]uint64, error) {
 	return CallWithRoot(ctx, out, "", module, name, args...)
@@ -29,16 +45,7 @@ func CallWithRoot(ctx context.Context, out io.Writer, root string, module []byte
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	rt := NewRuntime(ctx)
-	code, err := rt.CompileModule(ctx, module)
-	// A valid Wasm function can exceed wazero's native branch displacement
-	// limit on arm64. Retry that translation failure with the portable Wasm
-	// engine, before installing services or running any user code.
-	if err != nil && strings.Contains(err.Error(), "ssa->machine code: function size exceeds the limit:") && ctx.Err() == nil {
-		rt.Close(ctx)
-		rt = wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfigInterpreter().WithCloseOnContextDone(true))
-		code, err = rt.CompileModule(ctx, module)
-	}
+	rt, code, err := CompileModule(ctx, module)
 	defer rt.Close(ctx)
 	if err != nil {
 		return nil, err

@@ -28,7 +28,27 @@ func Fprintln(w io.Writer, a ...any) (int, error) { return w.Write(Appendln(nil,
 func Fprintf(w io.Writer, format string, a ...any) (int, error) {
 	return w.Write(Appendf(nil, format, a...))
 }
-func Sprint(a ...any) string                 { return string(Append(nil, a...)) }
+func Sprint(a ...any) string {
+	// A sole built-in operand needs no separator or formatting state.
+	// Named types can implement Formatter or Stringer and go through join.
+	if len(a) == 1 {
+		switch v := a[0].(type) {
+		case string:
+			return v
+		case int:
+			return strconv.Itoa(v)
+		case int64:
+			return strconv.FormatInt(v, 10)
+		case uint:
+			return strconv.FormatUint(uint64(v), 10)
+		case uint64:
+			return strconv.FormatUint(v, 10)
+		case bool:
+			return strconv.FormatBool(v)
+		}
+	}
+	return string(Append(nil, a...))
+}
 func Sprintln(a ...any) string               { return string(Appendln(nil, a...)) }
 func Sprintf(format string, a ...any) string { return string(Appendf(nil, format, a...)) }
 func Append(dst []byte, a ...any) []byte     { return join(dst, false, a) }

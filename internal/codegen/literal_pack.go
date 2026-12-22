@@ -6,6 +6,30 @@ import (
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 )
 
+// The compressor visits overlapping windows at almost every byte. Read by
+// index so the self-hosted compiler doesn't allocate a subslice per window.
+func literalWord(src []byte, i int) uint32 {
+	return uint32(src[i]) | uint32(src[i+1])<<8 | uint32(src[i+2])<<16 | uint32(src[i+3])<<24
+}
+
+// Positions are one-based so an empty bucket needs no initialization.
+func insertLiteralPosition(positions []int, h, at int) {
+	positions[h+3] = positions[h+2]
+	positions[h+2] = positions[h+1]
+	positions[h+1] = positions[h]
+	positions[h] = at + 1
+}
+
+func appendLiteralRun(out, src []byte, start, end int) []byte {
+	for start < end {
+		n := min(128, end-start)
+		out = append(out, byte(n-1))
+		out = append(out, src[start:start+n]...)
+		start += n
+	}
+	return out
+}
+
 // packLiterals encodes immutable bytes using literal runs and backward
 // copies. This is an internal data-segment encoding, not a different Wasm
 // format: the module restores its ordinary memory image before initialization.
@@ -16,30 +40,15 @@ func packLiterals(src []byte) []byte {
 		return nil
 	}
 	positions := make([]int, 4<<16)
-	for i := range positions {
-		positions[i] = -1
-	}
-	hash := func(at int) int {
-		return int((binary.LittleEndian.Uint32(src[at:]) * 2654435761) >> 16)
-	}
 	var out []byte
-	flush := func(start, end int) {
-		for start < end {
-			n := min(128, end-start)
-			out = append(out, byte(n-1))
-			out = append(out, src[start:start+n]...)
-			start += n
-		}
-	}
 	anchor, at := 0, 0
 	for at+4 <= len(src) {
-		h := hash(at) * 4
-		candidates := [4]int{positions[h], positions[h+1], positions[h+2], positions[h+3]}
-		copy(positions[h+1:h+4], positions[h:h+3])
-		positions[h] = at
+		word := literalWord(src, at)
+		h := int((word*2654435761)>>16) * 4
 		prev, n := -1, 0
-		for _, candidate := range candidates {
-			if candidate < 0 || binary.LittleEndian.Uint32(src[candidate:]) != binary.LittleEndian.Uint32(src[at:]) {
+		for i := 0; i < 4; i++ {
+			candidate := positions[h+i] - 1
+			if candidate < 0 || literalWord(src, candidate) != word {
 				continue
 			}
 			length := 4
@@ -53,11 +62,12 @@ func packLiterals(src []byte) []byte {
 				prev, n = candidate, length
 			}
 		}
+		insertLiteralPosition(positions, h, at)
 		if prev < 0 {
 			at++
 			continue
 		}
-		flush(anchor, at)
+		out = appendLiteralRun(out, src, anchor, at)
 		distance := at - prev
 		if distance > 65535 || n >= 260 {
 			out = append(out, 255)
@@ -77,18 +87,17 @@ func packLiterals(src []byte) []byte {
 			at = end - 7
 		}
 		for ; at < end && at+4 <= len(src); at++ {
-			h := hash(at) * 4
-			copy(positions[h+1:h+4], positions[h:h+3])
-			positions[h] = at
+			h := int((literalWord(src, at)*2654435761)>>16) * 4
+			insertLiteralPosition(positions, h, at)
 		}
 		at, anchor = end, end
 	}
-	flush(anchor, len(src))
+	out = appendLiteralRun(out, src, anchor, len(src))
 	return out
 }
 
 func (p *program) packLiteralSegment() {
-	if !p.guest || len(p.module.Data) < 1024 {
+	if p.hostPath == "" || len(p.module.Data) < 1024 {
 		return
 	}
 	packed := packLiterals(p.module.Data)
@@ -102,7 +111,8 @@ func (p *program) packedScratch() int {
 	return (len(p.packedLiterals) + 7) &^ 7
 }
 
-// The compressed source occupies a temporary tail of the guest allocation.
+// The compressed source occupies the tail of a guest allocation, or borrows
+// the host's unused shadow stack and heap before the first Go initializer.
 // Clear it before Go initializers run, so compressed words cannot retain heap
 // objects during a later conservative GC. The passive bytes remain reusable
 // when the same module is attached again.
@@ -177,8 +187,32 @@ func (e *emitter) unpackLiteralSegment(end int) {
 	e.Code.Op(wasm.I32Add)
 	e.local(wasm.LocalSet, src)
 	e.Code.Op(wasm.End)
-	// Backward copies deliberately allow overlap, including a one-byte run.
-	// memory.copy uses memmove semantics and cannot perform this expansion.
+	// Large hosts contain many non-overlapping matches and zero runs.
+	// Avoid a byte loop for those without inflating small guest decoders.
+	if !e.guest {
+		e.local(wasm.LocalGet, dst)
+		e.local(wasm.LocalGet, from)
+		e.Code.Op(wasm.I32Sub)
+		e.local(wasm.LocalGet, length)
+		e.Code.Op(wasm.I32GeU, wasm.If, wasm.Empty)
+		e.local(wasm.LocalGet, dst)
+		e.local(wasm.LocalGet, from)
+		e.local(wasm.LocalGet, length)
+		e.Code.Copy()
+		e.Code.Op(wasm.Else)
+		e.local(wasm.LocalGet, dst)
+		e.local(wasm.LocalGet, from)
+		e.Code.Op(wasm.I32Sub)
+		e.i32(1)
+		e.Code.Op(wasm.I32Eq, wasm.If, wasm.Empty)
+		e.local(wasm.LocalGet, dst)
+		e.local(wasm.LocalGet, from)
+		e.Code.Mem(wasm.I32Load8U, 0, 0)
+		e.local(wasm.LocalGet, length)
+		e.Code.Fill()
+		e.Code.Op(wasm.Else)
+	}
+	// Overlapping matches must copy forward, unlike memory.copy (memmove).
 	e.Code.Op(wasm.Loop, wasm.Empty)
 	e.local(wasm.LocalGet, dst)
 	e.local(wasm.LocalGet, from)
@@ -196,7 +230,16 @@ func (e *emitter) unpackLiteralSegment(end int) {
 	e.i32(1)
 	e.Code.Op(wasm.I32Sub)
 	e.local(wasm.LocalTee, length)
-	e.Code.Op(wasm.BrIf, 0, wasm.End, wasm.End)
+	e.Code.Op(wasm.BrIf, 0, wasm.End)
+	if !e.guest {
+		e.Code.Op(wasm.End, wasm.End)
+		// The byte loop already advanced dst and left length at zero.
+		e.local(wasm.LocalGet, dst)
+		e.local(wasm.LocalGet, length)
+		e.Code.Op(wasm.I32Add)
+		e.local(wasm.LocalSet, dst)
+	}
+	e.Code.Op(wasm.End)
 	e.local(wasm.LocalGet, src)
 	e.local(wasm.LocalGet, limit)
 	e.Code.Op(wasm.I32LtU, wasm.BrIf, 0, wasm.End)

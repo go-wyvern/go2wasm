@@ -55,10 +55,10 @@ func (p *program) prepareReflectCalls(funcs []*ssa.Function) error {
 			return
 		}
 		seen[t] = true
-		if p.guest && len(p.sharedTypes) != 0 && len(p.sharedReflectCalls) != 0 {
+		if p.guest && (len(p.sharedTypes) != 0 || p.lookupType != nil) && len(p.sharedReflectCalls) != 0 {
 			key := interfaceKey{emitter: &emitter{program: p}}
 			key.typ(t)
-			if _, shared := p.sharedTypes[key.String()]; shared {
+			if _, shared := p.sharedType(key.String()); shared {
 				// reflectType reuses this complete host record, including its
 				// invocation/binding handles. No guest trampoline or recursive
 				// walk of the host package's fields and method sets is needed.
@@ -69,14 +69,18 @@ func (p *program) prepareReflectCalls(funcs []*ssa.Function) error {
 			visit(types.NewPointer(n))
 		}
 		if p.wantMethods {
-			if n, ok := t.(*types.Named); ok && p.wantPointers && n.Obj().Pkg() == p.root.Pkg {
-				visit(types.NewPointer(n))
-			}
 			// A method value omits the receiver. Method.Func passes it as the
 			// first argument. Visit both shapes and any function parameters.
 			for _, sel := range p.interfaceMethods(t) {
 				if !sel.Obj().Exported() {
 					continue
+				}
+				// A promoted method copied from a host descriptor already
+				// carries its bound and unbound invocation handles.
+				if p.guest && len(p.sharedReflectCalls) != 0 && len(sel.Index()) > 1 && !types.IsInterface(t) && p.hasImportedAdapter(sel) {
+					if ancestor, ok := (&emitter{program: p}).firstSharedAncestor(sel); ok && len(ancestor.fields) != 0 {
+						continue
+					}
 				}
 				sig := sel.Type().(*types.Signature)
 				visit(sig)

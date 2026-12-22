@@ -117,6 +117,10 @@ func CompactImports(m *Module) {
 // Decode only instruction boundaries and index operands. All other bytes are
 // copied verbatim, including constant payloads that happen to resemble calls.
 func instructionIndices(code []byte) ([]codeIndex, bool) {
+	return scanIndices(code, nil)
+}
+
+func scanIndices(code []byte, locals *localScan) ([]codeIndex, bool) {
 	var refs []codeIndex
 	at := 0
 	unsigned := func() (int, bool) {
@@ -153,6 +157,9 @@ func instructionIndices(code []byte) ([]codeIndex, bool) {
 	for at < len(code) {
 		op := code[at]
 		at++
+		if locals != nil && (op == End || op == Else || op == Loop) {
+			locals.region++
+		}
 		switch {
 		case op == Block || op == Loop || op == If || op == RefNull:
 			start := at
@@ -160,7 +167,7 @@ func instructionIndices(code []byte) ([]codeIndex, bool) {
 			if !ok || index > 1<<31-1 {
 				return nil, false
 			}
-			if index >= 0 {
+			if locals == nil && index >= 0 {
 				refs = append(refs, codeIndex{start: start, end: at, index: int(index), typ: true, signed: true})
 			}
 		case op == Call || op == RefFunc || op == CallIndirect:
@@ -169,7 +176,9 @@ func instructionIndices(code []byte) ([]codeIndex, bool) {
 			if !ok {
 				return nil, false
 			}
-			refs = append(refs, codeIndex{start: start, end: at, index: index, typ: op == CallIndirect})
+			if locals == nil {
+				refs = append(refs, codeIndex{start: start, end: at, index: index, typ: op == CallIndirect})
+			}
 			if op == CallIndirect && !read(1) {
 				return nil, false
 			}
@@ -178,6 +187,13 @@ func instructionIndices(code []byte) ([]codeIndex, bool) {
 			if !ok || n >= len(code)-at || !read(n+1) {
 				return nil, false
 			}
+		case locals != nil && op >= LocalGet && op <= LocalTee:
+			start := at
+			index, ok := unsigned()
+			if !ok || index >= len(locals.spans) {
+				return nil, false
+			}
+			locals.visit(op, start, at, index)
 		case op == Br || op == BrIf || op >= LocalGet && op <= TableSet || op == MemorySize || op == MemoryGrow:
 			if !read(1) {
 				return nil, false

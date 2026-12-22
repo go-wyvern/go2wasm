@@ -13,6 +13,7 @@ import (
 type emitter struct {
 	inlineCells     map[*ssa.Alloc]bool
 	inlineScalars   map[ssa.Value]bool
+	directLoop      bool
 	checkedPointers map[ssa.Value]bool
 	registerCells   map[*ssa.Alloc]bool
 	frameCells      map[*ssa.Alloc]int
@@ -219,13 +220,19 @@ func (e *emitter) function(fn *ssa.Function) error {
 				}
 				continue
 			}
-			if !e.suspends[fn] {
+			if e.suspends[fn] {
+				// A resume can relocate a frame. Only use a snapshot here
+				// when its single user consumes it before any suspension.
+				if refs := v.Referrers(); refs != nil && len(*refs) == 1 && i+1 < len(block.Instrs) && (*refs)[0] == block.Instrs[i+1] && !e.canSuspend((*refs)[0]) {
+					e.matchSnapshot(v)
+				}
+			} else {
 				e.matchSnapshot(v)
 				if call, ok := v.(*ssa.Call); ok {
 					e.matchResultCall(call)
 				}
 			}
-			if e.stackSnapshots[v] != 0 {
+			if e.stackSnapshots[v] != 0 && pointerFree(v.Type()) {
 				// This pointer-free value lives in the current shadow frame.
 				// Mirroring its address cannot add a heap root.
 				e.locals[v] = e.scratch()
@@ -239,26 +246,41 @@ func (e *emitter) function(fn *ssa.Function) error {
 				e.unboxed[box] = true
 				typ = box.X.Type()
 			}
-			if _, ok := v.(*ssa.Range); ok {
-				// SSA uses an opaque iterator type. Its state lives on the GC heap.
+			var slot resultFrameCell
+			if iter, ok := v.(*ssa.Range); ok {
+				// A string range iterator is private to its loop. Its
+				// only state is a string header and the next byte index.
 				typ = types.NewPointer(types.Typ[types.Byte])
+				size := e.layout.StringSize() + 4
+				if !e.intrinsics && isString(iter.X.Type()) && size <= maxTempBytes-e.frameBytes {
+					e.frameBytes += size
+					slot = resultFrameCell{e.frameBytes, size}
+				}
 			}
 			id, err := e.addLocal(typ)
 			if err != nil {
 				return fmt.Errorf("%s: %w", inst, err)
 			}
 			e.locals[v] = id
-			if call, ok := v.(*ssa.Call); ok {
-				if slot, ok := e.resultCalls[call]; ok && !pointerFree(call.Type()) {
-					if e.resultRootSlots == nil {
-						e.resultRootSlots = make(map[int]resultFrameCell)
-					}
-					e.resultRootSlots[id] = slot
+			if offset := e.stackSnapshots[v]; offset != 0 {
+				slot = resultFrameCell{offset, e.layout.Size(v.Type())}
+			} else if call, ok := v.(*ssa.Call); ok {
+				slot = e.resultCalls[call]
+			}
+			if slot.size != 0 && !pointerFree(typ) {
+				if e.resultRootSlots == nil {
+					e.resultRootSlots = make(map[int]resultFrameCell)
 				}
+				e.resultRootSlots[id] = slot
 			}
 		}
 	}
-	e.elideTemporaryRoots(fn)
+	leaf := e.registerLeaf(fn)
+	if leaf {
+		clear(e.roots)
+	} else {
+		e.elideTemporaryRoots(fn)
+	}
 	// Pointer-bearing result regions need the same last-use information as
 	// their address registers, even inside an uninterrupted scalar region.
 	for id := range e.resultRootSlots {
@@ -282,7 +304,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 		e.Code.Mem(wasm.I32Store, 2, 0)
 	}
 	size := len(e.roots) * 4
-	if e.trace != nil && e.trace.entries[fn] != 0 {
+	if !leaf && e.trace != nil && e.trace.entries[fn] != 0 {
 		size += 12
 		if e.handles() {
 			size += 12
@@ -563,6 +585,19 @@ func (e *emitter) value(v ssa.Value) error {
 		if !isString(x.X.Type()) {
 			return e.mapRange(x)
 		}
+		if slot, ok := e.resultRootSlots[e.locals[x]]; ok {
+			e.tempAddress(-slot.offset)
+			if err := e.load(x.X); err != nil {
+				return err
+			}
+			e.i32(e.layout.StringSize())
+			e.Code.Copy()
+			e.tempAddress(-slot.offset)
+			e.i32(0)
+			e.Code.Mem(wasm.I32Store, 2, e.layout.StringSize())
+			e.tempAddress(-slot.offset)
+			return nil
+		}
 		if err := e.load(x.X); err != nil {
 			return err
 		}
@@ -768,9 +803,26 @@ func (e *emitter) borrowArgument(x *ssa.UnOp, tail []ssa.Instruction) bool {
 		return false
 	}
 	use := (*x.Referrers())[0]
+	// A nonempty fresh array is consumed by append immediately. Its
+	// initialization cannot change the destination, and a nonempty append
+	// always constructs an independent result header.
+	if a, ok := tail[0].(*ssa.Alloc); ok {
+		if s, c := sliceArgument(a, tail[1:]); s != nil && use == c && appendSource(s, c) && c.Call.Args[0] == x {
+			return true
+		}
+	}
 	call, ok := tail[0].(*ssa.Call)
 	if !ok {
 		return false
+	}
+	// In *p = append(*p, xs...), all arguments are already materialized.
+	// The helper reads the destination before writing any elements, and
+	// a zero-length append can return the original header to its own slot.
+	if use == call && len(call.Call.Args) == 2 && call.Call.Args[0] == x {
+		if b, ok := call.Call.Value.(*ssa.Builtin); ok && b.Name() == "append" {
+			st, ok := tail[1].(*ssa.Store)
+			return ok && st.Val == call && st.Addr == x.X && len(*call.Referrers()) == 1
+		}
 	}
 	if use == tail[1] {
 		if !borrowHeader(x, use) {

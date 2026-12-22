@@ -8,6 +8,35 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
+// A single backward target can be a Wasm loop label. No edge from
+// the prefix may skip over the label into the body, since those inner
+// labels would not be visible yet.
+func directLoopHeader(fn *ssa.Function) int {
+	header, prefixMax := -1, 0
+	for _, b := range fn.Blocks {
+		for _, to := range b.Succs {
+			if to.Index <= b.Index {
+				if header != -1 && header != to.Index {
+					return -1
+				}
+				header = to.Index
+			}
+		}
+	}
+	for _, b := range fn.Blocks {
+		if b.Index >= header {
+			break
+		}
+		for _, to := range b.Succs {
+			prefixMax = max(prefixMax, to.Index)
+		}
+	}
+	if prefixMax > header {
+		return -1
+	}
+	return header
+}
+
 func (e *emitter) blocks(fn *ssa.Function) error {
 	e.dead = e.deadRoots(fn)
 	// Split a block immediately before each potentially suspending call.
@@ -30,13 +59,30 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 		}
 	}
 	if e.handles() {
+		// Put shared fault paths inside the dispatch loop, immediately
+		// before the defer drain. A deferred call itself still needs to
+		// pop its own registration before restarting the drain.
+		if len(e.Locals) >= 16 {
+			e.faultBase = e.cases
+			e.cases += deferFaultCount
+		}
 		e.drain = e.cases
 		e.cases += 1 + len(e.sites)
 	}
 	n := e.cases
 	body := len(e.Code)
 	e.exitDepth = n - 1 // forward labels still enclosing the first case
-	if dispatch {
+	header := -1
+	if dispatch && !e.handles() && !e.suspends[fn] && n == len(fn.Blocks) {
+		header = directLoopHeader(fn)
+	}
+	e.directLoop = header >= 0
+	if e.directLoop {
+		e.exitDepth = header
+		for range header {
+			e.Code.Op(wasm.Block, wasm.Empty)
+		}
+	} else if dispatch {
 		e.exitDepth++ // dispatch loop
 		if e.suspends[fn] {
 			e.exitDepth++ // suspension exit
@@ -71,8 +117,15 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 	for _, block := range fn.Blocks {
 		e.tracedPC = 0 // predecessors may arrive with different source PCs
 		clear(e.checkedPointers)
-		if dispatch || block.Index != 0 {
+		if dispatch && !e.directLoop || block.Index != 0 {
 			e.Code.Op(wasm.End)
+		}
+		if block.Index == header {
+			e.exitDepth = n
+			e.Code.Op(wasm.Loop, wasm.Empty)
+			for range n - header - 1 {
+				e.Code.Op(wasm.Block, wasm.Empty)
+			}
 		}
 		e.current = e.starts[block.Index]
 		for i := 0; i < len(block.Instrs); i++ {
@@ -159,6 +212,9 @@ func (e *emitter) edge(from, to *ssa.BasicBlock, extra int) error {
 	if target > e.current {
 		e.Code.Op(wasm.Br)
 		e.Code.Index(target - e.current - 1 + extra)
+	} else if e.directLoop {
+		e.Code.Op(wasm.Br)
+		e.Code.Index(e.cases - 1 - e.current + extra)
 	} else {
 		e.i32(target)
 		e.jumpPC(extra)

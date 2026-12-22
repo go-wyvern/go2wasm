@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"go/types"
 	"maps"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -257,6 +258,11 @@ func (e *Engine) PrepareGuest(host []byte, imports ...string) (func(map[string][
 // once. Each call gets independent SSA and may import additional packages.
 // Calls are serialized. Keep Engine.Packages immutable while using the compiler.
 func (e *Engine) PrepareGuests(host []byte, imports ...string) (func(map[string][]byte) ([]byte, error), error) {
+	if len(imports) == 0 && len(e.Packages) == 0 {
+		if build, err := e.prepareRunning(host); build != nil || err != nil {
+			return build, err
+		}
+	}
 	c, err := linker.Read(host, linker.Host)
 	if err != nil {
 		return nil, err
@@ -269,6 +275,11 @@ func (e *Engine) PrepareGuests(host []byte, imports ...string) (func(map[string]
 	}
 	if err != nil {
 		return nil, err
+	}
+	// Decoding multi-package exports constructs a large temporary graph.
+	// Reclaim it before returning the reusable compiler on bounded Wasm heaps.
+	if runtime.GOARCH == "wasm" && len(c.Packages) != 0 {
+		runtime.GC()
 	}
 	var mu sync.Mutex
 	return func(files map[string][]byte) ([]byte, error) {

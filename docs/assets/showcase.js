@@ -29,6 +29,9 @@ window.addEventListener('message', event => {
   language.search = page.search
   const target = new URL(benchmark.href)
   target.searchParams.set('game',data.game)
+  if (/^[0-9a-f]{40}$/.test(data.commit)) target.searchParams.set('to',data.commit)
+  else target.searchParams.delete('to')
+  target.searchParams.set('build','total')
   target.hash = 'game-history'
   benchmark.href = target.href
   document.title = 'Favorite #'+data.game+' · go2wasm'

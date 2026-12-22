@@ -54,8 +54,7 @@ func (e *Engine) NewHost(ctx context.Context, module []byte) (*Host, error) {
 	if err != nil {
 		return nil, err
 	}
-	rt := engine.NewRuntime(ctx)
-	code, err := rt.CompileModule(ctx, module)
+	rt, code, err := engine.CompileModule(ctx, module)
 	if err != nil {
 		rt.Close(ctx)
 		return nil, err

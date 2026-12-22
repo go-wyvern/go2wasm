@@ -132,8 +132,11 @@ func markJS(ptr uint32)
 func clearJS()
 func sweepJS()
 func traceGC(phase uint32)
+func leadingZeros(n uint32) uint32
 func loadByte(p uint32) uint32
 func storeByte(p, value uint32)
+func load64(p uint32) uint64
+func store64(p uint32, v uint64)
 func load(p uint32) uint32
 func store(p, value uint32)
 func pages() uint32
