@@ -100,6 +100,10 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 		for range n {
 			e.Code.Op(wasm.Block, wasm.Empty)
 		}
+		// The initial entry is always block zero. Only loop backs,
+		// deferred returns and resumed calls need the dispatch table.
+		e.local(wasm.LocalGet, e.pc)
+		e.Code.Op(wasm.I32Eqz, wasm.BrIf, 0)
 		e.local(wasm.LocalGet, e.pc)
 		e.Code.Op(wasm.BrTable)
 		e.Code.Index(n)
@@ -151,7 +155,7 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 				e.unwind(e.current)
 			}
 			if call, ok := inst.(*ssa.Call); ok {
-				if _, builtin := call.Call.Value.(*ssa.Builtin); !builtin {
+				if _, builtin := call.Call.Value.(*ssa.Builtin); !builtin && !e.identityWrapper(call) && !e.scalarWrapper(call) {
 					e.checkCall()
 				}
 			}

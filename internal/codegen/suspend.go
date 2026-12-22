@@ -94,6 +94,11 @@ func (p *program) findSuspensions(funcs []*ssa.Function) {
 				}
 				if f.Blocks == nil && f.Pkg != nil {
 					path := f.Pkg.Pkg.Path()
+					// A bodyless math intrinsic lowers directly to a scalar
+					// instruction even when its package is shared.
+					if _, imported := p.indices[f]; !imported && mathInstructions[path][f.Name()] != 0 {
+						continue
+					}
 					if p.hostPath != "" && (path == p.hostPath || p.sharedPackage(path)) || path == frontend.EventPath && f.Name() == "Wait" ||
 						path == "reflect" && f.Name() == "selectChannels" || runtimeHelperName(f) == "gosched" {
 						mark(f)

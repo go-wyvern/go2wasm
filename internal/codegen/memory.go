@@ -584,6 +584,36 @@ func (e *emitter) index(v, i ssa.Value, addr bool) error {
 		return err
 	}
 	stride := e.layout.LayoutSize(elem)
+	if !e.intrinsics && e.fn != nil && stride <= abi.MaxBytes {
+		// Form the address in 64 bits, including the base, just like
+		// runtime.index. A large invalid subscript must not wrap back
+		// into the heap. The slow path retains the full Go operands.
+		index := e.scratch()
+		e.local(wasm.LocalTee, index)
+		e.Code.Op(wasm.I32LeU)
+		bad := e.scratch()
+		e.local(wasm.LocalSet, bad)
+		e.Code.Op(wasm.I64ExtendI32U)
+		e.local(wasm.LocalGet, index)
+		e.Code.Op(wasm.I64ExtendI32U)
+		e.integer(wasm.I64, int64(stride))
+		e.Code.Op(wasm.I64Mul, wasm.I64Add)
+		addr64 := e.temp(wasm.I64)
+		e.local(wasm.LocalTee, addr64)
+		e.integer(wasm.I64, abi.MaxBytes)
+		e.Code.Op(wasm.I64GtU)
+		e.local(wasm.LocalGet, bad)
+		e.Code.Op(wasm.I32Or)
+		if err := e.emitBoundsPanic(v, i); err != nil {
+			return err
+		}
+		e.local(wasm.LocalGet, addr64)
+		e.Code.Op(wasm.I32WrapI64)
+		if !addr {
+			return e.read(elem)
+		}
+		return nil
+	}
 	if stride > abi.MaxBytes {
 		index := e.scratch()
 		e.local(wasm.LocalTee, index)

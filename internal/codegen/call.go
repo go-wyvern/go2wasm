@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"go/types"
 
 	"github.com/go-wyvern/go2wasm/internal/frontend"
 	"github.com/go-wyvern/go2wasm/internal/runtime"
@@ -42,6 +43,12 @@ func keepAlive(x *ssa.Call) bool {
 }
 
 func (e *emitter) call(x *ssa.Call) error {
+	if e.identityWrapper(x) {
+		if !types.IsInterface(x.Type()) {
+			return e.wrapperAddress(x.Call.Args[0])
+		}
+		return e.load(x.Call.Args[0])
+	}
 	if keepAlive(x) {
 		return nil
 	}

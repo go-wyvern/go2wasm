@@ -622,8 +622,8 @@ func heapSweep(base, top, marks uint32) {
 		}
 		// Amortize tracing large survivor sets during sustained churn.
 		// Apply the user's GC percentage and memory limit below.
-		if live > 8192 && priorCount > 8*live && bytes > 8<<20 && allowance < 48<<20 {
-			allowance = 48 << 20
+		if live > 8192 && priorCount > 8*live && bytes > 8<<20 && allowance < 64<<20 {
+			allowance = 64 << 20
 		}
 		growth := uint64(allowance) * uint64(percent) / 100
 		if growth < heapMax {

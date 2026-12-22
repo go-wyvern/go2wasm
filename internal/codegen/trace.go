@@ -333,11 +333,7 @@ func (e *emitter) registerLeaf(fn *ssa.Function) bool {
 					return false
 				}
 			case *ssa.Call:
-				fn, ok := x.Call.Value.(*ssa.Function)
-				if !ok || fn.Pkg == nil || fn.Blocks != nil || mathInstructions[fn.Pkg.Pkg.Path()][fn.Name()] == 0 {
-					return false
-				}
-				if _, defined := e.indices[fn]; defined {
+				if !e.identityWrapper(x) && !e.scalarWrapper(x) {
 					return false
 				}
 			default:

@@ -49,6 +49,24 @@ func (e *emitter) elideTemporaryRoots(fn *ssa.Function) {
 				// the allocation address. Phi inputs are assigned on edges.
 				continue
 			}
+			// The result of a multi-value operation is read only via
+			// extracts. A tuple consumed before the next safe point
+			// needs no roots of its own. Its extracts are rooted normally.
+			if ids := e.tuples[v]; len(ids) != 0 {
+				immediate := true
+				for _, use := range *v.Referrers() {
+					if _, ok := use.(*ssa.Extract); !ok || regions[use] != region {
+						immediate = false
+						break
+					}
+				}
+				if immediate {
+					for _, id := range ids {
+						delete(e.roots, id)
+					}
+				}
+				continue
+			}
 			id, ok := e.locals[v]
 			if !ok || aliases[id] != 1 {
 				continue
@@ -116,6 +134,13 @@ func (e *emitter) rootTransferCall(call *ssa.Call) bool {
 // while raw scalar loads and aggregate stores only access existing memory.
 func (e *emitter) rootSafeInstruction(ins ssa.Instruction) bool {
 	switch x := ins.(type) {
+	case *ssa.TypeAssert:
+		return x.CommaOk && !types.IsInterface(x.AssertedType)
+	case *ssa.Call:
+		if b, ok := x.Call.Value.(*ssa.Builtin); ok {
+			return b.Name() == "len" || b.Name() == "cap"
+		}
+		return e.identityWrapper(x) || e.scalarWrapper(x)
 	case *ssa.FieldAddr, *ssa.IndexAddr, *ssa.Extract, *ssa.ChangeInterface, *ssa.SliceToArrayPointer:
 		return true
 	case *ssa.ChangeType:

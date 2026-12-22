@@ -60,6 +60,39 @@ func (e *emitter) stringLiteral(s string) {
 }
 
 func (e *emitter) stringBinary(x *ssa.BinOp) error {
+	// Reject equality against literals of a different length before
+	// looking at data. A zero-length string can have a non-nil header.
+	if x.Op == token.EQL || x.Op == token.NEQ {
+		v, c := x.X, x.Y
+		if _, ok := c.(*ssa.Const); !ok {
+			v, c = c, v
+		}
+		if lit, ok := c.(*ssa.Const); ok && lit.Value != nil {
+			n := len(constant.StringVal(lit.Value))
+			if err := e.sliceWord(v, 4); err != nil {
+				return err
+			}
+			if n == 0 {
+				e.Code.Op(wasm.I32Eqz)
+			} else {
+				e.i32(n)
+				e.Code.Op(wasm.I32Eq, wasm.If, wasm.I32)
+				if err := e.load(v); err != nil {
+					return err
+				}
+				e.stringLiteral(constant.StringVal(lit.Value))
+				e.helper("compareString")
+				e.Code.Op(wasm.I32Eqz, wasm.Else)
+				e.i32(0)
+				e.Code.Op(wasm.End)
+			}
+			if x.Op == token.NEQ {
+				e.Code.Op(wasm.I32Eqz)
+			}
+			return nil
+		}
+	}
+
 	if err := e.load(x.X); err != nil {
 		return err
 	}

@@ -388,6 +388,10 @@ func (e *emitter) boundsFault(v ssa.Value, indices ...ssa.Value) error {
 	}
 	e.checkFault = false
 	e.word(runtime.Fault)
+	return e.emitBoundsPanic(v, indices...)
+}
+
+func (e *emitter) emitBoundsPanic(v ssa.Value, indices ...ssa.Value) error {
 	e.Code.Op(wasm.If, wasm.Empty)
 	e.clearWord(runtime.Fault)
 	if !e.handles() {

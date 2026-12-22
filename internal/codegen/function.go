@@ -221,9 +221,12 @@ func (e *emitter) function(fn *ssa.Function) error {
 				continue
 			}
 			if e.suspends[fn] {
-				// A resume can relocate a frame. Only use a snapshot here
-				// when its single user consumes it before any suspension.
-				if refs := v.Referrers(); refs != nil && len(*refs) == 1 && i+1 < len(block.Instrs) && (*refs)[0] == block.Instrs[i+1] && !e.canSuspend((*refs)[0]) {
+				// A resume can relocate a frame. An indexed slice header can
+				// be rebased via resultRootSlots. Keep other snapshots local
+				// to a single instruction that cannot suspend.
+				refs := v.Referrers()
+				immediate := refs != nil && len(*refs) == 1 && i+1 < len(block.Instrs) && (*refs)[0] == block.Instrs[i+1] && !e.canSuspend((*refs)[0])
+				if immediate || indexedSliceHeader(v) {
 					e.matchSnapshot(v)
 				}
 			} else {
@@ -340,7 +343,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 	return e.blocks(fn)
 }
 
-const smallFrameLimit = 64
+const smallFrameLimit = 128
 
 func (e *emitter) enterFrame(size int) {
 	if e.smallFrames == 0 || size > smallFrameLimit || size%4 != 0 {
@@ -371,6 +374,13 @@ func (e *emitter) smallFrame(size int) {
 	e.Code.Op(wasm.I32Add)
 	e.Code.Mem(wasm.I32Store, 2, 0)
 
+	if size > 32 {
+		e.local(wasm.LocalGet, e.frame)
+		e.i32(0)
+		e.i32(size)
+		e.Code.Fill()
+		return
+	}
 	off := 0
 	for ; off+8 <= size; off += 8 {
 		e.local(wasm.LocalGet, e.frame)
@@ -693,22 +703,7 @@ func (e *emitter) value(v ssa.Value) error {
 			return nil
 		}
 		if init := e.wrappers[x]; init != nil {
-			// Nil interfaces and slices use address zero. A struct must
-			// still have an address on which field selection is valid.
-			if err := e.load(init.Val); err != nil {
-				return err
-			}
-			n, err := e.allocationSize(init.Val.Type())
-			if err != nil {
-				return err
-			}
-			e.zeroSize = max(e.zeroSize, n, 1)
-			e.address(e.zeroBase)
-			if err := e.load(init.Val); err != nil {
-				return err
-			}
-			e.Code.Op(wasm.Select)
-			return nil
+			return e.wrapperAddress(init.Val)
 		}
 		if e.sliceTemps[x] != nil {
 			e.tempAddress(e.layout.SliceSize())
@@ -990,4 +985,33 @@ func initializedStruct(a *ssa.Alloc, after []ssa.Instruction) *ssa.UnOp {
 		return x
 	}
 	return nil
+}
+
+// A range loop reads a stable copy of a slice header. Only the backing
+// array (never the header address) can be aliased by an indexed element.
+// Exclude phis, reslices and calls that could retain the header address.
+func indexedSliceHeader(v ssa.Value) bool {
+	x, ok := v.(*ssa.UnOp)
+	if !ok || x.Op != token.MUL {
+		return false
+	}
+	if _, ok := x.Type().Underlying().(*types.Slice); !ok {
+		return false
+	}
+	for _, ref := range *x.Referrers() {
+		switch use := ref.(type) {
+		case *ssa.IndexAddr:
+			if use.X != x {
+				return false
+			}
+		case *ssa.Call:
+			op, ok := use.Call.Value.(*ssa.Builtin)
+			if !ok || (op.Name() != "len" && op.Name() != "cap") {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }

@@ -55,6 +55,20 @@ func (e *emitter) mathIntrinsic(fn *ssa.Function, args []ssa.Value) (bool, error
 	return true, nil
 }
 
+// Only a call lowered to a Wasm instruction has no panic, allocation or
+// suspension effects. Keep the checks on imports and ordinary Go bodies.
+func (e *emitter) scalarWrapper(x *ssa.Call) bool {
+	fn, ok := x.Call.Value.(*ssa.Function)
+	if !ok || fn.Pkg == nil || mathInstructions[fn.Pkg.Pkg.Path()] == nil {
+		return false
+	}
+	id, known := e.indices[fn]
+	if !known {
+		return len(fn.Blocks) == 0 && mathInstructions[fn.Pkg.Pkg.Path()][fn.Name()] != 0
+	}
+	return id >= len(e.module.Imports) && len(x.Call.Args) == len(fn.Params) && e.mathWrapper(fn) != nil
+}
+
 // A direct call to a Go wrapper that forwards its parameters to a single
 // intrinsic has exactly the same result. Function values still use the
 // ordinary entry and table slot. Never bypass a user-provided definition.
