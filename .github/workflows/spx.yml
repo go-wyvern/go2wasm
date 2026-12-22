@@ -37,7 +37,7 @@ jobs:
       fail-fast: false
       matrix:
         compiler: ${{ fromJSON(needs.commits.outputs.revisions) }}
-    uses: go-wyvern/go2wasm-bench/.github/workflows/spx.yml@449c1c474ea0e3eb31f3daf2fdf0eb7cc3215c65
+    uses: go-wyvern/go2wasm-bench/.github/workflows/spx.yml@9ac1c601a2fc8d6b0a573fd7580841114ad0c418
     with:
       compiler: ${{ matrix.compiler }}
-      revision: 449c1c474ea0e3eb31f3daf2fdf0eb7cc3215c65
+      revision: 9ac1c601a2fc8d6b0a573fd7580841114ad0c418
