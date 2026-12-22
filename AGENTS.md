@@ -51,6 +51,12 @@ The new host and guest implementation must preserve the externally observable pr
 - Validate the published page/artifacts against the acceptance criteria above, including all four Go compatibility suites, Favorite-game compilation and size limits, replay/frame correctness, and input FPS. Report the tested revisions, artifact hashes, corpus coverage, and every unmet criterion. Do not claim completion from local results when the cloud run used different source, binaries, or benchmark data.
 - Keep application-specific SPX integration in `go2wasm-bench` or the SPX repository. Do not add a bench-specific workaround to the general compiler or runtime merely to make a cloud job pass.
 
+### Incremental Favorite coverage
+
+- Keep the complete Favorite corpus as the long-term goal. Run automatic SPX CI only for games with passing local reviews in the pinned bench revision. Resolve that set before restoring projects, compiling Guests and creating browser jobs. Never silently expand it to all games or omit a selected game.
+- Validate each new game locally against all game targets first, then add its evidence in `go2wasm-bench/data/game-reviews/<id>.json`. Pin both compiler workflows to the resulting bench commit. Preserve the four Go compatibility suites in full.
+- Report the tested set separately from the entire corpus. Pages also requires matching local frame and state evidence and passing cloud metrics for each game. Keep regressions in CI even while they are hidden from Pages.
+
 ## Acceptance criteria
 
 ### Go compatibility
