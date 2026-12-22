@@ -71,7 +71,11 @@ func runningHost(data []byte, declarationsOnly bool) (linker.Contract, func(stri
 		}
 	}
 	table := view.Get("types")
+	records := make(map[string]linker.Type)
 	c.LookupType = func(key string) (linker.Type, bool) {
+		if t, ok := records[key]; ok {
+			return t, true
+		}
 		v := table.Get(key)
 		if v.Type() != js.TypeObject {
 			return linker.Type{}, false
@@ -83,6 +87,7 @@ func runningHost(data []byte, declarationsOnly bool) (linker.Contract, func(stri
 				t.Methods[i] = methods.Index(i).Int()
 			}
 		}
+		records[key] = t
 		return t, true
 	}
 	effects := view.Get("suspends")
@@ -106,7 +111,7 @@ func (e *Engine) prepareRunning(host []byte) (func(map[string][]byte) ([]byte, e
 			return nil, err
 		}
 		var mu sync.Mutex
-		return func(files map[string][]byte) ([]byte, error) {
+		compile := func(files map[string][]byte) ([]byte, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			// Avoid scanning a large, still growing AST and SSA graph.
@@ -119,7 +124,30 @@ func (e *Engine) prepareRunning(host []byte) (func(map[string][]byte) ([]byte, e
 				return e.CompileGuest(files, host)
 			}
 			return emitModel(pkg, nil, current.Guest(), false, abi.Model{IntBits: current.GoIntBits}, current.WallClock)
-		}, nil
+		}
+		if _, err := compile(map[string][]byte{"warmup.go": []byte(warmupSource)}); err != nil {
+			return nil, fmt.Errorf("prepare guest compiler: %w", err)
+		}
+		return compile, nil
 	}
 	return nil, nil
 }
+
+// Browsers compile Wasm functions lazily. During preparation, exercise
+// the Go front end, SSA, interface dispatch and closure lowering once.
+// This import-free program is never instantiated. Its output is discarded
+// and the first project still resolves its own imports and compiles in full.
+const warmupSource = `package main
+
+type Counter struct{ Value int }
+func (c *Counter) Add(n int) { c.Value += n }
+type Accumulator struct{ *Counter }
+type Adder interface{ Add(int) }
+func apply(a Adder, f func(int) int) {
+	for i := 0; i < 3; i++ { a.Add(f(i)) }
+}
+func main() {
+	c := Accumulator{new(Counter)}
+	apply(&c, func(i int) int { return i + 1 })
+	if c.Value != 6 { panic("unexpected result") }
+}`

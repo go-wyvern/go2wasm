@@ -187,9 +187,6 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 // edge implements parallel Phi copies by stacking every source before writing
 // any destination. This also handles cycles like a,b = b,a on a back edge.
 func (e *emitter) edge(from, to *ssa.BasicBlock, extra int) error {
-	for _, id := range e.edgeDrops[[2]int{from.Index, to.Index}] {
-		e.dropRoot(id)
-	}
 	pred := slices.Index(to.Preds, from)
 	count := 0
 	for _, inst := range to.Instrs {
@@ -206,9 +203,16 @@ func (e *emitter) edge(from, to *ssa.BasicBlock, extra int) error {
 		phi := to.Instrs[i].(*ssa.Phi)
 		e.set(e.locals[phi])
 	}
+	for _, id := range e.edgeDrops[[2]int{from.Index, to.Index}] {
+		e.dropRoot(id)
+	}
 	// Jump directly to a forward label. Its depth counts the intervening
 	// cases (including suspension points) and any enclosing conditional.
 	target := e.starts[to.Index]
+	if extra == 0 && target == e.current+1 && len(e.dead[from.Instrs[len(from.Instrs)-1]]) == 0 {
+		// The next case is reached by closing the innermost block.
+		return nil
+	}
 	if target > e.current {
 		e.Code.Op(wasm.Br)
 		e.Code.Index(target - e.current - 1 + extra)
@@ -229,10 +233,24 @@ func (e *emitter) branch(block *ssa.BasicBlock, cond ssa.Value) error {
 	if err := e.load(cond); err != nil {
 		return err
 	}
-	e.Code.Op(wasm.If, wasm.Empty)
-	if err := e.edge(block, block.Succs[0], 1); err != nil {
-		return err
+	yes, no := block.Succs[0], block.Succs[1]
+	if e.starts[yes.Index] == e.current+1 {
+		e.Code.Op(wasm.I32Eqz)
+		yes, no = no, yes
 	}
-	e.Code.Op(wasm.End)
-	return e.edge(block, block.Succs[1], 0)
+	// A forward edge with no Phi copies or cleanup can use br_if
+	// directly. All other cases need the conditional body.
+	target := e.starts[yes.Index]
+	_, phi := yes.Instrs[0].(*ssa.Phi)
+	if target > e.current && !phi && len(e.edgeDrops[[2]int{block.Index, yes.Index}]) == 0 {
+		e.Code.Op(wasm.BrIf)
+		e.Code.Index(target - e.current - 1)
+	} else {
+		e.Code.Op(wasm.If, wasm.Empty)
+		if err := e.edge(block, yes, 1); err != nil {
+			return err
+		}
+		e.Code.Op(wasm.End)
+	}
+	return e.edge(block, no, 0)
 }

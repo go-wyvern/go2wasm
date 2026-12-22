@@ -124,6 +124,10 @@ func scanIndices(code []byte, locals *localScan) ([]codeIndex, bool) {
 	var refs []codeIndex
 	at := 0
 	unsigned := func() (int, bool) {
+		if at < len(code) && code[at] < 0x80 {
+			at++
+			return int(code[at-1]), true
+		}
 		value, n := binary.Uvarint(code[at:])
 		if n <= 0 || n > 5 || value > 1<<31-1 {
 			return 0, false

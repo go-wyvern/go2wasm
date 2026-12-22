@@ -525,7 +525,7 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 		methodKey.WriteString("callable:")
 	}
 	fullSignatures := make([]*types.Signature, len(methods))
-	methodSources := make([]*reflectionCopy, len(methods))
+	methodSources := make([]reflectionCopy, len(methods))
 	for i, sel := range methods {
 		if e.wantMethods {
 			adjusted := false
@@ -541,7 +541,7 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 							// A copied record already contains both signatures.
 							// Its exact source and method identity determine every
 							// immutable field; avoid reconstructing unused types.
-							methodSources[i] = &source
+							methodSources[i] = source
 							methodKey.WriteString("@host:")
 							methodKey.WriteString(strconv.Itoa(source.sourceInfo))
 							methodKey.WriteByte('/')
@@ -587,10 +587,9 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 	e.reflectMethods[methodKey.String()] = a
 	for i, sel := range methods {
 		pos := a - e.reflectMethodSize()*i
-		if source := methodSources[i]; source != nil {
-			copy := *source
-			copy.destination, copy.index = pos, i
-			e.reflectionCopies = append(e.reflectionCopies, copy)
+		if source := methodSources[i]; source.sourceInfo != 0 {
+			source.destination, source.index = pos, i
+			e.reflectionCopies = append(e.reflectionCopies, source)
 			continue
 		}
 		m := sel.Obj().(*types.Func)

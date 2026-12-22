@@ -582,6 +582,28 @@ if (t.wall|u.wall)&hasMonotonic==0 {
 	case "text/scanner/scanner":
 		patch(`"os"`, "")
 		patch("fmt.Fprintf(os.Stderr, ", "fmt.Printf(")
+	case "go/types/methodset":
+		// The methodSet map is already keyed by Func.Id. Sort those keys
+		// once instead of calling Object.Id twice per comparison in Wasm.
+		start := strings.Index(src, "var list []*Selection")
+		end := strings.Index(src, "return &MethodSet{list}")
+		if start < 0 || end < start {
+			panic("unexpected go/types method set")
+		}
+		src = src[:start] + `ids := make([]string, 0, len(base))
+        for id, m := range base {
+            if m != nil {
+                ids = append(ids, id)
+            }
+        }
+        sort.Strings(ids)
+        list := make([]*Selection, len(ids))
+        for i, id := range ids {
+            m := base[id]
+            m.recv = T
+            list[i] = m
+        }
+        ` + src[end:]
 	case "sort/slice":
 		patch(`"internal/reflectlite"`, "")
 		patch("(x any, less", "[S ~[]E,E any](x S, less")

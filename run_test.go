@@ -3259,3 +3259,29 @@ func Clock()bool{
 		gcCheck(t, m, name, 1)
 	}
 }
+
+func TestPhiRootsAcrossSuspension(t *testing.T) {
+	m := gcModule(t, `package main
+import "runtime"
+type box struct{ n int }
+func pick(flag bool) *box {
+    var value *box
+    if flag { value = &box{11} } else { value = &box{22} }
+    runtime.GC()
+    return value
+}
+func Check() bool {
+    ch := make(chan bool)
+    go func(){
+        a,b:=pick(true),pick(false)
+        for i:=0;i<7;i++ {
+            a,b=b,a
+            runtime.GC()
+            runtime.Gosched()
+        }
+        ch<-a.n==22 && b.n==11
+    }()
+    return <-ch
+}`)
+	gcCheck(t, m, "Check", 1)
+}

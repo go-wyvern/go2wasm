@@ -165,16 +165,43 @@ func (e *emitter) deadRoots(fn *ssa.Function) map[ssa.Instruction][]int {
 		}
 	}
 	type set map[ssa.Value]bool
+	// A Phi reads one operand on each predecessor edge. Propagating
+	// all operands through the successor makes unrelated paths retain
+	// and then clear registers that were never assigned on those paths.
+	phiOut := make([]set, len(fn.Blocks))
+	for _, b := range fn.Blocks {
+		for _, ins := range b.Instrs {
+			phi, ok := ins.(*ssa.Phi)
+			if !ok {
+				break
+			}
+			for i, v := range phi.Edges {
+				if len(refs[v]) == 0 {
+					continue
+				}
+				pred := b.Preds[i].Index
+				if phiOut[pred] == nil {
+					phiOut[pred] = set{}
+				}
+				phiOut[pred][v] = true
+			}
+		}
+	}
 	liveIn := make([]set, len(fn.Blocks))
+	liveOut := func(b *ssa.BasicBlock) set {
+		live := set{}
+		maps.Copy(live, phiOut[b.Index])
+		for _, succ := range b.Succs {
+			maps.Copy(live, liveIn[succ.Index])
+		}
+		return live
+	}
 	dead := map[ssa.Instruction][]int{}
 	for record := false; ; {
 		changed := false
 		for bi := len(fn.Blocks) - 1; bi >= 0; bi-- {
 			b := fn.Blocks[bi]
-			live := set{}
-			for _, succ := range b.Succs {
-				maps.Copy(live, liveIn[succ.Index])
-			}
+			live := liveOut(b)
 			for i := len(b.Instrs) - 1; i >= 0; i-- {
 				ins := b.Instrs[i]
 				if v, ok := ins.(ssa.Value); ok {
@@ -182,6 +209,9 @@ func (e *emitter) deadRoots(fn *ssa.Function) map[ssa.Instruction][]int {
 						dead[ins] = append(dead[ins], refs[v]...)
 					}
 					delete(live, v)
+				}
+				if _, phi := ins.(*ssa.Phi); phi {
+					continue
 				}
 				for _, ptr := range pins[ins] {
 					if len(refs[ptr]) == 0 || live[ptr] {
@@ -204,14 +234,7 @@ func (e *emitter) deadRoots(fn *ssa.Function) map[ssa.Instruction][]int {
 						continue
 					}
 					if record {
-						// Phi destinations are already assigned by edge() in
-						// parallel. A loop-carried source can itself be one of
-						// those destinations, so do not erase the new value.
-						_, phi := ins.(*ssa.Phi)
-						prev, carried := v.(*ssa.Phi)
-						if !phi || !carried || prev.Block() != b {
-							dead[ins] = append(dead[ins], refs[v]...)
-						}
+						dead[ins] = append(dead[ins], refs[v]...)
 					}
 					live[v] = true
 				}
@@ -227,12 +250,18 @@ func (e *emitter) deadRoots(fn *ssa.Function) map[ssa.Instruction][]int {
 			// block explicitly consumes it.
 			e.edgeDrops = make(map[[2]int][]int)
 			for _, b := range fn.Blocks {
-				if len(b.Succs) != 2 {
+				if len(b.Succs) < 2 && len(phiOut[b.Index]) == 0 {
 					continue
 				}
-				for k, succ := range b.Succs {
+				out := liveOut(b)
+				for _, succ := range b.Succs {
 					var drops []int
-					for v := range liveIn[b.Succs[1-k].Index] {
+					for v := range out {
+						// Parallel Phi copies have already replaced loop-carried
+						// destinations. Never clear the new value on a back edge.
+						if phi, ok := v.(*ssa.Phi); ok && phi.Block() == succ {
+							continue
+						}
 						if !liveIn[succ.Index][v] {
 							drops = append(drops, refs[v]...)
 						}

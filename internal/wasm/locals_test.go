@@ -51,3 +51,23 @@ func TestCompactLocalsUnsupported(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactLocalsStoreReload(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		body, want Buf
+	}{
+		{"last read", Buf{I32Const, 4, LocalSet, 7, LocalGet, 7, End}, Buf{I32Const, 4, End}},
+		{"used again", Buf{I32Const, 4, LocalSet, 7, LocalGet, 7, LocalGet, 7, I32Add, End}, Buf{I32Const, 4, LocalTee, 0, LocalGet, 0, I32Add, End}},
+		{"back edge", Buf{Loop, Empty, LocalGet, 7, I32Const, 1, I32Add, LocalSet, 7, LocalGet, 7, BrIf, 0, End, End}, Buf{Loop, Empty, LocalGet, 0, I32Const, 1, I32Add, LocalTee, 0, BrIf, 0, End, End}},
+		{"different registers", Buf{I32Const, 4, LocalSet, 7, LocalGet, 8, End}, Buf{I32Const, 4, LocalSet, 0, LocalGet, 1, End}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := Function{Locals: bytes.Repeat([]byte{I32}, 16), Code: tt.body}
+			CompactLocals(&f)
+			if !bytes.Equal(f.Code, tt.want) {
+				t.Fatalf("code %x, want %x", f.Code, tt.want)
+			}
+		})
+	}
+}

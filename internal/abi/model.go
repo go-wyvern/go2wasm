@@ -127,9 +127,18 @@ func (s wideSizes) Alignof(t types.Type) int64 {
 		}
 		return a
 	case *types.Basic:
-		if u.Kind() == types.String || u.Kind() == types.Int || u.Kind() == types.Uint {
+		switch u.Kind() {
+		case types.Bool, types.Int8, types.Uint8:
+			return 1
+		case types.Int16, types.Uint16:
+			return 2
+		case types.Int32, types.Uint32, types.Uintptr, types.Float32, types.Complex64, types.UnsafePointer:
+			return 4
+		case types.Int, types.Uint, types.Int64, types.Uint64, types.Float64, types.Complex128, types.String:
 			return 8
 		}
+	case *types.Pointer, *types.Map, *types.Chan, *types.Signature:
+		return 4
 	case *types.Slice:
 		return 8
 	}
@@ -154,11 +163,19 @@ func (s wideSizes) Sizeof(t types.Type) int64 {
 	switch u := t.Underlying().(type) {
 	case *types.Basic:
 		switch u.Kind() {
-		case types.Int, types.Uint:
+		case types.Bool, types.Int8, types.Uint8:
+			return 1
+		case types.Int16, types.Uint16:
+			return 2
+		case types.Int32, types.Uint32, types.Uintptr, types.Float32, types.UnsafePointer:
+			return 4
+		case types.Int, types.Uint, types.Int64, types.Uint64, types.Float64, types.Complex64:
 			return 8
-		case types.String:
+		case types.String, types.Complex128:
 			return 16
 		}
+	case *types.Pointer, *types.Map, *types.Chan, *types.Signature:
+		return 4
 	case *types.Slice:
 		return 24
 	case *types.Array:
@@ -174,24 +191,27 @@ func (s wideSizes) Sizeof(t types.Type) int64 {
 		}
 		return n * u.Len()
 	case *types.Struct:
-		fields := make([]*types.Var, u.NumFields())
-		for i := range fields {
-			fields[i] = u.Field(i)
+		// Compute offsets once, without allocating a field list or
+		// recursively sizing the final field multiple times.
+		off, alignment := int64(0), int64(1)
+		for i := 0; i < u.NumFields(); i++ {
+			field := u.Field(i).Type()
+			a := s.Alignof(field)
+			alignment = max(alignment, a)
+			off = align64(off, a)
+			n := s.Sizeof(field)
+			if n < 0 || off < 0 || off > math.MaxInt64-n {
+				return -1
+			}
+			if i+1 == u.NumFields() && off > 0 && n == 0 {
+				if off == math.MaxInt64 {
+					return -1
+				}
+				n = 1
+			}
+			off += n
 		}
-		if len(fields) == 0 {
-			return 0
-		}
-		off := s.Offsetsof(fields)
-		last := len(fields) - 1
-		n := s.Sizeof(fields[last].Type())
-		if n < 0 || off[last] < 0 || off[last] > math.MaxInt64-n {
-			return -1
-		}
-		n += off[last]
-		if n > 0 && s.Sizeof(fields[last].Type()) == 0 {
-			n++
-		}
-		return align64(n, s.Alignof(t))
+		return align64(off, alignment)
 	}
 	return Sizes.Sizeof(t)
 }

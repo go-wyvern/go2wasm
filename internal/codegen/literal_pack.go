@@ -39,12 +39,16 @@ func packLiterals(src []byte) []byte {
 	if len(src) < 4 {
 		return nil
 	}
-	positions := make([]int, 4<<16)
+	bits := uint(16)
+	for bits > 8 && 1<<(bits-1) >= len(src) {
+		bits--
+	}
+	positions := make([]int, 4<<bits)
 	var out []byte
 	anchor, at := 0, 0
 	for at+4 <= len(src) {
 		word := literalWord(src, at)
-		h := int((word*2654435761)>>16) * 4
+		h := int((word*2654435761)>>(32-bits)) * 4
 		prev, n := -1, 0
 		for i := 0; i < 4; i++ {
 			candidate := positions[h+i] - 1
@@ -79,15 +83,13 @@ func packLiterals(src []byte) []byte {
 		}
 		end := at + n
 		at++
-		// A distance-one match repeats one byte. Every interior four-byte
-		// window has the same hash, so the final four windows completely
-		// replace its history. Keep those plus the three boundary windows;
-		// skipping earlier updates leaves the hash table exactly unchanged.
-		if distance == 1 && n > 8 {
+		// Interior windows of a match already occur in the dictionary.
+		// Index the tail and the windows crossing into the next run.
+		if n > 8 {
 			at = end - 7
 		}
 		for ; at < end && at+4 <= len(src); at++ {
-			h := int((literalWord(src, at)*2654435761)>>16) * 4
+			h := int((literalWord(src, at)*2654435761)>>(32-bits)) * 4
 			insertLiteralPosition(positions, h, at)
 		}
 		at, anchor = end, end

@@ -71,6 +71,7 @@ type program struct {
 	sharedPaths               []string
 	sharedSet                 map[string]bool
 	hostCallbacks             []string
+	importedMethods           map[*types.Func]*ssa.Function
 	sharedTypes               map[string]linker.Type
 	lookupType                func(string) (linker.Type, bool)
 	lookupSuspend             func(string) (bool, bool)
@@ -437,10 +438,11 @@ func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 	if p.packedLiterals != nil {
 		m.Data = p.packedLiterals
 	}
-	compactSymbols(&m, contract)
 	if p.guest {
 		wasm.CompactImports(&m)
-	} else if contract.Kind == linker.Host {
+	}
+	compactSymbols(&m, contract)
+	if p.guest || contract.Kind == linker.Host {
 		for i := range m.Functions {
 			wasm.CompactLocals(&m.Functions[i])
 		}

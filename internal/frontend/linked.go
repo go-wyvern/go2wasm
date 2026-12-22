@@ -49,6 +49,18 @@ func LinkedGuests(primary string, paths []string, load func(string) ([]byte, err
 		return nil, nil
 	}
 	first.register(dependency{pkg: base[primary]}, true)
+	// Prepare the primary API's concrete method sets once. Guest types
+	// that embed the API use these same method sets during linking.
+	scope := base[primary].Scope()
+	for _, name := range scope.Names() {
+		obj, ok := scope.Lookup(name).(*types.TypeName)
+		if !ok || !obj.Exported() {
+			continue
+		}
+		if n, ok := obj.Type().(*types.Named); ok && n.TypeParams().Len() == 0 && !types.IsInterface(n) && n.NumMethods() > 0 {
+			first.prog.MethodSets.MethodSet(n)
+		}
+	}
 	var previous []string
 	var checked map[string]*types.Package
 	var positions []*token.File
@@ -83,19 +95,18 @@ func LinkedGuests(primary string, paths []string, load func(string) ([]byte, err
 		}
 		slices.Sort(imports)
 		imports = slices.Compact(imports)
-		i := first
-		first = nil
-		if i == nil || !slices.Contains(imports, primary) {
+		// Keep the prepared primary package for its first actual importer.
+		// An import-free program must not evict these declarations.
+		var i *importer
+		var initial map[string]*types.Package
+		if first != nil && slices.Contains(imports, primary) {
+			i, initial = first, base
+			first, base = nil, nil
+		} else {
 			i = newImporter(nil)
 			i.model = model
-			base = nil
 		}
 		if checked == nil || !slices.Equal(previous, imports) {
-			var initial map[string]*types.Package
-			if base != nil {
-				initial = base
-				base = nil
-			}
 			exports := make(map[string][]byte, len(imports))
 			for _, path := range imports {
 				if initial != nil && path == primary {

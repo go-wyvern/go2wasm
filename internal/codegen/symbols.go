@@ -16,6 +16,9 @@ func compactSymbols(module *wasm.Module, contract linker.Contract) {
 		return
 	}
 	nameOf := func(name string) string {
+		if name == "" {
+			return ""
+		}
 		if i, ok := slices.BinarySearch(contract.Symbols, name); ok {
 			return "$" + strconv.FormatInt(int64(i), 36)
 		}

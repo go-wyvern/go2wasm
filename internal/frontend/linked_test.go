@@ -22,6 +22,10 @@ func TestLinkedGuestImports(t *testing.T) {
 	if !slices.Equal(loaded, []string{a}) {
 		t.Fatalf("prepared %v", loaded)
 	}
+	if _, err := build(source("package main; func main() {}")); err != nil {
+		t.Fatal(err)
+	}
+	// An import-free warm-up must not discard the prepared package.
 	for _, fallback := range []string{
 		"package p; import _ \"runtime\"",
 		"package p; import _ \"example.org/extra\"",

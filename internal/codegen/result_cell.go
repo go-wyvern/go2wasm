@@ -289,6 +289,10 @@ func (e *emitter) dropRoot(id int) {
 		e.i32(slot.size)
 		e.Code.Fill()
 	}
+	// Clear the register as well as its shadow slot. Suspension can
+	// spill the register to a heap frame before it is written again.
+	e.local(wasm.LocalGet, e.frame)
 	e.i32(0)
-	e.set(id)
+	e.local(wasm.LocalTee, id)
+	e.Code.Mem(wasm.I32Store, 2, e.roots[id])
 }

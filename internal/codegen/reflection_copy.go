@@ -3,7 +3,6 @@ package codegen
 import (
 	"encoding/binary"
 	"go/types"
-	"slices"
 
 	"github.com/go-wyvern/go2wasm/internal/linker"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
@@ -105,7 +104,7 @@ func (e *emitter) firstSharedAncestor(sel *types.Selection) (*sharedAncestor, bo
 		if named, ok := namedType.(*types.Named); ok && named.Obj().Pkg() != nil && e.sharedPackage(named.Obj().Pkg().Path()) {
 			source, records, found := e.sharedMethodRecord(named, fn)
 			if found && source.sourceIndex < len(records.metadata.Methods) && records.metadata.Methods[source.sourceIndex] > 0 {
-				result := &sharedAncestor{receiver: records.pointer, fields: slices.Clone(fields[:depth]), source: source, metadata: records.metadata}
+				result := &sharedAncestor{receiver: records.pointer, fields: fields[:depth:depth], source: source, metadata: records.metadata}
 
 				e.ancestorSelections[sel] = result
 				return result, true

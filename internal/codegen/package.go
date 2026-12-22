@@ -132,6 +132,18 @@ func (p *program) hostMethod(sel *types.Selection) *ssa.Function {
 		return nil
 	}
 	fn := sel.Obj().(*types.Func)
+	if hit, ok := p.importedMethods[fn]; ok {
+		return hit
+	}
+	if p.importedMethods == nil {
+		p.importedMethods = make(map[*types.Func]*ssa.Function)
+	}
+	value := p.findHostMethod(fn)
+	p.importedMethods[fn] = value
+	return value
+}
+
+func (p *program) findHostMethod(fn *types.Func) *ssa.Function {
 	recv := fn.Signature().Recv()
 	if recv == nil {
 		return nil

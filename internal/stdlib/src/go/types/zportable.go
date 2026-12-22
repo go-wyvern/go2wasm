@@ -9436,17 +9436,19 @@ func NewMethodSet(T Type) *MethodSet {
 		return &emptyMethodSet
 	}
 
-	var list []*Selection
-	for _, m := range base {
+	ids := make([]string, 0, len(base))
+	for id, m := range base {
 		if m != nil {
-			m.recv = T
-			list = append(list, m)
+			ids = append(ids, id)
 		}
 	}
-
-	sort.Slice(list, func(i, j int) bool {
-		return list[i].obj.Id() < list[j].obj.Id()
-	})
+	sort.Strings(ids)
+	list := make([]*Selection, len(ids))
+	for i, id := range ids {
+		m := base[id]
+		m.recv = T
+		list[i] = m
+	}
 	return &MethodSet{list}
 }
 

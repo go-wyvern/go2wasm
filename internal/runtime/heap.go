@@ -42,9 +42,13 @@ func heapEnsure(end uint32) bool {
 		return true
 	}
 	// Growing memory invalidates the embedder's views. On large heaps
-	// amortize small bumps over up to 1 MiB, with an exact-size retry
-	// for modules running against a tighter memory maximum.
-	if have >= 256 && need-have < 16 && have <= heapMax/heapPage-16 && grow(16) >= 0 {
+	// amortize small bumps over 1/8 of the current memory (up to 8 MiB).
+	// Retry exactly when the module or embedder has a tighter limit.
+	step := have >> 3
+	if step > 128 {
+		step = 128
+	}
+	if have >= 256 && need-have < step && have <= heapMax/heapPage-step && grow(step) >= 0 {
 		return true
 	}
 	return grow(need-have) >= 0
@@ -58,7 +62,7 @@ func alloc(n uint32) uint32 {
 	// Small allocations can take an exact match or split a single free
 	// span in place. Both paths preserve class ordering. On a miss, use
 	// the bump cursor only when no free block can satisfy the request.
-	if n <= 64 && load(profileBase) == 0 {
+	if n <= 4096 && load(profileBase) == 0 {
 		size := (n + heapHeader + 7) &^ 7
 		if size < heapMinBlock {
 			size = heapMinBlock

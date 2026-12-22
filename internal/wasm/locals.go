@@ -29,7 +29,7 @@ func (s *localScan) visit(op byte, start, end, id int) {
 	s.uses = append(s.uses, localUse{start, end, id})
 }
 
-// CompactLocals reduces baseline compilation work for large Host functions.
+// CompactLocals reduces baseline compilation work for large functions.
 // The incoming argument prefix and shadow memory slots are unchanged.
 func CompactLocals(f *Function) {
 	if len(f.Locals) < 16 {
@@ -44,7 +44,8 @@ func CompactLocals(f *Function) {
 	var free [256][]int
 	code := make(Buf, 0, len(f.Code))
 	at := 0
-	for _, u := range s.uses {
+	for i := 0; i < len(s.uses); i++ {
+		u := s.uses[i]
 		if u.id < n {
 			continue
 		}
@@ -59,8 +60,22 @@ func CompactLocals(f *Function) {
 				r.slot = len(types)
 			}
 		}
-		code = append(code, f.Code[at:u.start]...)
-		code.Index(n + r.slot - 1)
+		// A store immediately reloaded by the next instruction can leave
+		// its operand on the stack. Preserve the write for any later use,
+		// including a read reached through a loop back edge.
+		if i+1 < len(s.uses) && f.Code[u.start-1] == LocalSet &&
+			s.uses[i+1].start == u.end+1 && s.uses[i+1].id == u.id && f.Code[u.end] == LocalGet {
+			code = append(code, f.Code[at:u.start-1]...)
+			i++
+			u = s.uses[i]
+			if r.pinned || r.last != u.start {
+				code.Op(LocalTee)
+				code.Index(n + r.slot - 1)
+			}
+		} else {
+			code = append(code, f.Code[at:u.start]...)
+			code.Index(n + r.slot - 1)
+		}
 		at = u.end
 		if !r.pinned && r.last == u.start {
 			free[kind] = append(free[kind], r.slot)

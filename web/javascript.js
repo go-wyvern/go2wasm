@@ -180,15 +180,25 @@ export function javascriptImports(instance) {
     return invoke
   }
 
-  // Growing memory detaches the old buffer. Recreate views on every call
-  // and avoid retaining them across application callbacks.
   const memory = () => instance().memory.buffer
+  // Keep one view per instance. A JS getter may grow memory or reenter Go,
+  // so check the buffer again for each operation.
+  let view
+  function dataView() {
+    const buffer = memory()
+    if (view?.buffer !== buffer) view = new DataView(buffer)
+    return view
+  }
+  const noArgs = []
   function argumentsAt(ptr, n) {
     if (n > limit) throw new RangeError('Too many syscall/js arguments')
-    const data = new DataView(memory(), ptr, 4 * n)
-    // New argument vectors contain traced Go pointers. Untagged vectors
-    // from previously compiled modules use the same low 20 bits.
-    return Array.from({ length: n }, (_, i) => load(data.getUint32(4 * i, true) & ~0x6a400000))
+    const data = dataView()
+    if (ptr + 4 * n > data.byteLength) throw new RangeError('Invalid syscall/js argument vector')
+    if (!n) return noArgs
+    const args = new Array(n)
+    // Old untagged vectors and traced Go pointers share their low 20 bits.
+    for (let i = 0; i < n; i++) args[i] = load(data.getUint32(ptr + 4 * i, true) & ~0x6a400000)
+    return args
   }
 
   function copy(toGo, ptr, n, value) {
@@ -206,10 +216,10 @@ export function javascriptImports(instance) {
   function dispatch(op, a, b, c, d) {
     switch (op) {
       case 1: return save(decoder.decode(new Uint8Array(memory(), a, b)))
-      case 2: return save(new DataView(memory()).getFloat64(a, true))
+      case 2: return save(dataView().getFloat64(a, true))
       case 3: return typeOf(load(a))
       case 4:
-        new DataView(memory()).setFloat64(b, load(a), true)
+        dataView().setFloat64(b, load(a), true)
         return 0
       case 5: {
         const bytes = encoder.encode(load(a))

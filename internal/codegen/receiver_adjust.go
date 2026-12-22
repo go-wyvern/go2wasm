@@ -28,22 +28,24 @@ type embeddedReceiver struct {
 // Each method entry may carry a receiver path instead of a dedicated
 // promoted-method wrapper. The path keeps the complete concrete method set
 // while reusing the declaring method's callback slot.
-func (e *emitter) receiverAdjustment(sel *types.Selection) (result int, err error) {
+func (e *emitter) receiverAdjustment(sel *types.Selection) (int, error) {
 	if path, ok := e.receiverSelections[sel]; ok {
 		return path, nil
 	}
-	// A descriptor and its reflected method records ask about the exact same
-	// selections. Avoid rebuilding field layouts and canonical path keys once
-	// that selection has been resolved. Canonical path interning below still
-	// joins equivalent fresh selections supplied by go/types.
-	defer func() {
-		if err == nil {
-			if e.receiverSelections == nil {
-				e.receiverSelections = make(map[*types.Selection]int)
-			}
-			e.receiverSelections[sel] = result
-		}
-	}()
+	// Keep the cached path hot without allocating a deferred closure
+	// for every promoted method. Only successful resolutions are final.
+	path, err := e.resolveReceiver(sel)
+	if err != nil {
+		return 0, err
+	}
+	if e.receiverSelections == nil {
+		e.receiverSelections = make(map[*types.Selection]int)
+	}
+	e.receiverSelections[sel] = path
+	return path, nil
+}
+
+func (e *emitter) resolveReceiver(sel *types.Selection) (int, error) {
 	if pkg, _ := e.hostWrapper(sel); pkg != nil {
 		return 0, nil // the imported host wrapper already adjusts its receiver
 	}
@@ -130,6 +132,11 @@ func (e *emitter) receiverAdjustment(sel *types.Selection) (result int, err erro
 		e.receiverPaths = make(map[string]int)
 	}
 	if path := e.receiverPaths[key.String()]; path != 0 {
+		// A second receiver can reuse a path interned for a different
+		// type. Remember it for every subsequent method of this field.
+		if usesAncestor && len(fieldPath) == 1 {
+			e.cacheAncestor(sel, fieldPath[0], path)
+		}
 		return path, nil
 	}
 	lazy := e.guest && len(e.sharedReflectCalls) != 0
@@ -139,11 +146,9 @@ func (e *emitter) receiverAdjustment(sel *types.Selection) (result int, err erro
 	}
 	path := e.typeStorage(size)
 	e.receiverPaths[key.String()] = path
+
 	if usesAncestor && len(fieldPath) == 1 {
-		if e.ancestorPaths == nil {
-			e.ancestorPaths = make(map[embeddedReceiver]int)
-		}
-		e.ancestorPaths[embeddedReceiver{sel.Recv(), fieldPath[0]}] = path
+		e.cacheAncestor(sel, fieldPath[0], path)
 	}
 	flags := int(kind)
 	if usesAncestor {
@@ -191,6 +196,13 @@ func (e *emitter) receiverAdjustment(sel *types.Selection) (result int, err erro
 		}
 	}
 	return path, nil
+}
+
+func (e *emitter) cacheAncestor(sel *types.Selection, field, path int) {
+	if e.ancestorPaths == nil {
+		e.ancestorPaths = make(map[embeddedReceiver]int)
+	}
+	e.ancestorPaths[embeddedReceiver{sel.Recv(), field}] = path
 }
 
 // adjustReceiver leaves an address or pointer. The final scalar load is
