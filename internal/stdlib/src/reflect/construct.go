@@ -56,6 +56,11 @@ func sameIdentity(a, b *rtype) bool {
 	return a != nil && b != nil && a.desc != nil && b.desc != nil && *(*uint64)(a.desc) == *(*uint64)(b.desc)
 }
 
+// Keep recent canonical signatures outside the descriptor chain. Moving
+// static records ahead of the heap prefix would hide that prefix from GC.
+// Only immutable method signatures are used as keys.
+var recentFuncs [64]struct{ signature, canonical *rtype }
+
 // Function records can be materialized lazily by Method while an equivalent
 // static record originates in another module. Canonicalize their reflected
 // pointers while keeping every registered record reachable.
@@ -63,11 +68,17 @@ func canonicalFunc(t *rtype) *rtype {
 	if t == nil || t.kind != Func {
 		return t
 	}
+	slot := &recentFuncs[(uintptr(unsafe.Pointer(t))>>4)%uintptr(len(recentFuncs))]
+	if slot.signature == t {
+		return slot.canonical
+	}
 	// Only the head and the heap-allocated prefix are scanned by GC.
 	// Moving a static descriptor to the front could make its unscanned
 	// next field the only reference to all constructed types.
 	for u := knownTypes; u != nil; u = u.next {
 		if u.kind == Func && sameType(t, u) {
+			slot.canonical = u
+			slot.signature = t
 			return u
 		}
 	}

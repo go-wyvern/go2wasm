@@ -30,6 +30,8 @@ type program struct {
 	invokeAdapters            map[string]int
 	smallBoxes                map[*types.Basic]int
 	constantBoxes             map[boxKey]int
+	wrapperBoxes              map[*typeRecord]int
+	literalLimit              int
 	hostSymbols               map[*types.Package][]string
 	methodValues              map[string]*ssa.Function
 	selectedMethods           map[*types.Selection]*ssa.Function
@@ -276,6 +278,14 @@ func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 	}
 	memory := p.table || p.profile
 	var emptyGlobals, rawGlobals []*ssa.Global
+	// The runtime is excluded from package initialization. Its diagnostic
+	// scratch data is zero-initialized and belongs to the calling module.
+	for _, fn := range funcs {
+		if serviceFunc(fn, "runtime", "Stack") {
+			packages = append(packages, fn.Pkg)
+			break
+		}
+	}
 	for _, unit := range packages {
 		for _, dep := range unit.Pkg.Imports() {
 			if dep.Path() == "runtime" {
@@ -284,7 +294,7 @@ func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 		}
 		for _, name := range slices.Sorted(maps.Keys(unit.Members)) {
 			v, ok := unit.Members[name].(*ssa.Global)
-			if !ok {
+			if !ok || (unit.Pkg.Path() == "runtime" && name == "MemProfileRate") {
 				continue
 			}
 			size, err := p.storageSize(v.Type().Underlying().(*types.Pointer).Elem())
@@ -386,6 +396,10 @@ func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 		return wasm.Module{}, err
 	}
 	p.prepareReflectionCopies()
+	if p.literalLimit != 0 {
+		e := emitter{program: &p}
+		e.metaWord(p.literalLimit, len(m.Data))
+	}
 	if memory || len(p.inits) > 0 {
 		end += (p.zeroSize + 7) &^ 7
 		if p.guest {

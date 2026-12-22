@@ -16,5 +16,37 @@ func AllowBurst(pages uint32) {
 	word := func(off uintptr) *uint32 { return (*uint32)(unsafe.Pointer(off)) }
 	left := word(heapBudget)
 	limit := uint64(*word(heapLimit)) | uint64(*word(heapLimit + 4))<<32
-	*left = burstBudget(*word(heapAllocated), *left, *word(heapGCPercent), limit, pages*(heapPage/2))
+	used := *word(heapAllocated)
+	next := burstBudget(used, *left, *word(heapGCPercent), limit, pages*(heapPage/2))
+	if next > *left {
+		if !extended || epoch != *word(heapCycles) {
+			epoch = *word(heapCycles)
+			goal = used + *left
+			extended = true
+		}
+		*left = next
+	}
+}
+
+var extended bool
+var epoch, goal uint32
+
+// EndBurst returns to the original allocation goal when control passes
+// from a compiler to the newly loaded application.
+func EndBurst() {
+	if runtime.Compiler != "go2wasm" || !extended {
+		return
+	}
+	extended = false
+	word := func(off uintptr) *uint32 { return (*uint32)(unsafe.Pointer(off)) }
+	left := word(heapBudget)
+	limit := uint64(*word(heapLimit)) | uint64(*word(heapLimit + 4))<<32
+	if epoch == *word(heapCycles) && *word(heapGCPercent) == 100 && limit == 1<<63-1 {
+		used := *word(heapAllocated)
+		if used >= goal {
+			*left = 0
+		} else if goal-used < *left {
+			*left = goal - used
+		}
+	}
 }

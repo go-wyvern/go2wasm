@@ -69,6 +69,9 @@ func Encode(s []rune) []uint16 {
 			n++
 		}
 	}
+	if n == len(a) {
+		return a
+	}
 	return a[:n]
 }
 func AppendRune(a []uint16, r rune) []uint16 {

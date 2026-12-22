@@ -250,6 +250,13 @@ func stackName(buf []byte, n int, base, field uintptr) int {
 	return n + copy(buf[n:], unsafe.Slice((*byte)(unsafe.Pointer(src)), length))
 }
 
+// Keep a private copy of the last formatted stack prefix. Only the
+// current task and its first frame contribute to this prefix. Later
+// frames may differ even at the same call site.
+var stackPrefix [128]byte
+var prefixN int
+var prefixID, prefixPC uint32
+
 // A cooperative task can inspect its running Wasm stack. Suspended tasks
 // hold SSA continuations, not native frames.
 func Stack(buf []byte, all bool) int {
@@ -257,11 +264,16 @@ func Stack(buf []byte, all bool) int {
 	if id == 0 {
 		id = 1
 	}
+	base := traceTable()
+	p := uintptr(word(uintptr(word(traceHead))))
+	hasFrame := p != 0 && uintptr(word(p+8)) == base
+	if hasFrame && prefixID == id && prefixPC == word(p+4) && len(buf) <= prefixN {
+		return copy(buf, stackPrefix[:])
+	}
 	n := copy(buf, "goroutine ")
 	n = stackUint(buf, n, id)
 	n = stackText(buf, n, " [running]:\n")
-	base := traceTable()
-	p := uintptr(word(uintptr(word(traceHead))))
+	first := p
 	for ; n < len(buf) && p != 0 && uintptr(word(p+8)) == base; p = uintptr(word(p)) {
 		r := pcRow(uintptr(word(p + 4)))
 		if r == 0 {
@@ -270,13 +282,18 @@ func Stack(buf []byte, all bool) int {
 		}
 		n = stackName(buf, n, base, r+8)
 		n = stackText(buf, n, "()\n\t")
-		if n == len(buf) {
-			break
+		if n < len(buf) {
+			n = stackName(buf, n, base, r+16)
+			n = stackText(buf, n, ":")
+			n = stackUint(buf, n, word(r+4))
+			n = stackText(buf, n, " +0x0\n")
 		}
-		n = stackName(buf, n, base, r+16)
-		n = stackText(buf, n, ":")
-		n = stackUint(buf, n, word(r+4))
-		n = stackText(buf, n, " +0x0\n")
+		if p == first {
+			prefixN = min(len(stackPrefix), n)
+			copy(stackPrefix[:], buf[:prefixN])
+			prefixID = id
+			prefixPC = word(p + 4)
+		}
 	}
 	return n
 }

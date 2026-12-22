@@ -227,6 +227,10 @@ func is32(ranges []Range32, r uint32) bool {
 	return false
 }
 func Is(rangeTab *RangeTable, r rune) bool {
+	if len(rangeTab.R16) > 0 && uint32(r) <= uint32(rangeTab.R16[0].Hi) {
+		x := &rangeTab.R16[0]
+		return uint16(r) >= x.Lo && (x.Stride == 1 || (uint16(r)-x.Lo)%x.Stride == 0)
+	}
 	r16 := rangeTab.R16
 
 	if len(r16) > 0 && uint32(r) <= uint32(r16[len(r16)-1].Hi) {

@@ -3273,6 +3273,12 @@ func representableConst(x constant.Value, check *Checker, typ *Basic, rounded *c
 		}
 
 	case isFloat(typ):
+		if rounded != nil && x.Kind() == constant.Int {
+			if typ.kind == Float64 && constant.BitLen(x) <= 53 || typ.kind == Float32 && constant.BitLen(x) <= 24 {
+				*rounded = constant.ToFloat(x)
+				return true
+			}
+		}
 		x := constant.ToFloat(x)
 		if x.Kind() != constant.Float {
 			return false

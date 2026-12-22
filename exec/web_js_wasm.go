@@ -7,6 +7,7 @@ import (
 	"unsafe"
 
 	"github.com/go-wyvern/go2wasm/internal/hostview"
+	wasmrt "github.com/go-wyvern/go2wasm/internal/runtime"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
 )
 
@@ -40,6 +41,7 @@ func NewWebContext(host js.Value, hostData []byte, compiler Compiler) *Context {
 }
 
 func loadWeb(host js.Value, code []byte) (result *Instance, err error) {
+	wasmrt.EndBurst()
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("WebAssembly: %v", p)

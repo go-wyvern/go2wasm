@@ -582,6 +582,18 @@ if (t.wall|u.wall)&hasMonotonic==0 {
 	case "text/scanner/scanner":
 		patch(`"os"`, "")
 		patch("fmt.Fprintf(os.Stderr, ", "fmt.Printf(")
+	case "go/types/const":
+		// Integer constants through 24/53 significant bits are already
+		// exact. Keep the converted rational instead of rebuilding it
+		// via a second trip through big.Rat and a rounded float.
+		patch("case isFloat(typ):\n\t\tx := constant.ToFloat(x)", `case isFloat(typ):
+		if rounded != nil && x.Kind() == constant.Int {
+			if typ.kind == Float64 && constant.BitLen(x) <= 53 || typ.kind == Float32 && constant.BitLen(x) <= 24 {
+				*rounded = constant.ToFloat(x)
+				return true
+			}
+		}
+		x := constant.ToFloat(x)`)
 	case "go/types/named":
 		// Importers add methods one at a time. Index large method lists at
 		// mutation time so concurrent readers never need to populate a cache.
@@ -631,9 +643,22 @@ if (t.wall|u.wall)&hasMonotonic==0 {
 	case "internal/bytealg/bytealg":
 		cut("import (", "var MaxLen int")
 		patch("func MakeNoZero(n int) []byte", "func MakeNoZero(n int) []byte {return make([]byte,n)}")
+	case "unicode/letter":
+		// For a sorted table, the first interval alone decides queries
+		// through its high endpoint. Do not assume a particular stride.
+		patch("func Is(rangeTab *RangeTable, r rune) bool {", `func Is(rangeTab *RangeTable, r rune) bool {
+			if len(rangeTab.R16)>0 && uint32(r)<=uint32(rangeTab.R16[0].Hi) {
+				x:=&rangeTab.R16[0]
+				return uint16(r)>=x.Lo && (x.Stride==1 || (uint16(r)-x.Lo)%x.Stride==0)
+			}`)
+	case "unicode/utf16/utf16":
+		// A full-length result can reuse its slice header. Invalid
+		// non-BMP runes may still leave a shorter result.
+		patch("return a[:n]", "if n==len(a) {return a}; return a[:n]")
 	case "strings/strings":
 		// Avoid building iterators for ASCII boundaries. Preserve the order and number of callback invocations, including a single rune.
-		patch(`return TrimRightFunc(TrimLeftFunc(s, f), f)`, `if len(s)>0 && s[0]<utf8.RuneSelf {
+		patch(`return TrimRightFunc(TrimLeftFunc(s, f), f)`, `if len(s)==0 { return s }
+    if s[0]<utf8.RuneSelf {
     if f(rune(s[0])) {s=TrimLeftFunc(s[1:],f)}
 } else {
     s=TrimLeftFunc(s,f)

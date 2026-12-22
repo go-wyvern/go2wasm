@@ -144,8 +144,14 @@ func stringNext(it uint32) (bool, uint32, uint32) {
 
 func runesFromString(s uint32) uint32 {
 	p, n := load(s), load(s+valueLenOffset)
+	// ASCII needs no sizing pass. Retain the exact rune count and
+	// replacement semantics for non-ASCII and malformed UTF-8.
 	var count uint32
-	for i := uint32(0); i < n; count++ {
+	for count < n && loadByte(p+count) < 0x80 {
+		count++
+	}
+	ascii := count
+	for i := count; i < n; count++ {
 		_, w := decodeRune(p+i, n-i)
 		i += w
 	}
@@ -154,7 +160,11 @@ func runesFromString(s uint32) uint32 {
 		return 0
 	}
 	q := load(out)
-	for i := uint32(0); i < n; {
+	for i := uint32(0); i < ascii; i++ {
+		store(q, loadByte(p+i))
+		q += 4
+	}
+	for i := ascii; i < n; {
 		r, w := decodeRune(p+i, n-i)
 		store(q, r)
 		q += 4

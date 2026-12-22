@@ -92,6 +92,7 @@ func alloc(n uint32) uint32 {
 				rest := block + size
 				store64(rest, uint64(span-size))
 				store(rest+8, load(block+8))
+				store(rest+12, span-size)
 				store(heapFree, rest)
 				store(heapCount, count)
 			} else {
@@ -200,6 +201,10 @@ func sameClass(a, b uint32) bool {
 	return (a^b)>>(28-leadingZeros(a)) == 0
 }
 
+// The fourth word fits in the payload of any free block, including
+// heapMinBlock. Bound the largest available span from this block to
+// the tail of its class. Removing or shrinking a block can only lower
+// the bound. A new head must account for the whole existing chain.
 func insertFree(block, size uint32) {
 	store(block, size)
 	link := uint32(heapFree)
@@ -208,6 +213,11 @@ func insertFree(block, size uint32) {
 		n := load(first)
 		if sameClass(n, size) {
 			store(block+4, first)
+			bound := load(first + 12)
+			if size > bound {
+				bound = size
+			}
+			store(block+12, bound)
 			store(block+8, load(first+8))
 			store(link, block)
 			return
@@ -219,6 +229,7 @@ func insertFree(block, size uint32) {
 	}
 	store(block+4, 0)
 	store(block+8, load(link))
+	store(block+12, size)
 	store(link, block)
 }
 
@@ -226,7 +237,7 @@ func takeFree(size uint32, split bool) uint32 {
 	class := uint32(heapFree)
 	for load(class) != 0 {
 		first := load(class)
-		if n := load(first); n < size && !sameClass(n, size) {
+		if load(first+12) < size {
 			class = first + 8
 			continue
 		}
@@ -240,6 +251,7 @@ func takeFree(size uint32, split bool) uint32 {
 					rest := block + size
 					store(rest, span-size)
 					store(rest+4, load(block+4))
+					store(rest+12, load(block+12))
 					if link == class {
 						store(rest+8, load(block+8))
 					}
@@ -266,6 +278,8 @@ func takeFree(size uint32, split bool) uint32 {
 			}
 			link = block + 4
 		}
+		// Tighten a stale upper bound after an unsuccessful search.
+		store(first+12, size-1)
 		class = first + 8
 	}
 	// Splitting and removing cannot grow any hole between sweeps.
@@ -291,6 +305,7 @@ func heapReserve(size uint32) uint32 {
 			store(rest, load(first)-size)
 			store(rest+4, 0)
 			store(rest+8, load(first+8))
+			store(rest+12, load(rest))
 			store(heapFree, rest)
 			store(first, size)
 			store(heapCount, count+1)
@@ -604,6 +619,11 @@ func heapSweep(base, top, marks uint32) {
 			if allowance < minimum {
 				allowance = minimum
 			}
+		}
+		// Amortize tracing large survivor sets during sustained churn.
+		// Apply the user's GC percentage and memory limit below.
+		if live > 8192 && priorCount > 8*live && bytes > 8<<20 && allowance < 48<<20 {
+			allowance = 48 << 20
 		}
 		growth := uint64(allowance) * uint64(percent) / 100
 		if growth < heapMax {

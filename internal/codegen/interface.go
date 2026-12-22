@@ -232,6 +232,7 @@ func localInterface(box *ssa.MakeInterface) bool {
 type boxKey struct {
 	typ   types.Type
 	value string
+	bits  uint64
 }
 
 func (e *emitter) makeInterface(x *ssa.MakeInterface) error {
@@ -282,14 +283,78 @@ func (e *emitter) makeInterface(x *ssa.MakeInterface) error {
 			return nil
 		}
 	}
+	if st, ok := t.Underlying().(*types.Struct); ok && rec != nil && st.NumFields() == 1 && types.IsInterface(st.Field(0).Type()) {
+		return e.wrapperBox(x.X, rec)
+	}
 	return e.heapBox(x.X, kind, rec, methods, size)
+}
+
+// A one-field struct may reuse an immutable interface header as its
+// SSA representation. Repeatedly converting this exact literal to an
+// interface can reuse an outer box too. Only accept addresses in the
+// module's own literal pool, never frame slots or pointers into the heap.
+// Once populated, a slot is immutable: collisions use the normal allocator.
+func (e *emitter) wrapperBox(v ssa.Value, rec *typeRecord) error {
+	const count = 16
+	if e.wrapperBoxes == nil {
+		e.wrapperBoxes = make(map[*typeRecord]int)
+		e.literalLimit = e.typeStorage(4)
+	}
+	start, ok := e.wrapperBoxes[rec]
+	if !ok {
+		start = e.typeStorage(16 * count)
+		for j := range count {
+			off := start - 16*j
+			e.metaRef(off, off-8)
+			e.metaRef(off-4, rec.desc)
+		}
+		e.wrapperBoxes[rec] = start
+	}
+	src, slot, prev := e.scratch(), e.scratch(), e.scratch()
+	if err := e.load(v); err != nil {
+		return err
+	}
+	e.local(wasm.LocalTee, src)
+	e.Code.Op(wasm.GlobalGet)
+	e.Code.Index(e.literalGlobal)
+	e.Code.Op(wasm.I32Sub)
+	e.address(e.literalLimit)
+	e.Code.Mem(wasm.I32Load, 2, 0)
+	e.Code.Op(wasm.I32LtU)
+	e.address(start)
+	e.local(wasm.LocalGet, src)
+	e.i32(16 * (count - 1))
+	e.Code.Op(wasm.I32And, wasm.I32Add)
+	e.local(wasm.LocalTee, slot)
+	e.Code.Mem(wasm.I32Load, 2, 8)
+	e.local(wasm.LocalTee, prev)
+	e.Code.Op(wasm.I32Eqz)
+	e.local(wasm.LocalGet, prev)
+	e.local(wasm.LocalGet, src)
+	e.Code.Op(wasm.I32Eq, wasm.I32Or, wasm.I32And, wasm.If, wasm.I32)
+	e.local(wasm.LocalGet, slot)
+	e.local(wasm.LocalGet, src)
+	e.Code.Mem(wasm.I32Store, 2, 8)
+	e.local(wasm.LocalGet, slot)
+	e.Code.Op(wasm.Else)
+	if err := e.heapBox(v, wasm.I32, rec, nil, 16); err != nil {
+		return err
+	}
+	e.Code.Op(wasm.End)
+	return nil
 }
 
 // Constant interface payloads are immutable and may be shared by ordinary
 // boxing and static aggregate templates. Their containing Go arrays remain
 // freshly allocated and independently mutable.
 func (e *emitter) constantInterface(c *ssa.Const) (int, error) {
-	key := boxKey{types.Unalias(c.Type()), c.Value.ExactString()}
+	key := boxKey{typ: types.Unalias(c.Type())}
+	bits, scalar := literalBits(c)
+	if scalar {
+		key.bits = bits
+	} else {
+		key.value = c.Value.ExactString()
+	}
 	if off, ok := e.constantBoxes[key]; ok {
 		return off, nil
 	}
@@ -315,6 +380,20 @@ func (e *emitter) constantInterface(c *ssa.Const) (int, error) {
 		size += 24 + 16*len(methods)
 	}
 	off := e.typeStorage(size)
+	// Scalar payloads are already final. Relocate only the two header
+	// pointers, as for the prebuilt numeric boxes. The compact backend
+	// still needs the dynamic descriptor and method initialization below.
+	if scalar && rec != nil {
+		e.metaRef(off, off-8)
+		e.metaRef(off-4, rec.desc)
+		if kind == wasm.I32 || kind == wasm.F32 {
+			e.metaWord(off-8, int(bits))
+		} else {
+			binary.LittleEndian.PutUint64(e.module.Data[^off+8:], bits)
+		}
+		e.constantBoxes[key] = off
+		return off, nil
+	}
 	init := emitter{program: e.program}
 	if err := init.writeBox(c, kind, rec, methods, func() { init.address(off) }); err != nil {
 		return 0, err

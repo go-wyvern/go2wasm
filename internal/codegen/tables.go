@@ -4,6 +4,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"math"
 
 	"github.com/go-wyvern/go2wasm/internal/abi"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
@@ -207,9 +208,7 @@ func (r *tableReader) store(addr ssa.Value, off, size int) bool {
 		if x.Addr != addr || !ok || c.Value == nil {
 			return false
 		}
-		var bits uint64
-		switch c.Value.Kind() {
-		case constant.String:
+		if c.Value.Kind() == constant.String {
 			if size != r.layout.StringSize() || !isString(c.Type()) {
 				return false
 			}
@@ -217,17 +216,9 @@ func (r *tableReader) store(addr ssa.Value, off, size int) bool {
 				r.strings = append(r.strings, tableString{off, s})
 			}
 			return true
-		case constant.Int:
-			if unsigned(c.Type()) {
-				bits = c.Uint64()
-			} else {
-				bits = uint64(c.Int64())
-			}
-		case constant.Bool:
-			if constant.BoolVal(c.Value) {
-				bits = 1
-			}
-		default:
+		}
+		bits, ok := literalBits(c)
+		if !ok || size > 8 {
 			return false
 		}
 		for i := range size {
@@ -249,4 +240,33 @@ func (r *tableReader) store(addr ssa.Value, off, size int) bool {
 		return ok && store.Addr == addr && store.Val == load
 	}
 	return false
+}
+
+// literalBits stores the rounded value with the same precision as the
+// emitted Wasm constant. In particular float32 must not round via float64.
+func literalBits(c *ssa.Const) (uint64, bool) {
+	b, ok := c.Type().Underlying().(*types.Basic)
+	if !ok {
+		return 0, false
+	}
+	switch b.Kind() {
+	case types.Float32:
+		v, _ := constant.Float32Val(c.Value)
+		return uint64(math.Float32bits(v)), true
+	case types.Float64:
+		return math.Float64bits(c.Float64()), true
+	case types.Bool:
+		if constant.BoolVal(c.Value) {
+			return 1, true
+		}
+		return 0, true
+	default:
+		if b.Info()&types.IsInteger == 0 || c.Value.Kind() != constant.Int {
+			return 0, false
+		}
+		if b.Info()&types.IsUnsigned != 0 {
+			return c.Uint64(), true
+		}
+		return uint64(c.Int64()), true
+	}
 }
