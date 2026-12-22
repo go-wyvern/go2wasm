@@ -5584,13 +5584,17 @@ func (z *Rat) SetFloat64(f float64) *Rat {
 
 	z.a.SetUint64(mantissa)
 	z.a.neg = f < 0
-	z.b.Set(intOne)
-	if shift > 0 {
-		z.b.Lsh(&z.b, uint(shift))
+	if shift >= 0 && shift < 64 {
+		z.b.SetUint64(uint64(1) << uint(shift))
 	} else {
-		z.a.Lsh(&z.a, uint(-shift))
+		z.b.Set(intOne)
+		if shift > 0 {
+			z.b.Lsh(&z.b, uint(shift))
+		} else {
+			z.a.Lsh(&z.a, uint(-shift))
+		}
 	}
-	return z.norm()
+	return z
 }
 func quotToFloat32(stk *stack, a, b nat) (f float32, exact bool) {
 	const (
@@ -5760,6 +5764,20 @@ func (x *Rat) Float32() (f float32, exact bool) {
 	return
 }
 func (x *Rat) Float64() (f float64, exact bool) {
+	if x.a.BitLen() <= 53 && x.b.BitLen() <= 53 && len(x.b.abs) > 0 {
+		n, d := x.a.Uint64(), x.b.Uint64()
+		f = float64(n) / float64(d)
+		if x.a.neg {
+			f = -f
+		}
+		if d&(d-1) == 0 {
+			return f, true
+		}
+		for d&1 == 0 {
+			d >>= 1
+		}
+		return f, n%d == 0
+	}
 	b := x.b.abs
 	if len(b) == 0 {
 		b = natOne
@@ -5786,6 +5804,15 @@ func (z *Rat) SetFrac(a, b *Int) *Rat {
 	return z.norm()
 }
 func (z *Rat) SetFrac64(a, b int64) *Rat {
+	if a > 0 && b > 0 {
+		x, y := a, b
+		for y != 0 {
+			x, y = y, x%y
+		}
+		z.a.SetInt64(a / x)
+		z.b.SetInt64(b / x)
+		return z
+	}
 	if b == 0 {
 		panic("division by zero")
 	}

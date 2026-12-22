@@ -582,6 +582,72 @@ if (t.wall|u.wall)&hasMonotonic==0 {
 	case "text/scanner/scanner":
 		patch(`"os"`, "")
 		patch("fmt.Fprintf(os.Stderr, ", "fmt.Printf(")
+	case "math/big/rat":
+		// SetFloat64 has already removed every common power of two.
+		// A positive shift leaves an odd mantissa; otherwise the
+		// denominator is one. The zero mantissa also ends at shift zero.
+		patch(`z.b.Set(intOne)
+	if shift > 0 {
+		z.b.Lsh(&z.b, uint(shift))
+	} else {
+		z.a.Lsh(&z.a, uint(-shift))
+	}
+	return z.norm()`, `if shift >= 0 && shift < 64 {
+		z.b.SetUint64(uint64(1)<<uint(shift))
+	} else {
+		z.b.Set(intOne)
+		if shift > 0 {
+			z.b.Lsh(&z.b, uint(shift))
+		} else {
+			z.a.Lsh(&z.a, uint(-shift))
+		}
+	}
+	return z`)
+		// Small integer pairs fit exactly in binary64. Division rounds
+		// once. Even a non-reduced fraction is exact iff the numerator
+		// contains all odd factors of the denominator.
+		patch("func (x *Rat) Float64() (f float64, exact bool) {", `func (x *Rat) Float64() (f float64, exact bool) {
+			if x.a.BitLen()<=53 && x.b.BitLen()<=53 && len(x.b.abs)>0 {
+				n,d:=x.a.Uint64(),x.b.Uint64()
+				f=float64(n)/float64(d)
+				if x.a.neg { f = -f }
+				if d&(d-1)==0 {return f,true}
+				for d&1==0 {d>>=1}
+				return f,n%d==0
+			}`)
+		// Positive machine-word fractions need no arbitrary-precision
+		// temporaries to reduce their numerator and denominator.
+		patch("func (z *Rat) SetFrac64(a, b int64) *Rat {", `func (z *Rat) SetFrac64(a, b int64) *Rat {
+			if a>0 && b>0 {
+				x,y:=a,b
+				for y!=0 {x,y=y,x%y}
+				z.a.SetInt64(a/x)
+				z.b.SetInt64(b/x)
+				return z
+			}`)
+	case "go/constant/value":
+		// A decimal point and at most 18 digits fit in a signed word,
+		// including the denominator. These exponents are safely inside
+		// smallFloat's range. Preserve the rational until type conversion.
+		patch("func makeFloatFromLiteral(lit string) Value {", `func makeFloatFromLiteral(lit string) Value {
+			if len(lit) >= 2 && len(lit) <= 19 {
+				var numerator, denominator int64
+				i:=0
+				for ;i<len(lit);i++ {
+					if lit[i]=='.' && denominator==0 {
+						denominator=1
+						continue
+					}
+					d:=lit[i]-'0'
+					if d>9 {break}
+					if i==18 && denominator==0 {break}
+					numerator=10*numerator+int64(d)
+					denominator*=10
+				}
+				if i==len(lit) && denominator!=0 {
+					return ratVal{newRat().SetFrac64(numerator,denominator)}
+				}
+			}`)
 	case "go/types/const":
 		// Integer constants through 24/53 significant bits are already
 		// exact. Keep the converted rational instead of rebuilding it

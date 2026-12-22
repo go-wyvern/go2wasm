@@ -254,6 +254,28 @@ func makeComplex(re, im Value) Value {
 	return complexVal{re, im}
 }
 func makeFloatFromLiteral(lit string) Value {
+	if len(lit) >= 2 && len(lit) <= 19 {
+		var numerator, denominator int64
+		i := 0
+		for ; i < len(lit); i++ {
+			if lit[i] == '.' && denominator == 0 {
+				denominator = 1
+				continue
+			}
+			d := lit[i] - '0'
+			if d > 9 {
+				break
+			}
+			if i == 18 && denominator == 0 {
+				break
+			}
+			numerator = 10*numerator + int64(d)
+			denominator *= 10
+		}
+		if i == len(lit) && denominator != 0 {
+			return ratVal{newRat().SetFrac64(numerator, denominator)}
+		}
+	}
 	if f, ok := newFloat().SetString(lit); ok {
 		if smallFloat(f) {
 

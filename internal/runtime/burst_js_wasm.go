@@ -5,7 +5,7 @@ import (
 	"unsafe"
 )
 
-// AllowBurst gives a short allocation-intensive pass up to one half of
+// AllowBurst gives a short allocation-intensive pass up to three quarters of
 // the module's memory to finish before tracing its temporary graph. It does
 // not reserve pages. Failed memory.grow still triggers the usual collection.
 // Only the self-hosted runtime has the reserved words from layout.go.
@@ -17,7 +17,7 @@ func AllowBurst(pages uint32) {
 	left := word(heapBudget)
 	limit := uint64(*word(heapLimit)) | uint64(*word(heapLimit + 4))<<32
 	used := *word(heapAllocated)
-	next := burstBudget(used, *left, *word(heapGCPercent), limit, pages*(heapPage/2))
+	next := burstBudget(used, *left, *word(heapGCPercent), limit, pages*(heapPage/4*3))
 	if next > *left {
 		if !extended || epoch != *word(heapCycles) {
 			epoch = *word(heapCycles)
