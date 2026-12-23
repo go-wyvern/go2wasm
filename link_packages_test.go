@@ -132,6 +132,9 @@ func (c Cell) Read() int32 { return c.Value }
 func (c Cell) hidden() int32 { return c.Value }
 func Hidden(v interface{hidden() int32}) int32 { return v.hidden() }
 func (c Cell) Add(v int32) int32 { return c.Value + v }
+type Scale struct { Factor int32 }
+func (s *Scale) Gain() int32 { return s.Factor }
+func (s *Scale) Half() int32 { return s.Factor / 2 }
 type Alt struct { Cell }
 func (Alt) Read() int32 { return 77 }
 func Read(v interface{Read() int32}) int32 { return v.Read() }
@@ -180,6 +183,49 @@ type A struct { base.Cell }
 type B struct { base.Cell }
 type Ambiguous struct { A; B }
 func NoAmbiguousMethod() bool { _, ok := any(Ambiguous{}).(interface{Read() int32}); return !ok }
+// The sorted method list switches from Cell to Scale and back.
+type Mixed struct { Pad int64; base.Cell; *base.Scale }
+func MixedPaths() int32 {
+ v := &Mixed{99, base.Cell{10}, &base.Scale{20}}
+ gain := reflect.ValueOf(v).MethodByName("Gain").Call(nil)[0].Int()
+ half := reflect.ValueOf(v).MethodByName("Half").Call(nil)[0].Int()
+ return base.ReflectAdd(v) + int32(gain + half)
+}
+// The first field index is the same for both paths. The next step
+// distinguishes a value from a pointer with a different adjustment.
+type Nested struct { *Mixed }
+func NestedPaths() int32 {
+ v := &Nested{&Mixed{99, base.Cell{10}, &base.Scale{20}}}
+ gain := reflect.ValueOf(v).MethodByName("Gain").Call(nil)[0].Int()
+ half := reflect.ValueOf(v).MethodByName("Half").Call(nil)[0].Int()
+ return base.ReflectAdd(v) + int32(gain + half)
+}
+// These types share an embedded prefix. Only host method records can
+// be copied across them, never the concrete receiver or local wrappers.
+type Local struct{ N int32 }
+func (v *Local) Twice() int32 { return v.N*2 }
+type First struct { base.Cell; *Local; X int64 }
+type Second struct { base.Cell; *Local; Read int32 }
+func (v *Second) Add(n int32) int32 { return v.Read + n }
+func (Second) hidden() int32 { return -1 }
+func CheckPrefix() bool {
+ a := First{base.Cell{40}, &Local{21}, 1}
+ b := Second{base.Cell{42}, &Local{21}, 40}
+ if base.ReflectAdd(a)!=42 || base.ReflectAdd(&b)!=42 || base.Hidden(b)!=42 { return false }
+ if _,ok:=any(b).(interface{Read() int32});ok{return false}
+ if _,ok:=any(b).(interface{Add(int32) int32});ok{return false}
+ if _,ok:=reflect.TypeOf(&b).MethodByName("Read");ok{return false}
+ m,ok:=reflect.TypeOf(a).MethodByName("Add")
+ if !ok || m.Type!=reflect.TypeOf(func(First,int32)int32{return 0}){return false}
+ n,ok:=reflect.TypeOf(&b).MethodByName("Twice")
+ return ok && n.Func.Interface().(func(*Second)int32)(&b)==42 && any(a).(interface{Twice() int32}).Twice()==42
+}
+type Collision struct { base.Cell; base.Alt }
+type Recur struct { base.Cell; *Recur }
+func CheckEmbeddedPaths() bool {
+ if _,ok:=any(&Collision{}).(interface{Read() int32});ok{return false}
+ return base.Read(&Recur{Cell:base.Cell{42}})==42
+}
 type NilOuter struct { *base.Cell }
 func NilInterface() (ok bool) { defer func(){ok=recover()!=nil}();base.Read(&NilOuter{});return false }
 func NilReflect() (ok bool) { defer func(){ok=recover()!=nil}();base.ReflectRead(&NilOuter{});return false }
@@ -189,12 +235,12 @@ func NilReflect() (ok bool) { defer func(){ok=recover()!=nil}();base.ReflectRead
 			}
 			h := openHost(t, host)
 			g := loadGuest(t, h, guest)
-			for _, name := range []string{"Direct", "Interface", "Reflected", "ReflectedAdd", "ByValue", "Hidden"} {
+			for _, name := range []string{"Direct", "Interface", "Reflected", "ReflectedAdd", "ByValue", "Hidden", "MixedPaths", "NestedPaths"} {
 				checkCall(t, g, name, 42)
 			}
 			checkCall(t, g, "Identity", 1)
 			checkCall(t, g, "Shadowed", 77)
-			for _, name := range []string{"NoAmbiguousMethod", "NilInterface", "NilReflect"} {
+			for _, name := range []string{"NoAmbiguousMethod", "NilInterface", "NilReflect", "CheckPrefix", "CheckEmbeddedPaths"} {
 				checkCall(t, g, name, 1)
 			}
 			if _, err := g.Call(t.Context(), "Store"); err != nil {

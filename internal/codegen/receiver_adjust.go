@@ -3,6 +3,7 @@ package codegen
 import (
 	"fmt"
 	"go/types"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -22,47 +23,61 @@ const (
 
 type embeddedReceiver struct {
 	receiver types.Type
-	field    int
+	fields   []int
+	path     int
 }
 
 // Each method entry may carry a receiver path instead of a dedicated
 // promoted-method wrapper. The path keeps the complete concrete method set
 // while reusing the declaring method's callback slot.
-func (e *emitter) receiverAdjustment(sel *types.Selection) (int, error) {
+func (e *emitter) receiverAdjustment(sel *types.Selection, ancestor *sharedAncestor) (int, error) {
+	if ancestor != nil && ancestor.path != 0 {
+		return ancestor.path, nil
+	}
 	if path, ok := e.receiverSelections[sel]; ok {
 		return path, nil
 	}
-	// Keep the cached path hot without allocating a deferred closure
-	// for every promoted method. Only successful resolutions are final.
-	path, err := e.resolveReceiver(sel)
-	if err != nil {
-		return 0, err
-	}
-	if e.receiverSelections == nil {
-		e.receiverSelections = make(map[*types.Selection]int)
-	}
-	e.receiverSelections[sel] = path
-	return path, nil
-}
-
-func (e *emitter) resolveReceiver(sel *types.Selection) (int, error) {
 	if pkg, _ := e.hostWrapper(sel); pkg != nil {
 		return 0, nil // the imported host wrapper already adjusts its receiver
 	}
+	// The entire prefix to a shared receiver determines the adjustment.
+	// Promoted methods may alternate between different embedded fields.
+	var fields []int
+	if ancestor != nil {
+		fields = sel.Index()[:ancestor.depth]
+		for j := range e.recentReceivers {
+			prev := &e.recentReceivers[j]
+			if prev.receiver == sel.Recv() && slices.Equal(prev.fields, fields) {
+				ancestor.path = prev.path
+				return prev.path, nil
+			}
+		}
+	}
+	path, err := e.resolveReceiver(sel, ancestor)
+	if err != nil {
+		return 0, err
+	}
+	if ancestor != nil {
+		ancestor.path = path
+		e.recentReceivers[1] = e.recentReceivers[0]
+		e.recentReceivers[0] = embeddedReceiver{sel.Recv(), fields, path}
+	} else {
+		if e.receiverSelections == nil {
+			e.receiverSelections = make(map[*types.Selection]int)
+		}
+		e.receiverSelections[sel] = path
+	}
+	return path, nil
+}
+
+func (e *emitter) resolveReceiver(sel *types.Selection, ancestor *sharedAncestor) (int, error) {
 	fn := sel.Obj().(*types.Func)
 	declared := fn.Signature().Recv().Type()
 	fieldPath := sel.Index()[:len(sel.Index())-1]
-	ancestor, usesAncestor := e.firstSharedAncestor(sel)
+	usesAncestor := ancestor != nil
 	if usesAncestor {
-		declared = ancestor.receiver
-		fieldPath = ancestor.fields
-		// A direct embedded field always has the same receiver path,
-		// independent of which promoted method was selected.
-		if len(fieldPath) == 1 {
-			if path := e.ancestorPaths[embeddedReceiver{sel.Recv(), fieldPath[0]}]; path != 0 {
-				return path, nil
-			}
-		}
+		declared = ancestor.records.pointer
+		fieldPath = fieldPath[:ancestor.depth]
 	}
 	if types.Identical(declared, sel.Recv()) {
 		return 0, nil
@@ -132,11 +147,6 @@ func (e *emitter) resolveReceiver(sel *types.Selection) (int, error) {
 		e.receiverPaths = make(map[string]int)
 	}
 	if path := e.receiverPaths[key.String()]; path != 0 {
-		// A second receiver can reuse a path interned for a different
-		// type. Remember it for every subsequent method of this field.
-		if usesAncestor && len(fieldPath) == 1 {
-			e.cacheAncestor(sel, fieldPath[0], path)
-		}
 		return path, nil
 	}
 	lazy := e.guest && len(e.sharedReflectCalls) != 0
@@ -147,9 +157,6 @@ func (e *emitter) resolveReceiver(sel *types.Selection) (int, error) {
 	path := e.typeStorage(size)
 	e.receiverPaths[key.String()] = path
 
-	if usesAncestor && len(fieldPath) == 1 {
-		e.cacheAncestor(sel, fieldPath[0], path)
-	}
 	flags := int(kind)
 	if usesAncestor {
 		flags |= receiverAncestor
@@ -196,13 +203,6 @@ func (e *emitter) resolveReceiver(sel *types.Selection) (int, error) {
 		}
 	}
 	return path, nil
-}
-
-func (e *emitter) cacheAncestor(sel *types.Selection, field, path int) {
-	if e.ancestorPaths == nil {
-		e.ancestorPaths = make(map[embeddedReceiver]int)
-	}
-	e.ancestorPaths[embeddedReceiver{sel.Recv(), field}] = path
 }
 
 // adjustReceiver leaves an address or pointer. The final scalar load is

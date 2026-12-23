@@ -73,14 +73,14 @@ func (p *program) prepareReflectCalls(funcs []*ssa.Function) error {
 			// A method value omits the receiver. Method.Func passes it as the
 			// first argument. Visit both shapes and any function parameters.
 			isInterface := types.IsInterface(t)
-			for _, sel := range p.interfaceMethods(t) {
+			for _, sel := range p.localMethods(t) {
 				if !sel.Obj().Exported() {
 					continue
 				}
 				// A promoted method copied from a host descriptor already
 				// carries its bound and unbound invocation handles.
 				if p.guest && len(p.sharedReflectCalls) != 0 && len(sel.Index()) > 1 && !isInterface && p.hasImportedAdapter(sel) {
-					if ancestor, ok := resolver.firstSharedAncestor(sel); ok && len(ancestor.fields) != 0 {
+					if ancestor := resolver.firstSharedAncestor(sel); ancestor != nil && ancestor.depth != 0 {
 						continue
 					}
 				}
@@ -124,12 +124,8 @@ func (p *program) prepareReflectCalls(funcs []*ssa.Function) error {
 		}
 	}
 	for _, fn := range funcs {
-		for _, b := range fn.Blocks {
-			for _, inst := range b.Instrs {
-				if x, ok := inst.(*ssa.MakeInterface); ok {
-					visit(x.X.Type())
-				}
-			}
+		for _, x := range p.boxSites[fn] {
+			visit(x.X.Type())
 		}
 	}
 	// Host descriptors are emitted for each shared named type, including

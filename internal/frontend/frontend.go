@@ -351,7 +351,8 @@ func (i *importer) declarations(path, api string) (*types.Package, error) {
 
 func (i *importer) source(path string, sources map[string][]byte, runtime, importable bool) (*ssa.Package, error) {
 	fset := i.prog.Fset
-	var files []*ast.File
+	var files, rangeFiles []*ast.File
+	var mayPrint bool
 	for _, name := range slices.Sorted(maps.Keys(sources)) {
 		if strings.HasPrefix(name, EmbedPrefix) {
 			continue
@@ -372,6 +373,15 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 			}
 		}
 		files = append(files, f)
+		// Lowering the print builtins otherwise walks the entire Uses
+		// map. Their spelling must occur literally in some input file.
+		mayPrint = mayPrint || bytes.Contains(sources[name], []byte("print"))
+		// The SSA workaround for constant-length ranges only applies to
+		// files containing the range keyword. Comments can cause a harmless
+		// extra walk. Neither print lowering nor embed introduces a range.
+		if bytes.Contains(sources[name], []byte("range")) {
+			rangeFiles = append(rangeFiles, f)
+		}
 	}
 	if len(files) == 0 {
 		return nil, fmt.Errorf("no Go source files")
@@ -382,6 +392,8 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 	for _, f := range files {
 		hint = min(16384, hint+int(f.End()-f.Pos())/12)
 	}
+	// SSA uses the objects and their own scopes. Omit the optional
+	// AST node to scope index.
 	newInfo := func() *types.Info {
 		return &types.Info{
 			Types:        make(map[ast.Expr]types.TypeAndValue, hint),
@@ -389,8 +401,7 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 			Uses:         make(map[*ast.Ident]types.Object, hint/2),
 			Implicits:    make(map[ast.Node]types.Object),
 			Instances:    make(map[*ast.Ident]types.Instance),
-			Scopes:       make(map[ast.Node]*types.Scope),
-			Selections:   make(map[*ast.SelectorExpr]*types.Selection),
+			Selections:   make(map[*ast.SelectorExpr]*types.Selection, hint/8),
 			FileVersions: make(map[*ast.File]string),
 		}
 	}
@@ -419,14 +430,14 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 	// Resolve builtins before lowering so local declarations named print or
 	// println retain normal Go semantics. Let go/types and SSA build the
 	// variadic argument slice, including for go and deferred calls.
-	if lowerPrint(fset, files, info) || embedded {
+	if mayPrint && lowerPrint(fset, files, info) || embedded {
 		info = newInfo()
 		pkg, err = conf.Check(path, fset, files, info)
 		if err != nil {
 			return nil, err
 		}
 	}
-	prepareArrayRanges(files, info)
+	prepareArrayRanges(rangeFiles, info)
 	if slices.Contains(pkg.Imports(), types.Unsafe) {
 		prepareLayouts(info)
 	}

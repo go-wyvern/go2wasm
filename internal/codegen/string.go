@@ -10,34 +10,32 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// Keep records requiring pointer fixups separate from raw bytes even when
-// their initial contents happen to match a complex value or a key descriptor.
-func (e *emitter) intern(data []byte, header bool) int {
+// Raw literals and strings with relocatable headers have separate key
+// spaces. Use the string itself as the key, so a hit needs no temporary
+// header, byte conversion or discriminator prefix.
+func (e *emitter) initLiterals() {
 	if e.literals == nil {
 		e.literals = make(map[string]int)
 		e.literalGlobal = e.module.Globals
 		e.module.Globals++
 	}
-	key := "\x00" + string(data)
-	if header {
-		key = "\x01" + string(data)
-	}
+}
+
+func (e *emitter) literal(data []byte) int { return e.literalString(string(data)) }
+
+func (e *emitter) literalString(key string) int {
 	if off, ok := e.literals[key]; ok {
 		return off
 	}
+	e.initLiterals()
 	off := ^len(e.module.Data)
 	e.literals[key] = off
-	e.module.Data = append(e.module.Data, data...)
+	e.module.Data = append(e.module.Data, key...)
 	for len(e.module.Data)%8 != 0 {
 		e.module.Data = append(e.module.Data, 0)
 	}
-	if header {
-		e.stringHeaders = append(e.stringHeaders, off)
-	}
 	return off
 }
-
-func (e *emitter) literal(data []byte) int { return e.intern(data, false) }
 
 func (e *emitter) stringConst(c *ssa.Const) error {
 	if c.Value == nil {
@@ -53,10 +51,22 @@ func (e *emitter) stringLiteral(s string) {
 		e.i32(0)
 		return
 	}
-	data := make([]byte, e.layout.StringSize()+len(s))
+	if off, ok := e.stringOffsets[s]; ok {
+		e.address(off)
+		return
+	}
+	e.initLiterals()
+	if e.stringOffsets == nil {
+		e.stringOffsets = make(map[string]int)
+	}
+	// Allocate the aligned, zeroed header and payload directly in the pool.
+	off := e.typeStorage(e.layout.StringSize() + len(s))
+	data := e.module.Data[^off:]
 	binary.LittleEndian.PutUint32(data[e.layout.LenOffset():], uint32(len(s)))
 	copy(data[e.layout.StringSize():], s)
-	e.address(e.intern(data, true))
+	e.stringOffsets[s] = off
+	e.stringHeaders = append(e.stringHeaders, off)
+	e.address(off)
 }
 
 func (e *emitter) stringBinary(x *ssa.BinOp) error {

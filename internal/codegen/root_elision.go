@@ -13,40 +13,52 @@ import (
 // Faulting scalar/address operations cannot reach a later ordinary use; any
 // references needed by recovery have uses outside this uninterrupted region.
 func (e *emitter) elideTemporaryRoots(fn *ssa.Function) {
-	if e.intrinsics || len(e.roots) == 0 {
+	if e.intrinsics || e.roots.bytes == 0 {
 		return
 	}
-	aliases := make([]int, len(e.Params)+len(e.Locals))
-	for _, id := range e.locals {
-		aliases[id]++
-	}
+	// Local assignment gives each SSA definition its own register. Block
+	// sharing only runs after root elision and suspension analysis.
 	for _, block := range fn.Blocks {
-		regions := make(map[ssa.Instruction]int, len(block.Instrs))
-		transfers := make(map[ssa.Instruction]int)
-		region := 0
-		for _, ins := range block.Instrs {
-			if !e.rootSafeInstruction(ins) {
-				if call, ok := ins.(*ssa.Call); ok && e.rootTransferCall(call) {
-					transfers[ins] = region + 1
-				}
-				region++
+		// A value defined by a safe point belongs to the region after it.
+		// Most regions are short. Check their uses directly, indexing only
+		// long runs to avoid quadratic scans in straight-line code.
+		end := 0
+		var transfer ssa.Instruction
+		var indexed map[ssa.Instruction]bool
+		for i := 0; i < len(block.Instrs); i++ {
+			ins := block.Instrs[i]
+			if alloc, ok := ins.(*ssa.Alloc); ok {
+				// An allocation starts a new region. Folded initializer
+				// instructions have no locals or externally visible uses.
+				i += e.tables[alloc].skip
+				end = i + 1
 				continue
 			}
-			regions[ins] = region + 1 // zero denotes a safe-point instruction
-		}
-		region = 1
-		for _, ins := range block.Instrs {
-			if regions[ins] == 0 {
-				region++
+			if i == end {
+				end = i + 1
+				for end < len(block.Instrs) && e.rootSafeInstruction(block.Instrs[end]) {
+					end++
+				}
+				transfer = nil
+				if end < len(block.Instrs) {
+					if call, ok := block.Instrs[end].(*ssa.Call); ok && e.rootTransferCall(call) {
+						transfer = call
+					}
+				}
+				indexed = nil
+				if end-i > 32 {
+					indexed = make(map[ssa.Instruction]bool, end-i)
+					for j := i + 1; j < end; j++ {
+						indexed[block.Instrs[j]] = true
+					}
+				}
 			}
 			v, ok := ins.(ssa.Value)
 			if !ok || v.Referrers() == nil {
 				continue
 			}
-			switch ins.(type) {
-			case *ssa.Alloc, *ssa.Phi:
-				// Alloc locals may represent mutable scalar cells instead of
-				// the allocation address. Phi inputs are assigned on edges.
+			if _, phi := ins.(*ssa.Phi); phi {
+				// Phi inputs are assigned on edges.
 				continue
 			}
 			// The result of a multi-value operation is read only via
@@ -55,23 +67,23 @@ func (e *emitter) elideTemporaryRoots(fn *ssa.Function) {
 			if ids := e.tuples[v]; len(ids) != 0 {
 				immediate := true
 				for _, use := range *v.Referrers() {
-					if _, ok := use.(*ssa.Extract); !ok || regions[use] != region {
+					if _, ok := use.(*ssa.Extract); !ok || !withinRegion(block.Instrs, i+1, end, indexed, use) {
 						immediate = false
 						break
 					}
 				}
 				if immediate {
 					for _, id := range ids {
-						delete(e.roots, id)
+						e.roots.remove(id)
 					}
 				}
 				continue
 			}
 			id, ok := e.locals[v]
-			if !ok || aliases[id] != 1 {
+			if !ok {
 				continue
 			}
-			if _, rooted := e.roots[id]; !rooted {
+			if !e.roots.has(id) {
 				continue
 			}
 			if _, result := e.resultRootSlots[id]; result {
@@ -81,7 +93,7 @@ func (e *emitter) elideTemporaryRoots(fn *ssa.Function) {
 			}
 			confined := true
 			for _, use := range *v.Referrers() {
-				if regions[use] != region && transfers[use] != region {
+				if use != transfer && !withinRegion(block.Instrs, i+1, end, indexed, use) {
 					confined = false
 					break
 				}
@@ -93,17 +105,25 @@ func (e *emitter) elideTemporaryRoots(fn *ssa.Function) {
 				}
 			}
 			if confined {
-				delete(e.roots, id)
+				e.roots.remove(id)
 			}
 		}
 	}
-	offset := 0
-	for id := range aliases {
-		if _, ok := e.roots[id]; ok {
-			e.roots[id] = offset
-			offset += 4
+	e.roots.compact()
+}
+
+// Apart from Phi inputs, SSA uses in the same block follow their
+// definitions. A Phi is itself a boundary and is never a safe use.
+func withinRegion(instrs []ssa.Instruction, start, end int, indexed map[ssa.Instruction]bool, use ssa.Instruction) bool {
+	if indexed != nil {
+		return indexed[use]
+	}
+	for j := start; j < end; j++ {
+		if instrs[j] == use {
+			return true
 		}
 	}
+	return false
 }
 
 // A direct Go callee mirrors reference parameters before its first allocation.

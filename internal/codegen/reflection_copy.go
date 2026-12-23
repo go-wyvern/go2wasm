@@ -14,10 +14,10 @@ type reflectionCopy struct {
 }
 
 type sharedAncestor struct {
-	receiver types.Type
-	fields   []int
-	source   reflectionCopy
-	metadata *linker.Type
+	records      *methodRecords
+	depth, index int
+	key          string // cached fragment of the reflection method table key
+	path         int    // emitted adjustment for this exact prefix, local to one lowering
 }
 
 func (e *emitter) methodRecordKey(fn *types.Func) string {
@@ -46,7 +46,15 @@ type methodRecords struct {
 	keys     map[string]int
 }
 
-func (e *emitter) sharedMethodRecord(named *types.Named, fn *types.Func) (reflectionCopy, *methodRecords, bool) {
+func newMethodRecords(ptr *types.Pointer, meta linker.Type, set []*types.Selection) *methodRecords {
+	r := &methodRecords{pointer: ptr, metadata: meta, index: make(map[*types.Func]int, len(set))}
+	for i, sel := range set {
+		r.index[sel.Obj().(*types.Func)] = i
+	}
+	return r
+}
+
+func (e *emitter) sharedMethodRecord(named *types.Named, fn *types.Func) (int, *methodRecords, bool) {
 	r, known := e.hostMethodRecords[named]
 	if !known {
 		if e.hostMethodRecords == nil {
@@ -56,20 +64,20 @@ func (e *emitter) sharedMethodRecord(named *types.Named, fn *types.Func) (reflec
 		key := interfaceKey{emitter: e}
 		key.typ(ptr)
 		if shared, ok := e.sharedType(key.String()); ok && shared.Info > 0 && shared.Boxed {
-			set := e.interfaceMethods(ptr)
-			r = &methodRecords{pointer: ptr, metadata: shared, index: make(map[*types.Func]int, len(set))}
-			for i, sel := range set {
-				r.index[sel.Obj().(*types.Func)] = i
-			}
+			r = newMethodRecords(ptr, shared, e.interfaceMethods(ptr))
 		}
 		e.hostMethodRecords[named] = r
 	}
 	if r == nil {
-		return reflectionCopy{}, nil, false
+		return 0, nil, false
 	}
 	i, ok := r.index[fn]
 	if !ok {
 		if r.keys == nil {
+			// The prepared entry can be shared by many lowerings.
+			local := *r
+			r = &local
+			e.hostMethodRecords[named] = r
 			r.keys = make(map[string]int, len(r.index))
 			for j, sel := range e.interfaceMethods(r.pointer) {
 				r.keys[e.methodRecordKey(sel.Obj().(*types.Func))] = j
@@ -77,18 +85,18 @@ func (e *emitter) sharedMethodRecord(named *types.Named, fn *types.Func) (reflec
 		}
 		i, ok = r.keys[e.methodRecordKey(fn)]
 	}
-	return reflectionCopy{sourceInfo: r.metadata.Info, sourceIndex: i}, r, ok
+	return i, r, ok
 }
 
 // Stop at the first shared embedded receiver whose method is the exact
 // declaring Go method selected by the guest. A shadowing declaration with
 // merely the same Wasm shape or Go signature cannot match this key.
-func (e *emitter) firstSharedAncestor(sel *types.Selection) (*sharedAncestor, bool) {
+func (e *emitter) firstSharedAncestor(sel *types.Selection) *sharedAncestor {
 	if !e.guest || e.typeMetadata < linker.TypeMetadataAncestors {
-		return nil, false
+		return nil
 	}
 	if cached, ok := e.ancestorSelections[sel]; ok {
-		return cached, cached != nil
+		return cached
 	}
 	if e.ancestorSelections == nil {
 		e.ancestorSelections = make(map[*types.Selection]*sharedAncestor)
@@ -102,12 +110,12 @@ func (e *emitter) firstSharedAncestor(sel *types.Selection) (*sharedAncestor, bo
 			namedType = types.Unalias(pointer.Elem())
 		}
 		if named, ok := namedType.(*types.Named); ok && named.Obj().Pkg() != nil && e.sharedPackage(named.Obj().Pkg().Path()) {
-			source, records, found := e.sharedMethodRecord(named, fn)
-			if found && source.sourceIndex < len(records.metadata.Methods) && records.metadata.Methods[source.sourceIndex] > 0 {
-				result := &sharedAncestor{receiver: records.pointer, fields: fields[:depth:depth], source: source, metadata: &records.metadata}
+			index, records, found := e.sharedMethodRecord(named, fn)
+			if found && index < len(records.metadata.Methods) && records.metadata.Methods[index] > 0 {
+				result := &sharedAncestor{records: records, depth: depth, index: index}
 
 				e.ancestorSelections[sel] = result
-				return result, true
+				return result
 			}
 		}
 		if depth == len(fields) {
@@ -125,21 +133,21 @@ func (e *emitter) firstSharedAncestor(sel *types.Selection) (*sharedAncestor, bo
 	}
 
 	e.ancestorSelections[sel] = nil
-	return nil, false
+	return nil
 }
 
 // A promoted method can reuse the complete immutable record belonging to a
 // pointer to its declaring host type. The apparent function type is rebuilt
 // lazily, and the receiver path still calls the actual declaring signature.
-func (e *emitter) hostMethodRecord(sel *types.Selection) (reflectionCopy, bool) {
+func (e *emitter) hostMethodRecord(sel *types.Selection, ancestor *sharedAncestor) (reflectionCopy, bool) {
 	if !e.guest || len(e.sharedReflectCalls) == 0 {
 		return reflectionCopy{}, false
 	}
 	if kind, err := e.representation(sel.Recv()); err != nil || kind != wasm.I32 {
 		return reflectionCopy{}, false
 	}
-	if ancestor, ok := e.firstSharedAncestor(sel); ok {
-		return ancestor.source, true
+	if ancestor != nil {
+		return reflectionCopy{sourceInfo: ancestor.records.metadata.Info, sourceIndex: ancestor.index}, true
 	}
 	fn := sel.Obj().(*types.Func)
 	receiver := types.Unalias(fn.Signature().Recv().Type())
@@ -150,8 +158,11 @@ func (e *emitter) hostMethodRecord(sel *types.Selection) (reflectionCopy, bool) 
 	if !ok || named.Obj().Pkg() == nil || !e.sharedPackage(named.Obj().Pkg().Path()) {
 		return reflectionCopy{}, false
 	}
-	source, _, ok := e.sharedMethodRecord(named, fn)
-	return source, ok
+	index, records, ok := e.sharedMethodRecord(named, fn)
+	if !ok {
+		return reflectionCopy{}, false
+	}
+	return reflectionCopy{sourceInfo: records.metadata.Info, sourceIndex: index}, true
 }
 
 func (p *program) prepareReflectionCopies() {
@@ -159,20 +170,6 @@ func (p *program) prepareReflectionCopies() {
 	if len(p.reflectionCopies) == 0 {
 		return
 	}
-	stride := (&emitter{program: p}).reflectMethodSize()
-	var runs []reflectionCopy
-	for _, copy := range p.reflectionCopies {
-		if len(runs) != 0 {
-			last := &runs[len(runs)-1]
-			if last.sourceInfo == copy.sourceInfo && last.sourceIndex+last.count == copy.sourceIndex && last.index+last.count == copy.index && last.destination-last.count*stride == copy.destination {
-				last.count++
-				continue
-			}
-		}
-		copy.count = 1
-		runs = append(runs, copy)
-	}
-	p.reflectionCopies = runs
 	// Column order and destination deltas expose repeated method-set shapes
 	// to the literal compressor without changing the initialized Go metadata.
 	data := make([]byte, 20*len(p.reflectionCopies))

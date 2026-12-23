@@ -10,23 +10,25 @@ type descriptorCopy struct {
 	destination, sourceDescriptor, sourceIndex, path, count int
 }
 
+// Keep only runs, even while emitting a descriptor. Large embedded method
+// sets often occupy just a few consecutive ranges in the same host table.
+func (p *program) addDescriptorCopy(destination, sourceDescriptor, sourceIndex, path, count int) {
+	if n := len(p.descriptorCopies); n != 0 {
+		last := &p.descriptorCopies[n-1]
+		if last.sourceDescriptor == sourceDescriptor && last.sourceIndex+last.count == sourceIndex &&
+			last.destination-16*last.count == destination && last.path == path {
+			last.count += count
+			return
+		}
+	}
+	p.descriptorCopies = append(p.descriptorCopies, descriptorCopy{destination, sourceDescriptor, sourceIndex, path, count})
+}
+
 func (p *program) prepareDescriptorCopies() {
-	if len(p.descriptorCopies) == 0 {
+	runs := p.descriptorCopies
+	if len(runs) == 0 {
 		return
 	}
-	var runs []descriptorCopy
-	for _, copy := range p.descriptorCopies {
-		if len(runs) != 0 {
-			last := &runs[len(runs)-1]
-			if last.sourceDescriptor == copy.sourceDescriptor && last.sourceIndex+last.count == copy.sourceIndex && last.destination-16*last.count == copy.destination && last.path == copy.path {
-				last.count++
-				continue
-			}
-		}
-		copy.count = 1
-		runs = append(runs, copy)
-	}
-	p.descriptorCopies = runs
 	// Keep equal fields together for the literal compressor. Destination
 	// deltas retain small strides even when two embedded method sets interleave.
 	data := make([]byte, 20*len(runs))

@@ -20,11 +20,11 @@ func literalWord(src []byte, i int) uint32 {
 }
 
 // Positions are one-based so an empty bucket needs no initialization.
-func insertLiteralPosition(positions []int, h, at int) {
+func insertLiteralPosition(positions []uint32, h, at int) {
 	positions[h+3] = positions[h+2]
 	positions[h+2] = positions[h+1]
 	positions[h+1] = positions[h]
-	positions[h] = at + 1
+	positions[h] = uint32(at + 1)
 }
 
 func appendLiteralRun(out, src []byte, start, end int) []byte {
@@ -50,7 +50,8 @@ func packLiterals(src []byte) []byte {
 	for bits > 8 && 1<<(bits-1) >= len(src) {
 		bits--
 	}
-	positions := make([]int, 4<<bits)
+	// A Wasm32 data segment has 32-bit offsets even on wide hosts.
+	positions := make([]uint32, 4<<bits)
 	out := make([]byte, 0, len(src)/2)
 	anchor, at := 0, 0
 	for at+4 <= len(src) {
@@ -59,7 +60,7 @@ func packLiterals(src []byte) []byte {
 		prev, n := -1, 0
 		limit := min(1<<20, len(src)-at)
 		for i := 0; i < 4; i++ {
-			candidate := positions[h+i] - 1
+			candidate := int(positions[h+i]) - 1
 			if candidate < 0 {
 				break
 			}

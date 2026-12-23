@@ -9,6 +9,7 @@ import (
 	"syscall/js"
 
 	"github.com/go-wyvern/go2wasm/internal/abi"
+	"github.com/go-wyvern/go2wasm/internal/codegen"
 	"github.com/go-wyvern/go2wasm/internal/frontend"
 	"github.com/go-wyvern/go2wasm/internal/hostview"
 	"github.com/go-wyvern/go2wasm/internal/linker"
@@ -51,6 +52,7 @@ func runningHost(data []byte, declarationsOnly bool) (linker.Contract, func(stri
 	c.WallClock = view.Get("wallClock").Truthy()
 	c.TypeMetadata, c.SymbolEncoding = number("typeMetadata"), number("symbolEncoding")
 	c.Paths, c.RuntimeFunctions = list("paths"), list("runtimeFunctions")
+	c.Roots = list("roots")
 	if host.Get("exports").Get(c.Symbol("attach")).Type() != js.TypeFunction {
 		return c, nil, fmt.Errorf("running host has no matching attachment export")
 	}
@@ -130,24 +132,29 @@ func (e *Engine) prepareRunning(host []byte) (func(map[string][]byte) ([]byte, e
 		return nil, err
 	}
 	if load != nil && slices.Equal(current.RuntimeFunctions, frontend.SharedPanicFunctions) {
-		root, err := frontend.LinkedGuests(current.Paths, load, abi.Model{IntBits: current.GoIntBits})
-		if err != nil || root == nil {
+		model := abi.Model{IntBits: current.GoIntBits}
+		linked, err := frontend.PrepareLinkedGuests(current.Paths, current.Roots, load, model)
+		if err != nil {
 			return nil, err
 		}
+		if prepare := hostview.Current.Get("prepareSymbols"); prepare.Type() == js.TypeFunction {
+			prepare.Invoke()
+		}
+		lower := codegen.PrepareGuest(current.Guest(), linked.Roots, model)
 		var mu sync.Mutex
 		compile := func(files map[string][]byte) ([]byte, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			// Avoid scanning a large, still growing AST and SSA graph.
 			wasmrt.AllowBurst(uint32(current.MemoryLimitPages()))
-			pkg, err := root(files)
+			pkg, err := linked.Build(files)
 			if err != nil {
 				return nil, err
 			}
 			if pkg == nil {
 				return e.CompileGuest(files, host)
 			}
-			return emitModel(pkg, nil, current.Guest(), false, abi.Model{IntBits: current.GoIntBits}, current.WallClock)
+			return encodeModule(lower(pkg))
 		}
 		return compile, nil
 	}

@@ -213,10 +213,14 @@ func (p *program) publicSymbols(pkg *types.Package) []string {
 // but cannot satisfy an interface method. Do not allocate a table entry
 // for its uninstantiated declaration when boxing the receiver.
 func (p *program) interfaceMethods(t types.Type) []*types.Selection {
-	if methods, ok := p.interfaceMethodSets[t]; ok {
-		return methods
-	}
-	set := p.root.Prog.MethodSets.MethodSet(t)
+	return p.methodsFor(t).all
+}
+
+func (p *program) localMethods(t types.Type) []*types.Selection {
+	return p.methodsFor(t).local
+}
+
+func interfaceMethods(set *types.MethodSet) []*types.Selection {
 	methods := make([]*types.Selection, 0, set.Len())
 	for i := range set.Len() {
 		sel := set.At(i)
@@ -224,10 +228,6 @@ func (p *program) interfaceMethods(t types.Type) []*types.Selection {
 			methods = append(methods, sel)
 		}
 	}
-	if p.interfaceMethodSets == nil {
-		p.interfaceMethodSets = make(map[types.Type][]*types.Selection)
-	}
-	p.interfaceMethodSets[t] = methods
 	return methods
 }
 
@@ -469,9 +469,12 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 			}
 		}
 		var ops [6]*ssa.Value
+		var lastBoxed types.Type
+		// Index conversions once for numeric helpers and reflect trampolines.
+		var boxes []*ssa.MakeInterface
 		for _, b := range fn.Blocks {
 			for _, inst := range b.Instrs {
-				if usesScheduler(inst) {
+				if !p.table && usesScheduler(inst) {
 					p.table = true
 				}
 				switch x := inst.(type) {
@@ -492,23 +495,42 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 					p.spawns = append(p.spawns, x)
 				}
 				if x, ok := inst.(*ssa.MakeInterface); ok {
-					p.table = true
+					t := x.X.Type()
 					if p.reflection != nil {
-						p.retainReflected(x.X.Type(), add)
+						// Constant conversions of a previously seen type add
+						// neither a new reflect shape nor a numeric helper.
+						if _, constant := x.X.(*ssa.Const); !constant || lastBoxed != t {
+							boxes = append(boxes, x)
+						}
 					}
-					for _, sel := range p.interfaceMethods(x.X.Type()) {
-						if !p.hasImportedAdapter(sel) {
-							add(p.methodValue(sel))
+					if t != lastBoxed {
+						lastBoxed = t
+						p.table = true
+						if p.reflection != nil {
+							p.retainReflected(t, add)
+						}
+						for _, sel := range p.localMethods(t) {
+							if !p.hasImportedAdapter(sel) {
+								add(p.methodValue(sel))
+							}
 						}
 					}
 				}
-				if c, ok := inst.(*ssa.Call); ok && (c.Common().IsInvoke() || c.Common().StaticCallee() == nil && c.Common().Value != nil) {
+				if c, ok := inst.(*ssa.Call); !p.table && ok && (c.Common().IsInvoke() || c.Common().StaticCallee() == nil && c.Common().Value != nil) {
 					if _, builtin := c.Common().Value.(*ssa.Builtin); !builtin {
 						p.table = true
 					}
 				}
 
 				for _, op := range inst.Operands(ops[:0]) {
+					// Discover guest accessors along with reachable functions.
+					// Only a global used by reachable code needs a host import.
+					if g, ok := (*op).(*ssa.Global); ok && p.guest && p.sharedPackage(g.Pkg.Pkg.Path()) {
+						if p.externalGlobals == nil {
+							p.externalGlobals = make(map[*ssa.Global]int)
+						}
+						p.externalGlobals[g] = -1
+					}
 					if f, ok := (*op).(*ssa.Function); ok {
 						if f.Pkg == nil {
 							if obj, ok := f.Object().(*types.Func); ok {
@@ -581,6 +603,9 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 					}
 				}
 			}
+		}
+		if len(boxes) != 0 {
+			p.boxSites[fn] = boxes
 		}
 	}
 	return funcs, nil

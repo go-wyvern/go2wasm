@@ -56,6 +56,10 @@ type Contract struct {
 	RuntimeFunctions []string               `json:"runtimeFunctions,omitempty"`
 	SymbolEncoding   int                    `json:"symbolEncoding,omitempty"`
 	TablesGZIP       []byte                 `json:"tablesGzip,omitempty"`
+
+	// Roots are the explicit shared imports, before dependency expansion.
+	// This host-only preparation hint doesn't affect the linking ABI.
+	Roots []string `json:"roots,omitempty"`
 }
 
 // Type points into the host's immutable type metadata in shared memory.
@@ -269,6 +273,11 @@ func Read(module []byte, kind string) (Contract, error) {
 func (c Contract) Check(kind string) error {
 	if c.Kind != kind || c.Version != Version || c.Path == "" || c.ID == "" {
 		return fmt.Errorf("expected %s ABI v%d, found %q v%d", kind, Version, c.Kind, c.Version)
+	}
+	for _, path := range c.Roots {
+		if _, ok := slices.BinarySearch(c.Paths, path); kind != Host || !ok {
+			return fmt.Errorf("invalid shared package root %q", path)
+		}
 	}
 	if c.GroupSize != contractGroupSize() {
 		return fmt.Errorf("incompatible %s callback group size: rebuild both modules with matching go2wasm_wide settings", kind)

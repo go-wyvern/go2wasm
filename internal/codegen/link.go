@@ -40,6 +40,18 @@ var valueHelpers = []runtimeHelper{
 	{"interfaceEqual", 2, 1},
 }
 
+func (h runtimeHelper) signature(c linker.Contract, wide bool) wasm.Function {
+	words := func(n int) []byte { return bytes.Repeat([]byte{wasm.I32}, n) }
+	f := wasm.Function{Export: c.Symbol(h.name), Params: words(h.params), Results: words(h.results)}
+	if h.name == "waitEvent" {
+		f.Results = []byte{wasm.F64}
+	}
+	if wide && h.name == "stringNext" {
+		f.Results = []byte{wasm.I32, wasm.I64, wasm.I32}
+	}
+	return f
+}
+
 func (p *program) link(m *wasm.Module, c linker.Contract) error {
 	if !p.guest {
 		library := hostLibrary
@@ -67,33 +79,41 @@ func (p *program) link(m *wasm.Module, c linker.Contract) error {
 	} else {
 		m.ImportFrom = linker.Host
 		m.Globals = 2 // relocated static base and generation-tagged table base
-		p.helpers = make(map[string]int)
 	}
-	words := func(n int) []byte { return bytes.Repeat([]byte{wasm.I32}, n) }
-	helpers := sharedHelpers
-	if !p.guest || p.values {
-		helpers = slices.Concat(sharedHelpers, valueHelpers)
-	}
-	for _, helper := range helpers {
-		name := helper.name
-		f := wasm.Function{Export: c.Symbol(name), Params: words(helper.params), Results: words(helper.results)}
-		if name == "waitEvent" {
-			f.Results = []byte{wasm.F64}
+	if p.prepared != nil && p.guest && len(m.Imports) == 0 {
+		// The helper slots are fixed until CompactGuest prunes imports.
+		// Copy descriptors only: each module can rewrite its own exports.
+		p.helpers = p.prepared.baseIndices
+		n := len(sharedHelpers)
+		if p.values {
+			n = len(p.prepared.helpers)
+			p.helpers = p.prepared.helperIndices
 		}
-		if p.layout.Wide() && name == "stringNext" {
-			f.Results = []byte{wasm.I32, wasm.I64, wasm.I32}
-		}
+		m.Imports = make([]wasm.Function, n, n+len(p.extern)+len(p.externalGlobals))
+		copy(m.Imports, p.prepared.helpers[:n])
+	} else {
 		if p.guest {
-			p.helpers[name] = len(m.Imports)
-			m.Imports = append(m.Imports, f)
-			continue
+			p.helpers = make(map[string]int)
 		}
-		idx, ok := p.helpers[name]
-		idx -= len(m.Imports)
-		if !ok || !bytes.Equal(m.Functions[idx].Params, f.Params) || !bytes.Equal(m.Functions[idx].Results, f.Results) {
-			return fmt.Errorf("incompatible runtime helper %s", name)
+		helpers := sharedHelpers
+		if !p.guest || p.values {
+			helpers = slices.Concat(sharedHelpers, valueHelpers)
 		}
-		m.Functions[idx].Export = f.Export
+		for _, helper := range helpers {
+			name := helper.name
+			f := helper.signature(c, p.layout.Wide())
+			if p.guest {
+				p.helpers[name] = len(m.Imports)
+				m.Imports = append(m.Imports, f)
+				continue
+			}
+			idx, ok := p.helpers[name]
+			idx -= len(m.Imports)
+			if !ok || !bytes.Equal(m.Functions[idx].Params, f.Params) || !bytes.Equal(m.Functions[idx].Results, f.Results) {
+				return fmt.Errorf("incompatible runtime helper %s", name)
+			}
+			m.Functions[idx].Export = f.Export
+		}
 	}
 	if !p.guest {
 		return nil
@@ -114,29 +134,6 @@ func (p *program) link(m *wasm.Module, c linker.Contract) error {
 	return nil
 }
 
-// Only reachable guest code needs an accessor import. The host package's
-// initializer and synthetic zero values never allocate guest storage.
-func (p *program) findExternalGlobals(funcs []*ssa.Function) {
-	for _, fn := range funcs {
-		var operands [6]*ssa.Value
-		for _, block := range fn.Blocks {
-			for _, inst := range block.Instrs {
-
-				for _, operand := range inst.Operands(operands[:0]) {
-					g, ok := (*operand).(*ssa.Global)
-					if !ok || !p.sharedPackage(g.Pkg.Pkg.Path()) {
-						continue
-					}
-					if p.externalGlobals == nil {
-						p.externalGlobals = make(map[*ssa.Global]int)
-					}
-					p.externalGlobals[g] = -1
-				}
-			}
-		}
-	}
-}
-
 // Standalone externals and guest imports use the same calling convention,
 // including the explicit receiver argument and multi-value results.
 func (p *program) importFunctions(m *wasm.Module, module string) error {
@@ -144,16 +141,17 @@ func (p *program) importFunctions(m *wasm.Module, module string) error {
 	byName := make(map[string]int, len(used))
 	for _, name := range slices.Sorted(maps.Keys(used)) {
 		fn := used[name]
-		f, err := p.signature(fn.Signature)
-		if err != nil {
-			return fmt.Errorf("import %s.%s: %w", module, name, err)
+		var f wasm.Function
+		var cached bool
+		if p.prepared != nil {
+			f, cached = p.prepared.imports[fn.Signature]
 		}
-		if r := fn.Signature.Recv(); r != nil {
-			k, err := p.representation(r.Type())
+		if !cached {
+			var err error
+			f, err = p.importSignature(fn.Signature)
 			if err != nil {
-				return err
+				return fmt.Errorf("import %s.%s: %w", module, name, err)
 			}
-			f.Params = append([]byte{k}, f.Params...)
 		}
 		f.Module, f.Export = module, name
 		p.indices[fn] = len(m.Imports)
@@ -166,6 +164,18 @@ func (p *program) importFunctions(m *wasm.Module, module string) error {
 		}
 	}
 	return nil
+}
+
+func (p *program) importSignature(sig *types.Signature) (wasm.Function, error) {
+	f, err := p.signature(sig)
+	if err == nil && sig.Recv() != nil {
+		var k byte
+		k, err = p.representation(sig.Recv().Type())
+		if err == nil {
+			f.Params = append([]byte{k}, f.Params...)
+		}
+	}
+	return f, err
 }
 
 func (p *program) signature(sig *types.Signature) (wasm.Function, error) {

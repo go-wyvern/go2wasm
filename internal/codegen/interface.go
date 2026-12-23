@@ -429,37 +429,31 @@ func (e *emitter) heapBox(v ssa.Value, kind byte, rec *typeRecord, methods []*ty
 // Reserve the helpers before assigning the module's user function IDs.
 func (p *program) prepareNumericBoxes(funcs []*ssa.Function) error {
 	for _, fn := range funcs {
-		for _, block := range fn.Blocks {
-			for _, i := range block.Instrs {
-				x, ok := i.(*ssa.MakeInterface)
-				if !ok {
-					continue
-				}
-				if _, ok := x.X.(*ssa.Const); ok {
-					continue
-				}
-				t, _ := types.Unalias(x.X.Type()).(*types.Basic)
-				if p.layout.Wide() && t == types.Typ[types.Int] {
-					continue
-				}
-				if t != types.Typ[types.Int] && t != types.Typ[types.Float64] {
-					continue
-				}
-				if _, ok := p.smallBoxes[t]; ok || localInterface(x) {
-					continue
-				}
-				if p.smallBoxes == nil {
-					p.smallBoxes = make(map[*types.Basic]int)
-				}
-				e := emitter{program: p, locals: map[ssa.Value]int{x.X: 0}}
-				if err := e.numericBox(x.X, t); err != nil {
-					return err
-				}
-				p.smallBoxes[t] = len(p.module.Imports) + len(p.module.Functions)
-				p.module.Functions = append(p.module.Functions, e.Function)
-				if len(p.smallBoxes) == 2 {
-					return nil
-				}
+		for _, x := range p.boxSites[fn] {
+			if _, ok := x.X.(*ssa.Const); ok {
+				continue
+			}
+			t, _ := types.Unalias(x.X.Type()).(*types.Basic)
+			if p.layout.Wide() && t == types.Typ[types.Int] {
+				continue
+			}
+			if t != types.Typ[types.Int] && t != types.Typ[types.Float64] {
+				continue
+			}
+			if _, ok := p.smallBoxes[t]; ok || localInterface(x) {
+				continue
+			}
+			if p.smallBoxes == nil {
+				p.smallBoxes = make(map[*types.Basic]int)
+			}
+			e := emitter{program: p, locals: map[ssa.Value]int{x.X: 0}}
+			if err := e.numericBox(x.X, t); err != nil {
+				return err
+			}
+			p.smallBoxes[t] = len(p.module.Imports) + len(p.module.Functions)
+			p.module.Functions = append(p.module.Functions, e.Function)
+			if len(p.smallBoxes) == 2 {
+				return nil
 			}
 		}
 	}
@@ -599,14 +593,28 @@ func (e *emitter) writeDescriptor(t types.Type, kind byte, methods []*types.Sele
 	get()
 	e.i32(len(methods))
 	e.Code.Mem(wasm.I32Store, 2, 12)
-	for i, sel := range methods {
+	var runs []promotionRun
+	if len(bases) != 0 && bases[0] < 0 && len(methods) != 0 {
+		runs = e.methodsFor(t).runs
+	}
+	for i := 0; i < len(methods); i++ {
+		sel := methods[i]
 		if len(bases) != 0 && bases[0] < 0 {
-			if ancestor, ok := e.firstSharedAncestor(sel); ok {
-				path, err := e.receiverAdjustment(sel)
+			var ancestor *sharedAncestor
+			count := 1
+			if len(runs) != 0 && runs[0].start == i {
+				ancestor, count = runs[0].source, runs[0].count
+				runs = runs[1:]
+			} else {
+				ancestor = e.firstSharedAncestor(sel)
+			}
+			if ancestor != nil {
+				path, err := e.receiverAdjustment(sel, ancestor)
 				if err != nil {
 					return err
 				}
-				e.descriptorCopies = append(e.descriptorCopies, descriptorCopy{destination: bases[0] - 16 - 16*i, sourceDescriptor: ancestor.metadata.Descriptor, sourceIndex: ancestor.source.sourceIndex, path: path})
+				e.addDescriptorCopy(bases[0]-16-16*i, ancestor.records.metadata.Descriptor, ancestor.index, path, count)
+				i += count - 1
 				continue
 			}
 		}
@@ -632,7 +640,8 @@ func (e *emitter) writeDescriptor(t types.Type, kind byte, methods []*types.Sele
 		}
 		e.Code.Mem(wasm.I32Store, 2, 24+i*16)
 		if name != "" {
-			path, err := e.receiverAdjustment(sel)
+			ancestor := e.firstSharedAncestor(sel)
+			path, err := e.receiverAdjustment(sel, ancestor)
 			if err != nil {
 				return err
 			}

@@ -11,6 +11,23 @@ type codeIndex struct {
 // table's entry order, exports and every referenced function signature. An
 // instruction outside the supported core subset leaves the module unchanged.
 func CompactImports(m *Module) {
+	compactImports(m, nil)
+}
+
+// CompactGuest uses the same instruction boundaries for local liveness
+// and import references. The local pass is independent for each body.
+// Share only after both rewrites have produced their final register IDs.
+func CompactGuest(m *Module) {
+	if len(m.Imports) == 0 {
+		CompactModuleLocals(m.Functions)
+	} else {
+		var scan localScan
+		compactImports(m, &scan)
+	}
+	ShareBodies(m)
+}
+
+func compactImports(m *Module, scan *localScan) {
 	if len(m.Imports) == 0 {
 		return
 	}
@@ -36,18 +53,38 @@ func CompactImports(m *Module) {
 			return
 		}
 	}
-	references := make([][]codeIndex, len(m.Functions))
-	for i, fn := range m.Functions {
-		refs, ok := instructionIndices(fn.Code)
+	// Keep all references in a single arena. Index ranges remain valid
+	// when append moves the backing array.
+	ends := make([]int, len(m.Functions)+1)
+	// Reserve a modest fraction of the byte stream. Calls have at
+	// least one immediate, and typically load their operands first.
+	capacity := 0
+	for i := range m.Functions {
+		capacity += len(m.Functions[i].Code) / 24
+	}
+	references := make([]codeIndex, 0, capacity)
+	for i := range m.Functions {
+		fn := &m.Functions[i]
+		var locals *localScan
+		if scan != nil && scan.begin(fn) {
+			locals = scan
+		}
+		var ok bool
+		references, ok = scanIndices(fn.Code, locals, references)
 		if !ok {
 			return
 		}
-		for _, ref := range refs {
+		ends[i+1] = len(references)
+		refs := references[ends[i]:]
+		for j := range refs {
+			ref := &refs[j]
 			if !ref.typ && !mark(ref.index) || ref.typ && ref.index >= oldFunctions+len(m.Types) {
 				return
 			}
 		}
-		references[i] = refs
+		if locals != nil {
+			locals.rewrite(fn, refs)
+		}
 	}
 	var imports []Function
 	functions := make([]int, oldFunctions)
@@ -74,19 +111,23 @@ func CompactImports(m *Module) {
 	}
 	// An unused imported function may still supply the signature of an
 	// indirect call or a typed block. Retain that signature as an extra type.
-	for _, refs := range references {
-		for _, ref := range refs {
-			if ref.typ && typeIndices[ref.index] < 0 {
-				typeIndices[ref.index] = len(imports) + len(m.Functions) + len(types)
-				types = append(types, m.Imports[ref.index])
-			}
+	for j := range references {
+		ref := &references[j]
+		if ref.typ && typeIndices[ref.index] < 0 {
+			typeIndices[ref.index] = len(imports) + len(m.Functions) + len(types)
+			types = append(types, m.Imports[ref.index])
 		}
 	}
-	for i, refs := range references {
+	for i := range m.Functions {
+		refs := references[ends[i]:ends[i+1]]
 		code := m.Functions[i].Code
-		var updated Buf
+		if len(refs) == 0 {
+			continue
+		}
+		updated := make(Buf, 0, len(code))
 		start := 0
-		for _, ref := range refs {
+		for j := range refs {
+			ref := &refs[j]
 			updated = append(updated, code[start:ref.start]...)
 			index := 0
 			if ref.typ {
@@ -116,12 +157,9 @@ func CompactImports(m *Module) {
 
 // Decode only instruction boundaries and index operands. All other bytes are
 // copied verbatim, including constant payloads that happen to resemble calls.
-func instructionIndices(code []byte) ([]codeIndex, bool) {
-	return scanIndices(code, nil)
-}
-
-func scanIndices(code []byte, locals *localScan) ([]codeIndex, bool) {
-	var refs []codeIndex
+// A non-nil refs slice requests function and type references. A non-nil
+// locals scanner requests local uses. Either or both may be collected.
+func scanIndices(code []byte, locals *localScan, refs []codeIndex) ([]codeIndex, bool) {
 	at := 0
 	unsigned := func() (int, bool) {
 		if at < len(code) && code[at] < 0x80 {
@@ -171,7 +209,7 @@ func scanIndices(code []byte, locals *localScan) ([]codeIndex, bool) {
 			if !ok || index > 1<<31-1 {
 				return nil, false
 			}
-			if locals == nil && index >= 0 {
+			if refs != nil && index >= 0 {
 				refs = append(refs, codeIndex{start: start, end: at, index: int(index), typ: true, signed: true})
 			}
 		case op == Call || op == RefFunc || op == CallIndirect:
@@ -180,7 +218,7 @@ func scanIndices(code []byte, locals *localScan) ([]codeIndex, bool) {
 			if !ok {
 				return nil, false
 			}
-			if locals == nil {
+			if refs != nil {
 				refs = append(refs, codeIndex{start: start, end: at, index: index, typ: op == CallIndirect})
 			}
 			if op == CallIndirect && !read(1) {
@@ -199,15 +237,21 @@ func scanIndices(code []byte, locals *localScan) ([]codeIndex, bool) {
 			}
 			locals.visit(op, start, at, index)
 		case op == Br || op == BrIf || op >= LocalGet && op <= TableSet || op == MemorySize || op == MemoryGrow:
-			if !read(1) {
+			if at < len(code) && code[at] < 128 {
+				at++
+			} else if !read(1) {
 				return nil, false
 			}
 		case op >= I32Load && op <= 0x3e:
-			if !read(2) {
+			if at+1 < len(code) && code[at]|code[at+1] < 128 {
+				at += 2
+			} else if !read(2) {
 				return nil, false
 			}
 		case op == I32Const || op == I64Const:
-			if _, ok := signed(); !ok {
+			if at < len(code) && code[at] < 128 {
+				at++
+			} else if _, ok := signed(); !ok {
 				return nil, false
 			}
 		case op == F32Const:

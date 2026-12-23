@@ -16,6 +16,7 @@ func TestPackedHostTables(t *testing.T) {
 	c := NewHostPackages(path, map[string][]byte{path: []byte("package p")}, []string{"f", "g"}).
 		WithTypes(map[string]Type{name: {Info: 8, Descriptor: 12, Boxed: true, Methods: []int{1, 2}}}).
 		WithSuspends(map[string]bool{"f": true, "g": false})
+	c.Roots = []string{path}
 	packed, err := c.EncodeHost()
 	if err != nil {
 		t.Fatal(err)
@@ -47,6 +48,9 @@ func TestPackedHostTables(t *testing.T) {
 			t.Fatal("accepted invalid packed contract")
 		}
 	}
+	wire.Roots = []string{"example.org/missing"}
+	checkInvalid(wire)
+	wire.Roots = []string{path}
 	wire.Symbols = []string{"duplicate"}
 	checkInvalid(wire)
 	wire.Symbols = nil

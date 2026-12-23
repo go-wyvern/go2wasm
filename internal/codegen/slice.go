@@ -67,8 +67,22 @@ func (e *emitter) makeSlice(x *ssa.MakeSlice) error {
 	return nil
 }
 
+// sliceArgument proves the full slice of this fresh array has one user,
+// the immediately following call. Only append can consume the raw array.
+// Guests retain the existing shared helper ABI.
+func (e *emitter) directAppendSource(s *ssa.Slice) bool {
+	if e.guest || e.sliceTemps[s] == nil {
+		return false
+	}
+	call := (*s.Referrers())[0].(*ssa.Call)
+	return appendSource(s, call)
+}
+
 func (e *emitter) slice(x *ssa.Slice) error {
 	if array := e.sliceTemps[x]; array != nil {
+		if e.directAppendSource(x) {
+			return e.load(x.X)
+		}
 		e.local(wasm.LocalGet, e.frame)
 		e.local(wasm.LocalGet, e.locals[x.X])
 		e.Code.Mem(wasm.I32Store, 2, e.tempOffset)
@@ -242,6 +256,19 @@ func (e *emitter) builtin(name string, args []ssa.Value) error {
 		for _, v := range args {
 			if err := e.load(v); err != nil {
 				return err
+			}
+		}
+		if name == "append" && len(args) == 2 {
+			if src, ok := args[1].(*ssa.Slice); ok && e.directAppendSource(src) {
+				e.i32(int(e.sliceTemps[src].Len()))
+				e.i32(e.layout.Size(t.Elem()))
+				if e.currentSnapshot != 0 {
+					e.tempAddress(-e.currentSnapshot)
+				} else {
+					e.i32(0)
+				}
+				e.helper("appendData")
+				return nil
 			}
 		}
 		e.i32(e.layout.Size(t.Elem()))

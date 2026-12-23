@@ -3069,6 +3069,30 @@ func Check() bool {
 	gcCheck(t, m, "Check", 1)
 }
 
+func TestAppendTemporaries(t *testing.T) {
+	m := gcModule(t, `package test
+ import "runtime"
+ type buffer []byte
+ func(b *buffer) put(x int) { *b=append(*b,byte(x),byte(x+1)) }
+ func mutate(b *buffer) byte { *b=buffer{99};runtime.GC();return 7 }
+ func Check() bool {
+    var b buffer
+    for i:=0;i<100;i++ { b.put(i) }
+    for i:=0;i<100;i++ { if b[2*i]!=byte(i)||b[2*i+1]!=byte(i+1){return false} }
+    saved:=b
+    b=append(b,mutate(&b))
+    if len(b)!=201||b[0]!=0||b[200]!=7||len(saved)!=200 {return false}
+    b=append(b[:1],b[:3]...)
+    if len(b)!=4||b[1]!=0||b[2]!=1||b[3]!=1 {return false}
+    var refs []any
+    for i:=0;i<30;i++ {v:=i;refs=append(refs,&v)}
+    runtime.GC()
+    for i,v:=range refs {if *v.(*int)!=i{return false}}
+    return true
+ }`)
+	gcCheck(t, m, "Check", 1)
+}
+
 func TestBorrowedByteConversions(t *testing.T) {
 	m := gcModule(t, `package main
 import ("runtime"; "bytes")

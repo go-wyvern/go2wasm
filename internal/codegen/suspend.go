@@ -65,17 +65,20 @@ func (p *program) findSuspensions(funcs []*ssa.Function) {
 					mark(fn)
 				}
 				caller := fn
+				var c *ssa.CallCommon
 				switch call := i.(type) {
 				case *ssa.Defer:
+					c = &call.Call
 					// A range-over-function yield closure registers on its
 					// enclosing function's stack. That owner will make the call.
 					caller = deferOwner(call)
 					p.deferSites[caller] = append(p.deferSites[caller], call)
 				case *ssa.Call:
+					c = &call.Call
 				default:
 					continue
 				}
-				c := i.(ssa.CallInstruction).Common()
+
 				if _, ok := c.Value.(*ssa.Builtin); ok {
 					continue
 				}
@@ -85,6 +88,11 @@ func (p *program) findSuspensions(funcs []*ssa.Function) {
 					continue
 				}
 				callers[f] = append(callers[f], caller)
+				// Keep every reverse edge, but look up external effects only
+				// once per callee. They are independent of the call site.
+				if len(callers[f]) > 1 {
+					continue
+				}
 				if p.guest && p.sharedFunction(f) {
 					waits, known := p.sharedSuspend(p.functionName(f))
 					if !known || waits {
@@ -161,16 +169,27 @@ type savedLocal struct {
 // captured arguments and the emitter's defer/recover state. In particular,
 // avoid spilling every short-lived SSA temporary at every recursive call.
 func (e *emitter) savedLocals(fn *ssa.Function) []savedLocal {
-	var saved []savedLocal
-	ephemeral := make([]bool, len(e.Params)+len(e.Locals))
+	saved := e.live[:0]
+	e.ephemeral = resizeBodyBuffer(e.ephemeral, len(e.Params)+len(e.Locals))
+	ephemeral := e.ephemeral
+	clear(ephemeral)
 	for _, block := range fn.Blocks {
-		local := make(map[ssa.Instruction]bool)
+		// Most suspension-free spans are short. Search their SSA uses
+		// directly and build an index only when a span becomes long.
+		end := len(block.Instrs)
+		var local map[ssa.Instruction]bool
 		for i := len(block.Instrs) - 1; i >= 0; i-- {
 			ins := block.Instrs[i]
 			if v, ok := ins.(ssa.Value); ok && v.Referrers() != nil {
 				confined := true
 				for _, use := range *v.Referrers() {
-					if _, phi := use.(*ssa.Phi); phi || !local[use] {
+					if _, phi := use.(*ssa.Phi); phi || !withinRegion(block.Instrs, i+1, end, local, use) {
+						confined = false
+						break
+					}
+					// deadRoots pins the pointer through the enclosing call. Its
+					// conversion is the last explicit use, even across retries.
+					if c, ok := use.(*ssa.Convert); ok && c.Type().Underlying() == types.Typ[types.Uintptr] && isUnsafePointer(c.X.Type()) {
 						confined = false
 						break
 					}
@@ -186,16 +205,16 @@ func (e *emitter) savedLocals(fn *ssa.Function) []savedLocal {
 			}
 			_, drain := ins.(*ssa.RunDefers)
 			if e.canSuspend(ins) || drain {
-				clear(local)
-				continue
+				end = i
+				local = nil
+			} else if local != nil {
+				local[ins] = true
+			} else if end-i > 32 {
+				local = make(map[ssa.Instruction]bool, end-i)
+				for j := i; j < end; j++ {
+					local[block.Instrs[j]] = true
+				}
 			}
-			// deadRoots pins a pointer converted to uintptr through the
-			// enclosing call. Preserve its shadow root across retries even
-			// though the conversion is its last explicit SSA use.
-			if c, ok := ins.(*ssa.Convert); ok && c.Type().Underlying() == types.Typ[types.Uintptr] && isUnsafePointer(c.X.Type()) {
-				continue
-			}
-			local[ins] = true
 		}
 	}
 	for i, kind := range e.Params {
@@ -318,7 +337,7 @@ func (e *emitter) leaveFrame() {
 	if e.traced {
 		e.leaveTrace()
 	}
-	if len(e.roots) > 0 || e.traced || e.tempSize > 0 {
+	if e.roots.bytes > 0 || e.traced || e.tempSize > 0 {
 		e.i32(runtime.ShadowTop)
 		e.local(wasm.LocalGet, e.frame)
 		e.Code.Mem(wasm.I32Store, 2, 0)

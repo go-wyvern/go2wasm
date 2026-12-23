@@ -103,7 +103,10 @@ func mapSlot(m, key, kind, op uint32) uint32 {
 	if load(fault) != 0 || m == 0 {
 		return 0
 	}
-	hash ^= hash >> 16
+	// Entries contain pointers, so the conservative collector also sees
+	// this cached hash. Keep it outside linear memory and the JS handle
+	// range. Buckets use only low bits and hits still compare the keys.
+	hash = (hash ^ (hash >> 16)) | 1<<31
 	link := mapBucket(m, hash)
 	for load(link) != 0 {
 		p := load(link)

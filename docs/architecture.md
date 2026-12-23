@@ -331,6 +331,10 @@ The host and every guest have separate Wasm instances. All instances refer to on
 
 Large shared hosts can store the symbol, type and suspension tables as gzip-compressed JSON in the base64 `tablesGzip` field. Package declarations and the contract ID remain directly readable. The Go linker expands the tables before verifying the fingerprint. Ship the matching `web/javascript.js` with a browser host that uses `syscall/js`. Its loader uses `DecompressionStream` for packed tables and also accepts the original plain tables.
 
+**Preparing a reusable browser compiler.** For a running multi-package host, call `exec.Context.Prepare` once when opening the editor. The host records the explicit `-share` arguments in the optional `roots` field. The larger `paths` list also includes transitive dependencies. The compiler decodes the root declarations, indexes host symbols and looks up method records for exported concrete types. The host already contains the executable implementations. Older manifests without `roots` load declarations on demand.
+
+Each `CompileFile` or `CompileFiles` call reads the current imports and completes any additional host declarations it needs. A new SSA program owns each guest's type checks, generic instances, promoted receiver paths and generated code. A failed edit can be followed by a corrected build in the same context. Replacing the running host requires a new context. Measure preparation separately from source generation, compilation and instantiation.
+
 The compiler resolves static host pointers and folds constant type initializers into the data segment before packing it. Wasm startup restores the original bytes before any Go package initialization. When scratch space would exceed the configured memory limit, the compiler emits the original segment.
 
 **Rebuild both host and guest when upgrading from ABI v1, v2 or v3.** Body-only changes preserve the ABI v4 contract. Existing standalone Wasm files do not require a rebuild. Named types exposed in public host declarations must be defined in the host package. Direct references to named types in other source packages are unsupported.

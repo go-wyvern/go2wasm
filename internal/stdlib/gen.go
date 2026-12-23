@@ -664,6 +664,148 @@ if (t.wall|u.wall)&hasMonotonic==0 {
 			}
 		}
 		x := constant.ToFloat(x)`)
+	case "go/types/builtins":
+		// Keep shared argument checks and the len/cap defer on the caller.
+		// The builtin switch is large. Separate its arms so a cold browser
+		// need only compile the code for the builtins actually encountered.
+		start := strings.Index(src, "\n\tswitch id {\n\tcase _Append:")
+		end := strings.Index(src, "\n\tdefault:\n\t\tpanic(\"unreachable\")\n\t}\n\n\tassert(x.mode != invalid)")
+		if start < 0 || end <= start {
+			panic("unexpected builtin switch")
+		}
+		parts := strings.Split(src[start:end], "\n\tcase ")
+		var calls, bodies strings.Builder
+		calls.WriteString(parts[0])
+		for _, arm := range parts[1:] {
+			labels, body, ok := strings.Cut(arm, ":")
+			if !ok {
+				panic("unexpected builtin case")
+			}
+			label, _, _ := strings.Cut(labels, ",")
+			name := "builtin" + strings.TrimPrefix(label, "_")
+			fmt.Fprintf(&calls, "\n\tcase %s: return check.%s(x,call,id,args,nargs)\n", labels, name)
+			fmt.Fprintf(&bodies, "\nfunc (check *Checker) %s(x *operand,call *ast.CallExpr,id builtinId,args []*operand,nargs int) (_ bool) {\n", name)
+			if strings.Contains(body, "bin.") {
+				bodies.WriteString("bin:=predeclaredFuncs[id]\n")
+			}
+			if strings.Contains(body, "argList") {
+				bodies.WriteString("argList:=call.Args\n")
+			}
+			// Preserve breaks out of the original case.
+			if strings.Contains(body, "break") {
+				body = "switch { default: " + body + "\n}"
+			}
+			bodies.WriteString(body + "\n assert(x.mode!=invalid)\nreturn true\n}\n")
+		}
+		rest := strings.Index(src[end:], "\n// sliceElem")
+		if rest < 0 {
+			panic("unexpected builtin end")
+		}
+		src = src[:start] + calls.String() + "\n default: panic(\"unreachable\")\n }\n}\n" + bodies.String() + src[end+rest:]
+	case "go/types/check":
+		patch("type Checker struct {", "type Checker struct {\n promoted *methodProof\n selectors map[selectorKey]selectorHit")
+		patch("func (check *Checker) initFiles(files []*ast.File) {", "func (check *Checker) initFiles(files []*ast.File) {\n check.promoted = nil\n check.selectors = nil")
+	case "go/types/instantiate":
+		patch("if !check.hasAllMethods(V, T, true, Identical, cause)", "if !check.implementsMethods(V, T, Ti, constraint, cause)")
+	case "go/types/lookup":
+		// Share the standard checker and its diagnostics with the reduced
+		// method list. Only ordinary assignments supply a proof to populate.
+		patch("if len(methods) == 0 {", `return check.missingMethodList(V, T, static, equivalent, cause, methods, nil)
+    }
+    func (check *Checker) missingMethodList(V, T Type, static bool, equivalent func(x, y Type) bool, cause *string, methods []*Func, proof *methodProof) (method *Func, wrongType bool) {
+    if len(methods) == 0 {`)
+		patch("obj, index, indirect := lookupFieldOrMethodImpl(V, false, m.pkg, m.name, false)", `obj, index, indirect := lookupFieldOrMethodImpl(V, false, m.pkg, m.name, false)
+    if proof != nil {
+       proof.record(m, obj, index, check.pkg)
+    }`)
+	case "go/types/assignments":
+		// Delay formatting a call expression until we actually report an error.
+		i, j := strings.Index(src, "func (check *Checker) assignment("), strings.Index(src, "func (check *Checker) initConst(")
+		if i < 0 || j < i {
+			panic("unexpected assignment checker")
+		}
+		src = src[:i] + strings.ReplaceAll(src[i:j], ", context)", ", check.assignmentContext(context, fun))") + src[j:]
+		patch("func (check *Checker) assignment(x *operand, T Type, context string) {", `func (check *Checker) assignment(x *operand, T Type, context string) {
+      check.assignOperand(x,T,context,nil)
+    }
+    func (check *Checker) assignmentContext(context string, fun ast.Expr) string {
+      if fun != nil { return check.sprintf("argument to %s",fun) }
+      return context
+    }
+    func (check *Checker) assignOperand(x *operand, T Type, context string, fun ast.Expr) {`)
+		patch("x, T, context, cause)", "x, T, check.assignmentContext(context,fun), cause)")
+		// A literal has no operands waiting for a final type. Its assignment
+		// already checked representability and computed the rounded value.
+		// Retain the full update on shifts, untyped results and type sets.
+		patch("if val != nil {\n\t\t\tx.val = val", `if val != nil {
+            if _,lit:=x.expr.(*ast.BasicLit); lit && x.mode==constant_ && newType!=x.typ && !isUntyped(newType) {
+                if old,ok:=check.untyped[x.expr]; ok && !old.isLhs && old.mode==constant_ {
+                    delete(check.untyped,x.expr)
+                    x.typ,x.val=newType,val
+                    check.recordTypeAndValue(x.expr,old.mode,newType,val)
+                    goto typed
+                }
+            }
+			x.val = val`)
+		patch("// x.typ is typed", "typed: // x.typ is typed")
+
+	case "go/types/call":
+		patch("lookupFieldOrMethod(x.typ, x.mode == variable, check.pkg, sel, false)", "check.lookupSelector(x.typ,x.mode==variable,sel)")
+		patch(`context := check.sprintf("argument to %s", call.Fun)`, "")
+		patch("check.assignment(a, sigParams.vars[i].typ, context)", `check.assignOperand(a, sigParams.vars[i].typ, "", call.Fun)`)
+		// Only partially instantiated arguments need a type-argument vector.
+		patch("targsList = make([][]Type, n)", "")
+		patch("targsList[i] = targs", "if targsList==nil {targsList=make([][]Type,n)}; targsList[i] = targs")
+		// Variadic arguments share the final parameter type. The adjusted
+		// tuple is local to inference and is never exposed as a signature.
+		patch("vars := make([]*Var, npars-1)", "vars := make([]*Var, npars-1, nargs)")
+		patch("for len(vars) < nargs {\n\t\t\t\t\tvars = append(vars, NewParam(last.pos, last.pkg, last.name, typ))", `if len(vars)<nargs {
+    param:=NewParam(last.pos,last.pkg,last.name,typ)
+    for len(vars)<nargs{vars=append(vars,param)}`)
+		// Keep conversion and generic call state out of the common call frame.
+		patch("// x.typ may be generic", `if ix==nil && x.mode!=invalid && x.mode!=typexpr && x.mode!=builtin {
+      if sig,ok:=x.typ.(*Signature);ok && sig.TypeParams().Len()==0 {
+        if len(call.Args)!=0 || sig.params.Len()!=0 || hasDots(call) {
+          args, atargs:=check.genericExprList(call.Args)
+          if !check.directArguments(call,sig,args,atargs) {
+            sig=check.arguments(call,sig,nil,nil,args,atargs)
+          }
+        }
+        return check.callResult(x,call,sig,x.mode==cgofunc)
+      }
+    }
+    return check.otherCall(x,call,ix)
+    }
+
+    // A non-generic call with ordinary arguments needs no inference tuple.
+    // Validate the complete shape before assigning any operand: fallback
+    // must see pristine values, including multi-results and partial instances.
+    func (check *Checker) directArguments(call *ast.CallExpr,sig *Signature,args []*operand,atargs [][]Type) bool {
+        if atargs!=nil || hasDots(call) {return false}
+        fixed:=sig.params.Len()
+        if sig.variadic {
+            fixed--
+            if len(args)<fixed {return false}
+        } else if len(args)!=fixed {return false}
+        for _,a:=range args {
+            if f,ok:=a.typ.(*Signature);ok && f.TypeParams().Len()!=0{return false}
+        }
+        for i,a:=range args {
+            var target Type
+            if i<fixed {target=sig.params.vars[i].typ} else {target=sig.params.vars[fixed].typ.(*Slice).elem}
+            check.assignOperand(a,target,"",call.Fun)
+        }
+        return true
+    }
+
+    func (check *Checker) otherCall(x *operand, call *ast.CallExpr, ix *indexedExpr) exprKind {`)
+		// Only instantiate and infer on the generic or named function path.
+		patch("// ordinary function/method call", `return check.indirectCall(x,call,ix)
+        }
+        func (check *Checker) indirectCall(x *operand,call *ast.CallExpr,ix *indexedExpr) exprKind {`)
+		patch("// determine result", `return check.callResult(x,call,sig,cgocall)
+    }
+    func (check *Checker) callResult(x *operand,call *ast.CallExpr,sig *Signature,cgocall bool) exprKind {`)
 	case "go/types/named":
 		// Importers add methods one at a time. Index large method lists at
 		// mutation time so concurrent readers never need to populate a cache.

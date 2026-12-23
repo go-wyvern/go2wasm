@@ -24,8 +24,8 @@ type unwindState struct {
 	inDefer                   bool
 	sharedHead                bool
 	checkFault                bool
+	needsRecover              bool
 	exitDepth                 int
-	faultExits                []int
 }
 
 func deferOwner(d *ssa.Defer) *ssa.Function {
@@ -46,9 +46,9 @@ func (e *emitter) rootLocal() int {
 	return id
 }
 
-func (e *emitter) prepareUnwind(fn *ssa.Function) {
+func (e *emitter) usesUnwind(fn *ssa.Function) bool {
 	if e.panicFn == nil {
-		return
+		return false
 	}
 	if fn.Pkg == e.panicFn.Pkg && fn.Name() != "main" {
 		// Panic construction cannot recursively enter its own unwinder.
@@ -56,9 +56,13 @@ func (e *emitter) prepareUnwind(fn *ssa.Function) {
 		// closures, and need the same defer/recover behavior as user code.
 		file := fn.Prog.Fset.Position(fn.Pos()).Filename
 		if fn.Name() == "drainGoexit" || !strings.HasSuffix(file, "api.go") {
-			return
+			return false
 		}
 	}
+	return true
+}
+
+func (e *emitter) prepareUnwind(fn *ssa.Function) {
 	e.fn = fn
 	e.permission = -1
 	if e.handles() {
@@ -76,16 +80,8 @@ func (e *emitter) prepareUnwind(fn *ssa.Function) {
 		e.exiting = e.scratch()
 		e.after = e.scratch()
 	}
-	for _, block := range fn.Blocks {
-		for _, inst := range block.Instrs {
-			if call, ok := inst.(ssa.CallInstruction); ok && e.permission < 0 {
-				if b, ok := call.Common().Value.(*ssa.Builtin); ok && b.Name() == "recover" {
-					e.permission = e.rootLocal()
-				} else if fn := call.Common().StaticCallee(); fn != nil && fn.Pkg != nil && fn.Pkg.Pkg.Path() == "reflect" && fn.Name() == "relayRecover" {
-					e.permission = e.rootLocal()
-				}
-			}
-		}
+	if e.permission < 0 && e.needsRecover {
+		e.permission = e.rootLocal()
 	}
 }
 

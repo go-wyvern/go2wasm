@@ -71,3 +71,28 @@ func TestCompactLocalsStoreReload(t *testing.T) {
 		})
 	}
 }
+
+func TestCompactModuleLocalsIndependentBodies(t *testing.T) {
+	// Exercise both sizes of the scratch space and a partial scan that
+	// rejects an instruction after seeing an otherwise valid local access.
+	var funcs []Function
+	for i, count := range []int{18, 130, 16, 32, 130, 16} {
+		body := Buf{I32Const, 2, LocalSet, 10, LocalGet, 10, End}
+		if i == 1 {
+			body = Buf{LocalGet, 10, Drop, 0xff}
+		} else if i%2 == 0 {
+			body = Buf{LocalGet, 10, LocalSet, 8, LocalGet, 8, End}
+		}
+		funcs = append(funcs, Function{Locals: bytes.Repeat([]byte{I32}, count), Code: body})
+	}
+	want := append([]Function(nil), funcs...)
+	for i := range want {
+		CompactLocals(&want[i])
+	}
+	CompactModuleLocals(funcs)
+	for i, f := range funcs {
+		if !bytes.Equal(f.Locals, want[i].Locals) || !bytes.Equal(f.Code, want[i].Code) {
+			t.Fatalf("state carried into function %d: locals %x, instructions %x", i, f.Locals, f.Code)
+		}
+	}
+}

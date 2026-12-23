@@ -44,7 +44,7 @@ func (e *emitter) shareBlockLocals(fn *ssa.Function) {
 		}
 	}
 	assign := func(id int) int {
-		_, root := e.roots[id]
+		root := e.roots.has(id)
 		k := class{e.Locals[id-n], root, spilled[id]}
 	search:
 		for _, s := range banks[k] {
@@ -58,7 +58,7 @@ func (e *emitter) shareBlockLocals(fn *ssa.Function) {
 			}
 
 			merged[id] = true
-			delete(e.roots, id)
+			e.roots.remove(id)
 			return s.id
 		}
 		banks[k] = append(banks[k], slot{id, append([]uint64(nil), mask...)})
@@ -129,11 +129,5 @@ func (e *emitter) shareBlockLocals(fn *ssa.Function) {
 		}
 	}
 	e.live = live
-	offset := 0
-	for id := range aliases {
-		if _, ok := e.roots[id]; ok {
-			e.roots[id] = offset
-			offset += 4
-		}
-	}
+	e.roots.compact()
 }

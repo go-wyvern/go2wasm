@@ -14,6 +14,8 @@ type emitter struct {
 	inlineCells     map[*ssa.Alloc]bool
 	inlineScalars   map[ssa.Value]bool
 	directLoop      bool
+	checked         [4]ssa.Value
+	numChecked      int
 	checkedPointers map[ssa.Value]bool
 	registerCells   map[*ssa.Alloc]bool
 	frameCells      map[*ssa.Alloc]int
@@ -32,26 +34,24 @@ type emitter struct {
 	wasm.Function
 	unwindState
 	*program
-	fields            map[*ssa.FieldAddr]int
-	resets            map[*ssa.Alloc][]*ssa.FieldAddr
-	wrappers          map[*ssa.Alloc]*ssa.Store
-	tables            map[*ssa.Alloc]tableInit
-	borrowed          map[*ssa.UnOp]bool
-	truncations       map[*ssa.Slice]bool
-	paramInits        map[*ssa.Alloc]*ssa.Store
-	sliceTemps        map[ssa.Value]*types.Array
-	tempBoxes         map[*ssa.MakeInterface]int
-	tempLengths       map[*ssa.Call]int
-	tempOffset        int
-	tempSize          int
-	locals            map[ssa.Value]int
-	tuples            map[ssa.Value][]int
-	roots             map[int]int // Wasm local index → byte offset in this shadow frame
+	fields      map[*ssa.FieldAddr]int
+	resets      map[*ssa.Alloc][]*ssa.FieldAddr
+	wrappers    map[*ssa.Alloc]*ssa.Store
+	tables      map[*ssa.Alloc]tableInit
+	borrowed    map[*ssa.UnOp]bool
+	truncations map[*ssa.Slice]bool
+	paramInits  map[*ssa.Alloc]*ssa.Store
+	sliceTemps  map[ssa.Value]*types.Array
+	tempBoxes   map[*ssa.MakeInterface]int
+	tempLengths map[*ssa.Call]int
+	tempOffset  int
+	tempSize    int
+	locals      map[ssa.Value]int
+	tuples      map[ssa.Value][]int
+	bodyBuffers
 	frame, pc, caller int
 	traced            bool
-	tracedPC          int          // last explicit PC within this uninterrupted block
-	live              []savedLocal // typed registers saved at suspension
-	starts            []int
+	tracedPC          int // last explicit PC within this uninterrupted block
 	cases, current    int
 }
 
@@ -62,13 +62,13 @@ func (e *emitter) function(fn *ssa.Function) error {
 			e.borrowed[load] = true
 		}
 	}
-	e.findInlineScalars(fn)
 	if e.guest && e.guestEnter == 0 {
 		// A JavaScript caller may still hold an export or table reference after close.
 		e.Code.Op(wasm.GlobalGet, dataBase)
 		e.helper("nonnull")
 		e.Code.Op(wasm.Drop)
 	}
+	e.Params = make([]byte, 0, len(fn.Params))
 	for _, p := range fn.Params {
 		t, err := e.localRepresentation(p.Type())
 		if err != nil {
@@ -85,6 +85,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 		e.Params = append(e.Params, wasm.I32)
 	}
 	results := fn.Signature.Results()
+	e.Results = make([]byte, 0, results.Len())
 	for i := 0; i < results.Len(); i++ {
 		t, err := e.localRepresentation(results.At(i).Type())
 		if err != nil {
@@ -100,9 +101,31 @@ func (e *emitter) function(fn *ssa.Function) error {
 		e.locals[v] = id
 	}
 	// Allocate up front because a Phi can refer to a later block's result.
+	// Count resume cases while assigning locals. A folded initializer
+	// has neither calls nor suspension points.
+	unwind := e.usesUnwind(fn)
+	handles := unwind && fn.Recover != nil
+	e.starts = resizeBodyBuffer(e.starts, len(fn.Blocks))
 	for _, block := range fn.Blocks {
+		e.starts[block.Index] = e.cases
+		e.cases++
 		for i := 0; i < len(block.Instrs); i++ {
 			inst := block.Instrs[i]
+			if _, drain := inst.(*ssa.RunDefers); drain && handles || e.canSuspend(inst) {
+				e.cases++
+			}
+			// Piggyback on the local assignment pass. Folded constant tables
+			// contain no calls and may otherwise dominate the unwind scan.
+			if !e.needsRecover && e.panicFn != nil {
+				if call, ok := inst.(ssa.CallInstruction); ok {
+					c := call.Common()
+					if b, ok := c.Value.(*ssa.Builtin); ok && b.Name() == "recover" {
+						e.needsRecover = true
+					} else if target := c.StaticCallee(); target != nil && target.Pkg != nil && target.Pkg.Pkg.Path() == "reflect" && target.Name() == "relayRecover" {
+						e.needsRecover = true
+					}
+				}
+			}
 			if x, ok := inst.(*ssa.Convert); ok && e.borrowBytes(x, block.Instrs[i+1:]) {
 				if e.byteViews == nil {
 					e.byteViews = make(map[*ssa.Convert]bool)
@@ -188,7 +211,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 			if !ok {
 				continue
 			}
-			if e.inlineScalars[v] {
+			if tracePureScalar(inst) && e.inlineScalar(block, i, v) {
 				continue
 			}
 			if e.sliceTemps[v] != nil {
@@ -213,13 +236,21 @@ func (e *emitter) function(fn *ssa.Function) error {
 				if next, ok := v.(*ssa.Next); ok {
 					tuple = nextTuple(next)
 				}
+				if tuple.Len() == 0 {
+					continue
+				}
+				if e.tuples == nil {
+					e.tuples = make(map[ssa.Value][]int)
+				}
+				ids := make([]int, tuple.Len())
 				for i := 0; i < tuple.Len(); i++ {
 					id, err := e.addLocal(tuple.At(i).Type())
 					if err != nil {
 						return err
 					}
-					e.tuples[v] = append(e.tuples[v], id)
+					ids[i] = id
 				}
+				e.tuples[v] = ids
 				continue
 			}
 			if e.suspends[fn] {
@@ -287,18 +318,20 @@ func (e *emitter) function(fn *ssa.Function) error {
 	}
 	leaf := e.registerLeaf(fn)
 	if leaf {
-		clear(e.roots)
+		e.roots.reset()
 	} else {
 		e.elideTemporaryRoots(fn)
 	}
 	// Pointer-bearing result regions need the same last-use information as
 	// their address registers, even inside an uninterrupted scalar region.
 	for id := range e.resultRootSlots {
-		if _, rooted := e.roots[id]; !rooted {
-			e.roots[id] = len(e.roots) * 4
+		if !e.roots.has(id) {
+			e.roots.add(id)
 		}
 	}
-	e.prepareUnwind(fn)
+	if unwind {
+		e.prepareUnwind(fn)
+	}
 	if e.suspends[fn] {
 		e.live = e.savedLocals(fn)
 		e.shareBlockLocals(fn)
@@ -315,7 +348,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 		}
 		e.local(wasm.LocalSet, e.caller)
 	}
-	size := len(e.roots) * 4
+	size := e.roots.bytes
 	if !leaf && e.trace != nil && e.trace.entries[fn] != 0 {
 		size += 12
 		if e.handles() {
@@ -414,7 +447,7 @@ func (e *emitter) addLocal(t types.Type) (int, error) {
 
 func (e *emitter) addRoot(id int, t types.Type) {
 	if reference(t) || isFunc(t) {
-		e.roots[id] = len(e.roots) * 4
+		e.roots.add(id)
 	}
 }
 
@@ -431,7 +464,7 @@ func (e *emitter) local(op byte, id int) {
 // loop back edges. The collector never needs access to the engine's own stack.
 func (e *emitter) set(id int) {
 	e.local(wasm.LocalSet, id)
-	if off, ok := e.roots[id]; ok {
+	if off, ok := e.roots.lookup(id); ok {
 		e.local(wasm.LocalGet, e.frame)
 		e.local(wasm.LocalGet, id)
 		e.Code.Mem(wasm.I32Store, 2, off)
@@ -824,9 +857,26 @@ func (e *emitter) borrowArgument(x *ssa.UnOp, tail []ssa.Instruction) bool {
 	// A nonempty fresh array is consumed by append immediately. Its
 	// initialization cannot change the destination, and a nonempty append
 	// always constructs an independent result header.
-	if a, ok := tail[0].(*ssa.Alloc); ok {
-		if s, c := sliceArgument(a, tail[1:]); s != nil && use == c && appendSource(s, c) && c.Call.Args[0] == x {
-			return true
+	// Scalar expressions such as byte(index) before the fresh array do
+	// not touch memory or suspend. Never skip argument calls or stores.
+	args := tail
+	for len(args) > 0 && len(tail)-len(args) < 8 {
+		if conv, ok := args[0].(*ssa.Convert); ok {
+			x, xok := conv.X.Type().Underlying().(*types.Basic)
+			y, yok := conv.Type().Underlying().(*types.Basic)
+			if !xok || !yok || x.Info()&y.Info()&types.IsInteger == 0 {
+				break
+			}
+		} else if !tracePureScalar(args[0]) {
+			break
+		}
+		args = args[1:]
+	}
+	if len(args) > 0 {
+		if a, ok := args[0].(*ssa.Alloc); ok {
+			if s, c := sliceArgument(a, args[1:]); s != nil && use == c && appendSource(s, c) && c.Call.Args[0] == x {
+				return true
+			}
 		}
 	}
 	call, ok := tail[0].(*ssa.Call)

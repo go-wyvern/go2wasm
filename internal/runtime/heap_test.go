@@ -680,3 +680,33 @@ func TestHeapCommittedIndexSpace(t *testing.T) {
 		t.Fatalf("pages %d -> %d, index %d, survivors %d", before, pages(), load(top), load(heapLive))
 	}
 }
+
+// A cached hash is scalar data in an otherwise pointer-bearing map entry.
+// Choose a key whose untagged hash would retain an unrelated block.
+func TestMapHashDoesNotRootHeap(t *testing.T) {
+	testHeap(t, 6)
+	initHeapLayout(288, 264, heapStack)
+	m := makeMap(0)
+	store(256, m)
+	dead := alloc(8192)
+	live := alloc(8)
+	store(live, 42)
+	// The old stored hash for this key was 262536, inside dead.
+	const key = 2498500
+	h := mapMix(0, key)
+	h ^= h >> 16
+	if h < dead || h >= dead+8192 {
+		t.Fatalf("test hash %d does not point into block at %d", h, dead)
+	}
+	const slot = 272
+	store(slot, key)
+	entry := mapSlot(m, slot, MapWord, MapUpdate)
+	store(entry+MapValueOffset, live)
+	collect()
+	if n := load(heapLive); n != 3 {
+		t.Fatalf("expected map, entry and value to survive, got %d blocks", n)
+	}
+	if got := mapSlot(m, slot, MapWord, MapLookup); got != entry || load(load(got+MapValueOffset)) != 42 {
+		t.Fatal("lost a reachable map value")
+	}
+}

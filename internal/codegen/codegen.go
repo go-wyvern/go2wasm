@@ -21,6 +21,7 @@ import (
 )
 
 type program struct {
+	prepared    *preparedHost
 	layout      abi.Model
 	wallClock   bool
 	clockImport int // system clock import index plus one
@@ -35,7 +36,8 @@ type program struct {
 	hostSymbols               map[*types.Package][]string
 	methodValues              map[string]*ssa.Function
 	selectedMethods           map[*types.Selection]*ssa.Function
-	interfaceMethodSets       map[types.Type][]*types.Selection
+	interfaceMethodSets       map[methodReceiver]*dispatchSet
+	embeddings                map[*types.Named][]*embeddedMethods
 	genericReceivers          map[string]bool
 	sharedConcreteTypes       []types.Type
 	receiverPaths             map[string]int
@@ -56,6 +58,7 @@ type program struct {
 	reflectHead               int // last host type in the prelinked knownTypes list
 	typeFactory               bool
 	reflectedValues           map[types.Type]bool
+	boxSites                  map[*ssa.Function][]*ssa.MakeInterface
 	reflectCalls              map[string]reflectCall
 	sharedReflectCalls        map[string]linker.ReflectCall
 	sharedSuspends            map[string]bool
@@ -101,6 +104,7 @@ type program struct {
 	intrinsics                bool
 	values                    bool // needs string, map or dynamic equality helpers
 	literals                  map[string]int
+	stringOffsets             map[string]int
 	literalGlobal             int
 	reflection                map[string]*typeRecord
 	reflectMethods            map[string]int // interned immutable rtype method arrays
@@ -108,7 +112,7 @@ type program struct {
 	reflectionCopyTable       int
 	hostMethodRecords         map[*types.Named]*methodRecords
 	methodRecordKeys          map[*types.Func]string
-	ancestorPaths             map[embeddedReceiver]int
+	recentReceivers           [2]embeddedReceiver
 	ancestorSelections        map[*types.Selection]*sharedAncestor
 	descriptorCopies          []descriptorCopy
 	descriptorCopyTable       int
@@ -192,9 +196,26 @@ func Lower(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool) 
 	return LowerModel(pkg, hostAPI, contract, mountRoot, abi.Model{})
 }
 func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool, model abi.Model, clock ...bool) (wasm.Module, error) {
+	return lowerModel(pkg, hostAPI, contract, mountRoot, model, nil, clock...)
+}
+
+func linkPayload(payload linker.Contract) ([]byte, error) {
+	if payload.Kind == linker.Guest {
+		payload.Paths, payload.Symbols, payload.Types, payload.ReflectCalls, payload.Suspends = nil, nil, nil, nil, nil
+		payload.RuntimeFunctions = nil
+	}
+	return json.Marshal(payload)
+}
+
+func lowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool, model abi.Model, prepared *preparedHost, clock ...bool) (wasm.Module, error) {
 	m := wasm.Module{MaxMemoryPages: contract.MaxMemoryPages}
 	p := program{layout: model, root: pkg, hostAPI: hostAPI, mountRoot: mountRoot, hostPath: contract.Path, table: contract.Kind != "", indices: make(map[*ssa.Function]int), globals: make(map[*ssa.Global]int), guest: contract.Kind == linker.Guest}
 	p.sharedPaths, p.hostCallbacks = contract.Paths, contract.Symbols
+	if prepared != nil {
+		p.prepared = prepared
+		p.sharedSet = prepared.sharedSet
+		p.hostMethodRecords = maps.Clone(prepared.hostMethodRecords)
+	}
 	p.lookupSymbol = contract.LookupSymbol
 	p.sharedTypes = contract.Types
 	p.lookupType, p.lookupSuspend = contract.LookupType, contract.LookupSuspend
@@ -217,6 +238,7 @@ func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 	if p.hostPath != "" || pkg.Prog.ImportedPackage("reflect") != nil {
 		p.reflection = make(map[string]*typeRecord)
 		p.reflectedValues = make(map[types.Type]bool)
+		p.boxSites = make(map[*ssa.Function][]*ssa.MakeInterface)
 	}
 	funcs, err := p.functions(packages)
 	if err != nil {
@@ -229,25 +251,21 @@ func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 	if contract.Kind == linker.Host && len(p.sharedPaths) != 0 {
 		symbols := slices.Concat(contract.Symbols, instances)
 		slices.Sort(symbols)
+		roots := contract.Roots
 		contract = linker.NewHostPackages(contract.Path, contract.Packages, slices.Compact(symbols)).WithMaxMemoryPages(contract.MaxMemoryPages).WithSymbolEncoding(contract.SymbolEncoding).WithIntBits(model.IntBits).WithWallClock(p.wallClock).WithTypeMetadata(contract.TypeMetadata).WithRuntimeFunctions(p.runtimeFunctions)
+		contract.Roots = roots
 		p.hostCallbacks = contract.Symbols
 	}
 	if contract.Kind == linker.Host && len(p.sharedPaths) == 0 {
 		contract = contract.WithIntBits(model.IntBits).WithWallClock(p.wallClock)
 	}
-	if contract.Kind != "" {
-		payload := contract
-		if p.guest {
-			payload.Paths, payload.Symbols, payload.Types, payload.ReflectCalls, payload.Suspends = nil, nil, nil, nil, nil
-			payload.RuntimeFunctions = nil
-		}
-		m.Contract, err = json.Marshal(payload)
-		if err != nil {
-			return m, err
-		}
+	if prepared != nil {
+		m.Contract, err = prepared.payload, prepared.err
+	} else if contract.Kind != "" {
+		m.Contract, err = linkPayload(contract)
 	}
-	if p.guest {
-		p.findExternalGlobals(funcs)
+	if err != nil {
+		return m, err
 	}
 	if len(p.exports) == 0 && contract.Kind != linker.Host {
 		return m, fmt.Errorf("package has no exported function or main entry point")
@@ -456,14 +474,11 @@ func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 		m.Data = p.packedLiterals
 	}
 	if p.guest {
-		wasm.CompactImports(&m)
-		wasm.ShareBodies(&m)
+		wasm.CompactGuest(&m)
 	}
 	p.compactSymbols(&m, contract)
-	if p.guest || contract.Kind == linker.Host {
-		for i := range m.Functions {
-			wasm.CompactLocals(&m.Functions[i])
-		}
+	if contract.Kind == linker.Host {
+		wasm.CompactModuleLocals(m.Functions)
 	}
 	return m, nil
 }
@@ -739,6 +754,41 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 			}
 		}
 	}
+	if p.guest {
+		// Discovery has already counted the methods that need guest
+		// descriptors. Reserve their fixed-size entries together to avoid
+		// moving the literal pool for each successive table.
+		entries, runs := 0, 0
+		for _, set := range p.interfaceMethodSets {
+			if len(set.runs) != 0 {
+				entries += len(set.all)
+				runs += len(set.runs)
+			}
+		}
+		if runs > 0 {
+			// Both copy tables use five uint32 columns per run. Allocate
+			// directly: growing by appending a zero slice also allocates the
+			// temporary slice when this compiler runs on Wasm.
+			reserve := entries*16 + runs*20
+			if len(p.descriptorCopies) == 0 {
+				p.descriptorCopies = make([]descriptorCopy, 0, runs)
+			}
+			if p.wantMethods {
+				e := emitter{program: p}
+				reserve += entries*e.reflectMethodSize() + runs*20
+				if len(p.reflectionCopies) == 0 {
+					p.reflectionCopies = make([]reflectionCopy, 0, runs)
+				}
+			}
+			if cap(m.Data)-len(m.Data) < reserve {
+				data := make([]byte, len(m.Data), len(m.Data)+reserve)
+				copy(data, m.Data)
+				m.Data = data
+			}
+		}
+	}
+	m.Functions = slices.Grow(m.Functions, len(funcs)+len(p.resultCellOrder)+len(p.spawns))
+	var buffers bodyBuffers
 	for _, fn := range funcs {
 		// Allocate from the function's SSA size once. Instruction emission
 		// still grows these buffers for calls and complex control flow.
@@ -746,7 +796,7 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 		for _, block := range fn.Blocks {
 			n += len(block.Instrs)
 		}
-		e := emitter{program: p, locals: make(map[ssa.Value]int, n), tuples: make(map[ssa.Value][]int), roots: make(map[int]int, n/3)}
+		e := emitter{program: p, locals: make(map[ssa.Value]int, n), bodyBuffers: buffers}
 		e.Locals = make([]byte, 0, n)
 		e.Code = make(wasm.Buf, 0, 24*n)
 		e.Export = p.exports[fn]
@@ -762,14 +812,16 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 		} else if err := e.function(fn); err != nil {
 			return fmt.Errorf("%s: %s: %w", fn.Prog.Fset.Position(fn.Pos()), fn.Name(), err)
 		}
+		buffers = e.releaseBuffers()
 		fn.Signature = originalSignature
 		m.Functions = append(m.Functions, e.Function)
 	}
 	for _, fn := range p.resultCellOrder {
-		e := emitter{program: p, resultPlan: p.resultCells[fn], locals: make(map[ssa.Value]int), tuples: make(map[ssa.Value][]int), roots: make(map[int]int)}
+		e := emitter{program: p, resultPlan: p.resultCells[fn], locals: make(map[ssa.Value]int), bodyBuffers: buffers}
 		if err := e.function(fn); err != nil {
 			return fmt.Errorf("%s: %s result cell: %w", fn.Prog.Fset.Position(fn.Pos()), fn.Name(), err)
 		}
+		buffers = e.releaseBuffers()
 		m.Functions = append(m.Functions, e.Function)
 	}
 	for _, call := range p.spawns {
