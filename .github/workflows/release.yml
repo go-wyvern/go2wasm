@@ -1,0 +1,106 @@
+name: Release CLI
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing GitHub Release tag (e.g. v0.8.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-cli-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: darwin, arch: amd64, runner: macos-15-intel}
+          - {os: darwin, arch: arm64, runner: macos-15}
+          - {os: linux, arch: amd64, runner: ubuntu-24.04}
+          - {os: linux, arch: arm64, runner: ubuntu-24.04-arm}
+          - {os: windows, arch: amd64, runner: windows-2025}
+          - {os: windows, arch: arm64, runner: windows-11-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      # Backfills need the packaging script even if the tag predates this workflow.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: automation
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: source/go.mod
+          cache: false
+      - name: Build, run and package the tagged CLI
+        working-directory: source
+        shell: bash
+        run: |
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          "$python" ../automation/.github/scripts/package-cli.py "$TAG" "${{ matrix.os }}/${{ matrix.arch }}" ../dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cli-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: cli-*
+          merge-multiple: true
+          path: dist
+      - name: Attach archives and SHA-256 checksums to the existing release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          archives=(go2wasm_"$TAG"_{darwin,linux}_{amd64,arm64}.tar.gz go2wasm_"$TAG"_windows_{amd64,arm64}.zip)
+          sha256sum "${archives[@]}" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+
+          # A retry may complete an interrupted upload, never replace a published binary.
+          gh api "repos/$GH_REPO/releases/tags/$TAG" > ../release.json
+          missing=()
+          for file in "${archives[@]}" SHA256SUMS; do
+            digest=$(jq -r --arg name "$file" '.assets[] | select(.name == $name) | .digest' ../release.json)
+            if [[ -z "$digest" ]]; then
+              missing+=("$file")
+            elif [[ "$digest" != "sha256:$(sha256sum "$file" | cut -d ' ' -f 1)" ]]; then
+              echo "::error::Refusing to replace $file with different content"
+              exit 1
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            gh release upload "$TAG" "${missing[@]}"
+          fi
