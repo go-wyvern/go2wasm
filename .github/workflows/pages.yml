@@ -3,6 +3,10 @@ name: Page
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/spx.yml'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 permissions:

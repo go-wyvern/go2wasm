@@ -3,6 +3,15 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/spx.yml'
+      - '.github/workflows/pages.yml'
+      - 'docs/**'
+      - '**/*.md'
+      - 'web/index.html'
+      - 'web/play.css'
+      - 'web/play.js'
   pull_request:
   workflow_dispatch:
 
@@ -43,9 +52,9 @@ jobs:
           fail_ci_if_error: false
 
   benchmark:
-    uses: go-wyvern/go2wasm-bench/.github/workflows/benchmark.yml@b067fe9c07e71be51bf2620d3f8f38075ec565cd
+    uses: go-wyvern/go2wasm-bench/.github/workflows/benchmark.yml@e67697124410255df076978c10be2436f0c0e93d
     with:
-      revision: &bench_revision b067fe9c07e71be51bf2620d3f8f38075ec565cd
+      revision: &bench_revision e67697124410255df076978c10be2436f0c0e93d
 
   results:
     needs: benchmark

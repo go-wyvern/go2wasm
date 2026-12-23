@@ -2,6 +2,15 @@ name: SPX browser benchmarks
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '.github/workflows/ci.yml'
+      - '.github/workflows/spx.yml'
+      - '.github/workflows/pages.yml'
+      - 'docs/**'
+      - '**/*.md'
+      - 'web/index.html'
+      - 'web/play.css'
+      - 'web/play.js'
   workflow_dispatch:
 
 permissions:
@@ -37,7 +46,7 @@ jobs:
       fail-fast: false
       matrix:
         compiler: ${{ fromJSON(needs.commits.outputs.revisions) }}
-    uses: go-wyvern/go2wasm-bench/.github/workflows/spx.yml@b067fe9c07e71be51bf2620d3f8f38075ec565cd
+    uses: go-wyvern/go2wasm-bench/.github/workflows/spx.yml@e67697124410255df076978c10be2436f0c0e93d
     with:
       compiler: ${{ matrix.compiler }}
-      revision: b067fe9c07e71be51bf2620d3f8f38075ec565cd
+      revision: e67697124410255df076978c10be2436f0c0e93d
