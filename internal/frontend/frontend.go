@@ -382,6 +382,8 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 	for _, f := range files {
 		hint = min(16384, hint+int(f.End()-f.Pos())/12)
 	}
+	// SSA uses the objects and their own scopes. Omit the optional
+	// AST node to scope index.
 	newInfo := func() *types.Info {
 		return &types.Info{
 			Types:        make(map[ast.Expr]types.TypeAndValue, hint),
@@ -389,8 +391,7 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 			Uses:         make(map[*ast.Ident]types.Object, hint/2),
 			Implicits:    make(map[ast.Node]types.Object),
 			Instances:    make(map[*ast.Ident]types.Instance),
-			Scopes:       make(map[ast.Node]*types.Scope),
-			Selections:   make(map[*ast.SelectorExpr]*types.Selection),
+			Selections:   make(map[*ast.SelectorExpr]*types.Selection, hint/8),
 			FileVersions: make(map[*ast.File]string),
 		}
 	}

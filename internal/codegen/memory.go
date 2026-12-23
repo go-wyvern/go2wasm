@@ -329,7 +329,7 @@ func (e *emitter) i32(n int) { e.integer(wasm.I32, int64(n)) }
 
 // Linear memory at zero is readable. Explicit checks preserve Go's nil traps.
 func (e *emitter) checkedPointer(v ssa.Value) error {
-	if e.checkedPointers[v] {
+	if e.firstChecked == v || e.checkedPointers[v] {
 		return e.load(v)
 	}
 	if err := e.load(v); err != nil {
@@ -346,6 +346,11 @@ func (e *emitter) checkedPointer(v ssa.Value) error {
 }
 
 func (e *emitter) noteCheckedPointer(v ssa.Value) {
+	// A block often checks only one pointer (usually its receiver).
+	if e.firstChecked == nil || e.firstChecked == v {
+		e.firstChecked = v
+		return
+	}
 	if e.checkedPointers == nil {
 		e.checkedPointers = make(map[ssa.Value]bool)
 	}

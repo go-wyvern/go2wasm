@@ -56,6 +56,8 @@ type LinkedGuests struct {
 	positions []*token.File
 	panicPkg  *types.Package
 	first     *importer
+	// Incomplete declarations can expand on a later direct import.
+	partial map[*types.Package]int
 }
 
 // PrepareLinkedGuests loads only the host's explicit shared roots and the
@@ -81,6 +83,24 @@ func PrepareLinkedGuests(paths, roots []string, load func(string) ([]byte, error
 		if g.first.prog.Package(pkg) == nil {
 			g.Roots = append(g.Roots, pkg)
 			g.first.register(dependency{pkg: pkg}, true)
+		}
+	}
+	// Every use of the prepared program imports all roots. Their
+	// referenced packages are already present in the export data, even
+	// when only a subset of a package's declarations has been decoded.
+	// Build the same SSA stubs as Build, without reading another export.
+	for _, pkg := range g.Roots {
+		for _, dep := range pkg.Imports() {
+			if dep.Path() == "runtime" || dep.Path() == EventPath || g.first.prog.Package(dep) != nil {
+				continue
+			}
+			g.first.register(dependency{pkg: dep}, true)
+			if !dep.Complete() {
+				if g.partial == nil {
+					g.partial = make(map[*types.Package]int)
+				}
+				g.partial[dep] = dep.Scope().Len()
+			}
 		}
 	}
 	return g, nil
@@ -113,7 +133,23 @@ func (g *LinkedGuests) complete(imports []string) error {
 	}
 	pkgs, err := ReadExportPackages(g.files, exports, g.checked)
 	if err != nil {
+		// A failed read may have modified a partial package.
+		g.first, g.partial = nil, nil
 		return err
+	}
+	// Re-register an expanded binary package before the first source
+	// package is created. CreatePackage replaces both SSA indexes. At
+	// this point there are no bodies or wrappers referring to the old
+	// stubs, and already decoded type declarations keep their identity.
+	for dep, size := range g.partial {
+		if dep.Complete() || dep.Scope().Len() != size {
+			g.first.register(dependency{pkg: dep}, true)
+			if dep.Complete() {
+				delete(g.partial, dep)
+			} else {
+				g.partial[dep] = dep.Scope().Len()
+			}
+		}
 	}
 	g.checked = pkgs
 	g.positions = g.positions[:0]
@@ -170,7 +206,7 @@ func (g *LinkedGuests) Build(files map[string][]byte) (*ssa.Package, error) {
 	if i == nil {
 		i = g.newProgram()
 	} else {
-		g.first = nil
+		g.first, g.partial = nil, nil
 	}
 	i.prog.Fset.AddExistingFiles(g.positions...)
 	// Export data lists every referenced package, including partial ones.

@@ -120,6 +120,7 @@ func (e *emitter) blocks(fn *ssa.Function) error {
 	}
 	for _, block := range fn.Blocks {
 		e.tracedPC = 0 // predecessors may arrive with different source PCs
+		e.firstChecked = nil
 		clear(e.checkedPointers)
 		if dispatch && !e.directLoop || block.Index != 0 {
 			e.Code.Op(wasm.End)

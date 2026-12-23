@@ -161,16 +161,25 @@ type savedLocal struct {
 // captured arguments and the emitter's defer/recover state. In particular,
 // avoid spilling every short-lived SSA temporary at every recursive call.
 func (e *emitter) savedLocals(fn *ssa.Function) []savedLocal {
-	var saved []savedLocal
+	saved := make([]savedLocal, 0, len(e.Params))
 	ephemeral := make([]bool, len(e.Params)+len(e.Locals))
 	for _, block := range fn.Blocks {
-		local := make(map[ssa.Instruction]bool)
+		// Most suspension-free spans are short. Search their SSA uses
+		// directly and build an index only when a span becomes long.
+		end := len(block.Instrs)
+		var local map[ssa.Instruction]bool
 		for i := len(block.Instrs) - 1; i >= 0; i-- {
 			ins := block.Instrs[i]
 			if v, ok := ins.(ssa.Value); ok && v.Referrers() != nil {
 				confined := true
 				for _, use := range *v.Referrers() {
-					if _, phi := use.(*ssa.Phi); phi || !local[use] {
+					if _, phi := use.(*ssa.Phi); phi || !withinRegion(block.Instrs, i+1, end, local, use) {
+						confined = false
+						break
+					}
+					// deadRoots pins the pointer through the enclosing call. Its
+					// conversion is the last explicit use, even across retries.
+					if c, ok := use.(*ssa.Convert); ok && c.Type().Underlying() == types.Typ[types.Uintptr] && isUnsafePointer(c.X.Type()) {
 						confined = false
 						break
 					}
@@ -186,16 +195,16 @@ func (e *emitter) savedLocals(fn *ssa.Function) []savedLocal {
 			}
 			_, drain := ins.(*ssa.RunDefers)
 			if e.canSuspend(ins) || drain {
-				clear(local)
-				continue
+				end = i
+				local = nil
+			} else if local != nil {
+				local[ins] = true
+			} else if end-i > 32 {
+				local = make(map[ssa.Instruction]bool, end-i)
+				for j := i; j < end; j++ {
+					local[block.Instrs[j]] = true
+				}
 			}
-			// deadRoots pins a pointer converted to uintptr through the
-			// enclosing call. Preserve its shadow root across retries even
-			// though the conversion is its last explicit SSA use.
-			if c, ok := ins.(*ssa.Convert); ok && c.Type().Underlying() == types.Typ[types.Uintptr] && isUnsafePointer(c.X.Type()) {
-				continue
-			}
-			local[ins] = true
 		}
 	}
 	for i, kind := range e.Params {

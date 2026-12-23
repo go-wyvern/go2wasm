@@ -30,6 +30,9 @@ type dispatchSet struct {
 	// all additionally includes host copies, represented by the selection
 	// on the exact embedded prefix used to compute the receiver adjustment.
 	local, all []*types.Selection
+	// Entries line up with all. A nil entry still needs its own selection.
+	sources []*sharedAncestor
+	runs    int
 }
 
 func (p *program) methodsFor(t types.Type) *dispatchSet {
@@ -60,7 +63,7 @@ type embeddedMethods struct {
 type promotion struct {
 	id        string
 	selection *types.Selection
-	copy      bool
+	source    *sharedAncestor
 }
 
 func (p *program) promotions(t types.Type) []promotion {
@@ -71,8 +74,7 @@ func (p *program) promotions(t types.Type) []promotion {
 		list[i] = promotion{id: sel.Obj().Id(), selection: sel}
 		if p.hasImportedAdapter(sel) {
 			if a := e.firstSharedAncestor(sel); a != nil {
-				a.prefix = true
-				list[i].copy = true
+				list[i].source = a
 			}
 		}
 	}
@@ -186,7 +188,16 @@ func (p *program) promotedMethods(key methodReceiver, set *dispatchSet) bool {
 				next = direct[0].Obj().Id()
 			}
 		}
-		if m.copy {
+		if m.source != nil {
+			if set.sources == nil {
+				set.sources = make([]*sharedAncestor, cap(all))
+			}
+			j := len(all)
+			set.sources[j] = m.source
+			// Count contiguous source ranges for reserving descriptor copies.
+			if j == 0 || set.sources[j-1] == nil || set.sources[j-1].records != m.source.records || set.sources[j-1].index+1 != m.source.index {
+				set.runs++
+			}
 			all = append(all, m.selection)
 			continue
 		}

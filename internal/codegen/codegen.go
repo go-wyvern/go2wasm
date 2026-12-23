@@ -752,13 +752,34 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 		// Discovery has already counted the methods that need guest
 		// descriptors. Reserve their fixed-size entries together to avoid
 		// moving the literal pool for each successive table.
-		entries := 0
+		entries, runs := 0, 0
 		for _, set := range p.interfaceMethodSets {
-			if len(set.local) < len(set.all) {
+			if set.runs != 0 {
 				entries += len(set.all)
+				runs += set.runs
 			}
 		}
-		m.Data = slices.Grow(m.Data, entries*16)
+		if runs > 0 {
+			// Both copy tables use five uint32 columns per run. Allocate
+			// directly: growing by appending a zero slice also allocates the
+			// temporary slice when this compiler runs on Wasm.
+			reserve := entries*16 + runs*20
+			if len(p.descriptorCopies) == 0 {
+				p.descriptorCopies = make([]descriptorCopy, 0, runs)
+			}
+			if p.wantMethods {
+				e := emitter{program: p}
+				reserve += entries*e.reflectMethodSize() + runs*20
+				if len(p.reflectionCopies) == 0 {
+					p.reflectionCopies = make([]reflectionCopy, 0, runs)
+				}
+			}
+			if cap(m.Data)-len(m.Data) < reserve {
+				data := make([]byte, len(m.Data), len(m.Data)+reserve)
+				copy(data, m.Data)
+				m.Data = data
+			}
+		}
 	}
 	m.Functions = slices.Grow(m.Functions, len(funcs)+len(p.resultCellOrder)+len(p.spawns))
 	for _, fn := range funcs {

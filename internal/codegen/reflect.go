@@ -293,7 +293,8 @@ func (e *emitter) reflectName(t types.Type, argument bool) string {
 }
 
 func (e *emitter) methodSignature(receiver types.Type, sig *types.Signature) *types.Signature {
-	params := []*types.Var{types.NewParam(0, nil, "", receiver)}
+	params := make([]*types.Var, 1, 1+sig.Params().Len())
+	params[0] = types.NewParam(0, nil, "", receiver)
 	for i := range sig.Params().Len() {
 		params = append(params, sig.Params().At(i))
 	}
@@ -525,7 +526,8 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 	} else if e.wantPointers {
 		child(base-e.reflectOffset(112), types.NewPointer(t))
 	}
-	methods := e.interfaceMethods(t)
+	set := e.methodsFor(t)
+	methods := set.all
 	// Reflected method records are immutable. Promoted method sets can be
 	// identical for many unrelated enclosing types. Share their complete arrays
 	// whenever every emitted field matches; signatures that include a concrete
@@ -537,6 +539,10 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 	// Record host methods as ranges while building the interning key. The
 	// destination is only known on an interning miss, after metaSlice.
 	var copies []reflectionCopy
+	if e.wantMethods && set.runs != 0 {
+		copies = make([]reflectionCopy, 0, set.runs)
+		methodKey.Grow(len(methods) + 16*set.runs)
+	}
 	var fullSignatures []*types.Signature
 	for i, sel := range methods {
 		if e.wantMethods {
@@ -545,7 +551,11 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 				// An adjusted host record already supplies the descriptor,
 				// reflection signatures and both invoke handles.
 				info, index := 0, 0
-				if a := e.ancestorSelections[sel]; a != nil && a.prefix && a.path != 0 {
+				var a *sharedAncestor
+				if set.sources != nil {
+					a = set.sources[i]
+				}
+				if a != nil && a.path != 0 {
 					info, index = a.records.metadata.Info, a.index
 				} else if e.hasImportedAdapter(sel) {
 					ancestor := e.firstSharedAncestor(sel)
@@ -570,11 +580,15 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 						}
 					}
 					copies = append(copies, reflectionCopy{sourceInfo: info, sourceIndex: index, index: i, count: 1})
-					methodKey.WriteString("@host:")
-					methodKey.WriteString(strconv.Itoa(info))
-					methodKey.WriteByte('/')
-					methodKey.WriteString(strconv.Itoa(index))
-					methodKey.WriteByte(';')
+					if a != nil && a.key != "" {
+						methodKey.WriteString(a.key)
+					} else {
+						key := "@host:" + strconv.Itoa(info) + "/" + strconv.Itoa(index) + ";"
+						if a != nil {
+							a.key = key
+						}
+						methodKey.WriteString(key)
+					}
 					continue
 				}
 			}
@@ -591,13 +605,13 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 				}
 			}
 			if fullSignatures == nil {
-				fullSignatures = make([]*types.Signature, len(methods))
+				fullSignatures = make([]*types.Signature, 0, len(set.local))
 			}
-			fullSignatures[i] = full
+			fullSignatures = append(fullSignatures, full)
 		}
 		methodKey.method(sel.Obj().(*types.Func))
 		if e.wantMethods {
-			methodKey.typ(fullSignatures[i])
+			methodKey.typ(fullSignatures[len(fullSignatures)-1])
 		}
 		methodKey.WriteByte(';')
 	}
@@ -650,7 +664,8 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 			e.canonicalTypeKey(bound, boundRecord)
 		}
 		e.metaRef(pos-e.reflectMethodOffset(32), boundRecord.info)
-		child(pos-e.reflectMethodOffset(24), fullSignatures[i])
+		child(pos-e.reflectMethodOffset(24), fullSignatures[0])
+		fullSignatures = fullSignatures[1:]
 		if !e.guest && len(e.sharedPaths) != 0 && kind != reflect.Interface {
 			// Future guests use this receiver-independent record for promoted
 			// methods, materializing their apparent receiver type on demand.

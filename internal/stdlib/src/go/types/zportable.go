@@ -353,6 +353,15 @@ func (a *Array) String() string            { return TypeString(a, nil) }
 
 // assignments.go
 func (check *Checker) assignment(x *operand, T Type, context string) {
+	check.assignOperand(x, T, context, nil)
+}
+func (check *Checker) assignmentContext(context string, fun ast.Expr) string {
+	if fun != nil {
+		return check.sprintf("argument to %s", fun)
+	}
+	return context
+}
+func (check *Checker) assignOperand(x *operand, T Type, context string, fun ast.Expr) {
 	check.singleValue(x)
 
 	switch x.mode {
@@ -365,7 +374,7 @@ func (check *Checker) assignment(x *operand, T Type, context string) {
 
 	default:
 
-		check.errorf(x, IncompatibleAssign, "cannot assign %s to %s in %s", x, T, context)
+		check.errorf(x, IncompatibleAssign, "cannot assign %s to %s in %s", x, T, check.assignmentContext(context, fun))
 		x.mode = invalid
 		return
 	}
@@ -376,7 +385,7 @@ func (check *Checker) assignment(x *operand, T Type, context string) {
 		if isTypes2 {
 			if x.isNil() {
 				if T == nil {
-					check.errorf(x, UntypedNilUse, "use of untyped nil in %s", context)
+					check.errorf(x, UntypedNilUse, "use of untyped nil in %s", check.assignmentContext(context, fun))
 					x.mode = invalid
 					return
 				}
@@ -386,7 +395,7 @@ func (check *Checker) assignment(x *operand, T Type, context string) {
 		} else {
 			if T == nil || isNonTypeParamInterface(T) {
 				if T == nil && x.typ == Typ[UntypedNil] {
-					check.errorf(x, UntypedNilUse, "use of untyped nil in %s", context)
+					check.errorf(x, UntypedNilUse, "use of untyped nil in %s", check.assignmentContext(context, fun))
 					x.mode = invalid
 					return
 				}
@@ -395,7 +404,7 @@ func (check *Checker) assignment(x *operand, T Type, context string) {
 		}
 		newType, val, code := check.implicitTypeAndValue(x, target)
 		if code != 0 {
-			msg := check.sprintf("cannot use %s as %s value in %s", x, target, context)
+			msg := check.sprintf("cannot use %s as %s value in %s", x, target, check.assignmentContext(context, fun))
 			switch code {
 			case TruncatedFloat:
 				msg += " (truncated)"
@@ -419,7 +428,7 @@ func (check *Checker) assignment(x *operand, T Type, context string) {
 	}
 
 	if sig, _ := x.typ.Underlying().(*Signature); sig != nil && sig.TypeParams().Len() > 0 {
-		check.errorf(x, WrongTypeArgCount, "cannot use generic function %s without instantiation in %s", x, context)
+		check.errorf(x, WrongTypeArgCount, "cannot use generic function %s without instantiation in %s", x, check.assignmentContext(context, fun))
 		x.mode = invalid
 		return
 	}
@@ -431,9 +440,9 @@ func (check *Checker) assignment(x *operand, T Type, context string) {
 	cause := ""
 	if ok, code := x.assignableTo(check, T, &cause); !ok {
 		if cause != "" {
-			check.errorf(x, code, "cannot use %s as %s value in %s: %s", x, T, context, cause)
+			check.errorf(x, code, "cannot use %s as %s value in %s: %s", x, T, check.assignmentContext(context, fun), cause)
 		} else {
-			check.errorf(x, code, "cannot use %s as %s value in %s", x, T, context)
+			check.errorf(x, code, "cannot use %s as %s value in %s", x, T, check.assignmentContext(context, fun))
 		}
 		x.mode = invalid
 	}
@@ -2014,6 +2023,18 @@ func (check *Checker) callExpr(x *operand, call *ast.CallExpr) exprKind {
 	} else {
 		check.exprOrType(x, call.Fun, true)
 	}
+	if ix == nil && x.mode != invalid && x.mode != typexpr && x.mode != builtin {
+		if sig, ok := x.typ.(*Signature); ok && sig.TypeParams().Len() == 0 {
+			if len(call.Args) != 0 || sig.params.Len() != 0 || hasDots(call) {
+				args, atargs := check.genericExprList(call.Args)
+				sig = check.arguments(call, sig, nil, nil, args, atargs)
+			}
+			return check.callResult(x, call, sig, x.mode == cgofunc)
+		}
+	}
+	return check.otherCall(x, call, ix)
+}
+func (check *Checker) otherCall(x *operand, call *ast.CallExpr, ix *indexedExpr) exprKind {
 
 	switch x.mode {
 	case invalid:
@@ -2125,6 +2146,9 @@ func (check *Checker) callExpr(x *operand, call *ast.CallExpr) exprKind {
 		check.recordTypeAndValue(call.Fun, value, sig, nil)
 	}
 
+	return check.callResult(x, call, sig, cgocall)
+}
+func (check *Checker) callResult(x *operand, call *ast.CallExpr, sig *Signature, cgocall bool) exprKind {
 	switch sig.results.Len() {
 	case 0:
 		x.mode = novalue
@@ -2218,7 +2242,7 @@ func (check *Checker) genericExprList(elist []ast.Expr) (resList []*operand, tar
 	} else if n > 1 {
 
 		resList = make([]*operand, n)
-		targsList = make([][]Type, n)
+
 		for i, e := range elist {
 			var x operand
 			if ix := unpackIndexedExpr(e); ix != nil && check.indexExpr(&x, ix) {
@@ -2226,6 +2250,9 @@ func (check *Checker) genericExprList(elist []ast.Expr) (resList []*operand, tar
 				targs := check.funcInst(nil, x.Pos(), &x, ix, infer)
 				if targs != nil {
 
+					if targsList == nil {
+						targsList = make([][]Type, n)
+					}
 					targsList[i] = targs
 
 					x.expr = ix.orig
@@ -2264,12 +2291,15 @@ func (check *Checker) arguments(call *ast.CallExpr, sig *Signature, targs []Type
 
 			if nargs >= npars-1 {
 
-				vars := make([]*Var, npars-1)
+				vars := make([]*Var, npars-1, nargs)
 				copy(vars, sig.params.vars)
 				last := sig.params.vars[npars-1]
 				typ := last.typ.(*Slice).elem
-				for len(vars) < nargs {
-					vars = append(vars, NewParam(last.pos, last.pkg, last.name, typ))
+				if len(vars) < nargs {
+					param := NewParam(last.pos, last.pkg, last.name, typ)
+					for len(vars) < nargs {
+						vars = append(vars, param)
+					}
 				}
 				sigParams = NewTuple(vars...)
 				adjusted = true
@@ -2397,9 +2427,9 @@ func (check *Checker) arguments(call *ast.CallExpr, sig *Signature, targs []Type
 	}
 
 	if len(args) > 0 {
-		context := check.sprintf("argument to %s", call.Fun)
+
 		for i, a := range args {
-			check.assignment(a, sigParams.vars[i].typ, context)
+			check.assignOperand(a, sigParams.vars[i].typ, "", call.Fun)
 		}
 	}
 
@@ -2808,6 +2838,8 @@ type actionDesc struct {
 	args   []any
 }
 type Checker struct {
+	promoted *methodProof
+
 	conf *Config
 	ctxt *Context
 	fset *token.FileSet
@@ -2932,6 +2964,7 @@ func NewChecker(conf *Config, fset *token.FileSet, pkg *Package, info *Info) *Ch
 	}
 }
 func (check *Checker) initFiles(files []*ast.File) {
+	check.promoted = nil
 
 	check.files = nil
 	check.imports = nil
@@ -7967,7 +8000,7 @@ func (check *Checker) implements(V, T Type, constraint bool, cause *string) bool
 		return false
 	}
 
-	if !check.hasAllMethods(V, T, true, Identical, cause) {
+	if !check.implementsMethods(V, T, Ti, constraint, cause) {
 		if cause != nil {
 			*cause = check.sprintf("%s does not %s %s %s", V, verb, T, *cause)
 		}
@@ -9064,6 +9097,9 @@ func MissingMethod(V Type, T *Interface, static bool) (method *Func, wrongType b
 }
 func (check *Checker) missingMethod(V, T Type, static bool, equivalent func(x, y Type) bool, cause *string) (method *Func, wrongType bool) {
 	methods := T.Underlying().(*Interface).typeSet().methods
+	return check.missingMethodList(V, T, static, equivalent, cause, methods, nil)
+}
+func (check *Checker) missingMethodList(V, T Type, static bool, equivalent func(x, y Type) bool, cause *string, methods []*Func, proof *methodProof) (method *Func, wrongType bool) {
 	if len(methods) == 0 {
 		return nil, false
 	}
@@ -9104,6 +9140,9 @@ func (check *Checker) missingMethod(V, T Type, static bool, equivalent func(x, y
 	} else {
 		for _, m = range methods {
 			obj, index, indirect := lookupFieldOrMethodImpl(V, false, m.pkg, m.name, false)
+			if proof != nil {
+				proof.record(m, obj, index, check.pkg)
+			}
 
 			if obj == nil {
 				switch {

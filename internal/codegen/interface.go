@@ -599,9 +599,20 @@ func (e *emitter) writeDescriptor(t types.Type, kind byte, methods []*types.Sele
 	get()
 	e.i32(len(methods))
 	e.Code.Mem(wasm.I32Store, 2, 12)
+	var sources []*sharedAncestor
+	if len(bases) != 0 && bases[0] < 0 && len(methods) != 0 {
+		sources = e.methodsFor(t).sources
+	}
 	for i, sel := range methods {
 		if len(bases) != 0 && bases[0] < 0 {
-			if ancestor := e.firstSharedAncestor(sel); ancestor != nil {
+			var ancestor *sharedAncestor
+			if sources != nil {
+				ancestor = sources[i]
+			}
+			if ancestor == nil {
+				ancestor = e.firstSharedAncestor(sel)
+			}
+			if ancestor != nil {
 				path, err := e.receiverAdjustment(sel, ancestor)
 				if err != nil {
 					return err

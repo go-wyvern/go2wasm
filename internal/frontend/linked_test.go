@@ -97,3 +97,42 @@ func TestLinkedRuntimeDeclarations(t *testing.T) {
 		}
 	}
 }
+
+func TestPreparedPartialSSA(t *testing.T) {
+	const a, b = "example.org/a", "example.org/b"
+	data := exportedGraph(t)
+	for _, direct := range []bool{false, true} {
+		var loaded []string
+		g, err := PrepareLinkedGuests([]string{a, b}, []string{a}, func(path string) ([]byte, error) {
+			loaded = append(loaded, path)
+			return data[path], nil
+		}, abi.Model{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		prepared := g.first.prog.ImportedPackage(b)
+		original := g.first.prog.ImportedPackage(a)
+		if prepared == nil || prepared.Pkg.Complete() || !slices.Equal(loaded, []string{a}) {
+			t.Fatal("expected only the root's partial dependency")
+		}
+		src := `package p; import "example.org/a"; func Read()int32{return a.Current.Read()}`
+		if direct {
+			src = `package p; import("example.org/a";"example.org/b");func Read()int32{return a.Current.Read()+b.New().Read()}`
+		}
+		root, err := g.Build(source(src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if root.Prog.ImportedPackage(a) != original {
+			t.Fatal("rebuilt an unchanged root")
+		}
+		dep := root.Prog.ImportedPackage(b)
+		if direct {
+			if dep == prepared || dep.Func("New") == nil || !slices.Equal(loaded, []string{a, b}) {
+				t.Fatal("used a stale SSA dependency")
+			}
+		} else if dep != prepared {
+			t.Fatal("rebuilt a stable SSA dependency")
+		}
+	}
+}

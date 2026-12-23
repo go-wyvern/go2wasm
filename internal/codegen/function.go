@@ -14,6 +14,7 @@ type emitter struct {
 	inlineCells     map[*ssa.Alloc]bool
 	inlineScalars   map[ssa.Value]bool
 	directLoop      bool
+	firstChecked    ssa.Value
 	checkedPointers map[ssa.Value]bool
 	registerCells   map[*ssa.Alloc]bool
 	frameCells      map[*ssa.Alloc]int
@@ -105,6 +106,18 @@ func (e *emitter) function(fn *ssa.Function) error {
 	for _, block := range fn.Blocks {
 		for i := 0; i < len(block.Instrs); i++ {
 			inst := block.Instrs[i]
+			// Piggyback on the local assignment pass. Folded constant tables
+			// contain no calls and may otherwise dominate the unwind scan.
+			if !e.needsRecover && e.panicFn != nil {
+				if call, ok := inst.(ssa.CallInstruction); ok {
+					c := call.Common()
+					if b, ok := c.Value.(*ssa.Builtin); ok && b.Name() == "recover" {
+						e.needsRecover = true
+					} else if target := c.StaticCallee(); target != nil && target.Pkg != nil && target.Pkg.Pkg.Path() == "reflect" && target.Name() == "relayRecover" {
+						e.needsRecover = true
+					}
+				}
+			}
 			if x, ok := inst.(*ssa.Convert); ok && e.borrowBytes(x, block.Instrs[i+1:]) {
 				if e.byteViews == nil {
 					e.byteViews = make(map[*ssa.Convert]bool)
