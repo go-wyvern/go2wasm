@@ -12,7 +12,7 @@
   <header>
     <nav>
       <a class="brand" href="https://go-wyvern.github.io/go2wasm/"><img width="34" height="34" src="mark.svg" alt="">go2wasm</a>
-      <a id="docs" href="https://go-wyvern.github.io/go2wasm/architecture.html" data-zh="架构文档">Docs</a>
+      <a id="docs" href="https://go-wyvern.github.io/go2wasm/document.html" data-zh="文档">Docs</a>
       <a id="language" href="?lang=zh" lang="zh-CN">简体中文</a>
       <a href="https://github.com/go-wyvern/go2wasm" aria-label="GitHub"><svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M12 .6a11.7 11.7 0 0 0-3.7 22.8c.6.1.8-.2.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.4-1.3-1.7-1.3-1.7-1.1-.8.1-.8.1-.8 1.1.1 1.8 1.2 1.8 1.2 1 1.9 2.7 1.3 3.4 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.4-2.3 1.2-3.2-.2-.4-.6-1.6.1-3.2 0 0 1-.3 3.3 1.2a11.4 11.4 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.7 1.6.3 2.8.1 3.2.8.9 1.2 1.9 1.2 3.2 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.2v3.3c0 .4.2.7.8.6A11.7 11.7 0 0 0 12 .6Z"/></svg></a>
     </nav>
@@ -20,8 +20,8 @@
   <main>
     <div class="heading">
       <div>
-        <h1 data-zh="Go 在线编辑器">Go playground</h1>
-        <p data-zh="在浏览器中编译 Go 源码，或直接运行已有的 Wasm。">Compile Go in your browser or run a saved Wasm module.</p>
+        <h1 data-zh="Go 在线编辑器">Go Playground</h1>
+        <p data-zh="导入标准库，编写 main 或导出函数，在浏览器中编译为 Wasm 并运行。">Import standard packages, write a function and run the compiled Wasm in your browser.</p>
       </div>
       <div class="controls">
         <input id="files" type="file" accept=".go,.wasm" multiple hidden>
@@ -35,6 +35,7 @@
           <div id="names"></div>
           <select id="examples" aria-label="Examples">
             <option value="" disabled selected data-zh="示例">Examples</option>
+            <option value="main" data-zh="标准库与 main">Go main</option>
             <option value="squares" data-zh="平方和">Sum of squares</option>
             <option value="fib" data-zh="斐波那契数列">Fibonacci</option>
             <option value="counter" data-zh="闭包计数器">Closure counter</option>
@@ -61,13 +62,13 @@
       </section>
       <aside>
         <form id="execute">
-          <label for="entry" data-zh="导出函数">Exported function</label>
+          <label for="entry" data-zh="入口函数">Entry function</label>
           <input id="entry" required spellcheck="false" autocomplete="off">
           <label for="args" data-zh="参数">Arguments</label>
           <input id="args" spellcheck="false" autocomplete="off" aria-describedby="hint">
           <small id="hint" data-zh="多个数字用逗号分隔。i64 写作 42n。">Separate numbers with commas. Use 42n for i64.</small>
           <div class="actions">
-            <button id="run" type="submit"><svg viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M5 3v18l16-9z"/></svg><span data-zh="运行">Run</span></button>
+            <button id="run" type="submit"><svg viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M5 3v18l16-9z"/></svg><span data-zh="编译并运行">Compile &amp; run</span></button>
             <button id="stop" type="button" disabled><svg viewBox="0 0 24 24"><rect fill="currentColor" stroke="none" x="5" y="5" width="14" height="14" rx="1"/></svg><span data-zh="停止">Stop</span></button>
           </div>
         </form>

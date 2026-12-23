@@ -1,6 +1,48 @@
-<section id="spx" aria-label="{{ page.title }}">
+<section id="arcade" class="wrap" aria-label="{{ page.title }}">
+  <div class="arcade-head">
+    <h1>{% if zh %}SPX 游戏厅{% else %}SPX arcade{% endif %}</h1>
+    <a class="bench-link" href="/go2wasm-bench/games.html?lang={% if zh %}zh{% else %}en{% endif %}">{% if zh %}游戏性能对比{% else %}Game benchmarks{% endif %} <svg class="icon ext" aria-hidden="true"><use href="#external"/></svg></a>
+  </div>
+  <p id="catalog-status" role="status">{% if zh %}正在加载游戏目录…{% else %}Loading game catalog…{% endif %}</p>
+  <div id="catalog" hidden>
+    <div class="showroom">
+      <section class="spotlight" aria-label="{% if zh %}精选游戏{% else %}Featured games{% endif %}">
+        <div id="feature" aria-live="polite"></div>
+        <div class="feature-steps">
+          <button id="prev-pick" aria-label="{% if zh %}上一款{% else %}Previous pick{% endif %}">‹</button>
+          <div id="picks"></div>
+          <button id="next-pick" aria-label="{% if zh %}下一款{% else %}Next pick{% endif %}">›</button>
+        </div>
+      </section>
+      <section class="leaderboard">
+        <div class="board-heading">
+          <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v5a6 6 0 0 1-12 0ZM6 6H2q0 6 5 6m11-6h4q0 6-5 6m-5 3v5m-4 0h8"/></svg>{% if zh %}排行榜{% else %}Top five{% endif %}</h2>
+          <div class="board-modes">
+            <button id="rank-fps" aria-pressed="false" disabled>{% if zh %}帧率{% else %}FPS{% endif %}</button>
+            <button id="rank-size" aria-pressed="true">{% if zh %}轻量{% else %}Size{% endif %}</button>
+          </div>
+        </div>
+        <ol id="chart"></ol>
+        <small id="chart-note"></small>
+      </section>
+    </div>
+    <div class="shelf-head">
+      <h2>{% if zh %}全部游戏{% else %}All games{% endif %} <span id="count" role="status"></span></h2>
+      <label class="game-search">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+        <input id="find" type="search" aria-label="{% if zh %}搜索游戏{% else %}Search games{% endif %}" placeholder="{% if zh %}搜索游戏名或 ID{% else %}Search by name or ID{% endif %}">
+      </label>
+    </div>
+    <div id="genres" aria-label="{% if zh %}游戏分类{% else %}Categories{% endif %}" role="group"></div>
+    <div id="cards"></div>
+    <p id="no-games" hidden>{% if zh %}没有匹配的游戏。{% else %}No matching games.{% endif %} <button id="clear-search">{% if zh %}清除筛选{% else %}Clear filters{% endif %}</button></p>
+    <p class="credits">{% if zh %}封面来自各项目的实际运行画面。游戏及素材归原作者所有，试玩页可查看原项目。{% else %}Covers show the games running in SPX. Games and artwork belong to their creators. Each player links to the original project.{% endif %}</p>
+  </div>
+</section>
+<section id="spx" aria-label="{{ page.title }}" hidden>
+  <div class="wrap"><a class="back-to-games" href="{{ home }}showcase.html">← {% if zh %}返回游戏厅{% else %}All games{% endif %}</a></div>
   <p id="player-status" class="wrap" role="status">
-    <span>{% if zh %}正在加载游戏…{% else %}Loading games…{% endif %}</span>
+    <span>{% if zh %}正在加载游戏…{% else %}Loading game…{% endif %}</span>
     <a class="next" href="/go2wasm-bench/play/?lang={% if zh %}zh{% else %}en{% endif %}">{% if zh %}直接打开播放器{% else %}Open player{% endif %} ↗</a>
   </p>
   <iframe id="spx-player" title="{{ page.title }}" allow="fullscreen; autoplay; gamepad" allowfullscreen></iframe>

@@ -23,6 +23,11 @@ const server = createServer(async (req, res) => {
     res.setHeader('Content-Type', 'text/html')
     return res.end('<!doctype html><title>Browser SDK test</title>')
   }
+  if (path === '/index.html' || path === '/play.css' || path === '/mark.svg') {
+    const type = {'/index.html':'text/html', '/play.css':'text/css', '/mark.svg':'image/svg+xml'}
+    res.setHeader('Content-Type', type[path])
+    return res.end(await readFile(join(dist, path)))
+  }
   const binary = path === '/saved.wasm' ? saved : path === '/bridge.wasm' ? savedJS : undefined
   if (binary) {
     res.setHeader('Content-Type', 'application/wasm')
@@ -598,6 +603,21 @@ func main() {}` } })
   assert.ok(requests.includes('/saved.wasm'))
   assert.deepEqual(requests.filter(p => /compiler|wasm_exec/.test(p)), [])
   console.log('Browser SDK passed. Cold requests:', requests.join(' '))
+
+  // The Demos page embeds this same editor with the main program selected.
+  const editor = await browser.newPage()
+  await editor.goto(url + 'index.html?example=main')
+  assert.equal(await editor.inputValue('#entry'), 'main')
+  assert.equal(await editor.inputValue('#args'), '')
+  await editor.click('#run')
+  await editor.waitForSelector('#status[data-state=done]')
+  assert.equal((await editor.textContent('#console')).trim(), 'Hello, GO!')
+  await editor.selectOption('#examples', 'squares')
+  await editor.press('#source', 'Control+Enter')
+  await editor.waitForSelector('#status[data-state=done]')
+  assert.equal(await editor.textContent('#result'), '385')
+  await workers(editor)
+  console.log('Playground main and exported function passed.')
 } finally {
   clearTimeout(deadline)
   await browser.close()

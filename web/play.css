@@ -98,3 +98,14 @@ footer { padding: 18px 0 34px; font-size: 13px; color: var(--muted) }
   form, .output { padding: 18px }
   footer { align-items: start }
 }
+
+/* The documentation site supplies the navigation for the embedded editor. */
+.embedded { background: white; --blue: #214ff1 }
+.embedded header { display: none }
+.embedded main { width: min(1152px, 88%) }
+.embedded .heading { padding-top: 28px }
+.embedded #editor { min-height: 470px }
+@media (max-width: 810px) {
+  .embedded main { width: 92% }
+  .embedded #editor { min-height: 375px }
+}

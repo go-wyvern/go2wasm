@@ -1,3 +1,124 @@
-#spx-player {display:block;width:100%;height:830px;border:0}
+.demo-nav {border-bottom:1px solid var(--line);background:var(--wash)}
+.demo-nav .wrap,.demo-nav a,.arcade-head,.bench-link,.board-heading,.shelf-head,.game-search,.feature-steps,#genres,#picks,.leaderboard h2 {display:flex;align-items:center}
+.demo-nav .wrap {justify-content:center;gap:36px}
+.demo-nav a {color:var(--text);height:54px;font-weight:600;font-size:15px;gap:8px;border-bottom:2px solid transparent}
+.demo-nav a:hover,.demo-nav a[aria-current] {color:var(--blue);border-color:var(--blue)}
+#go-editor,#spx-player {display:block;width:100%;height:830px;border:0}
 #player-status {padding-top:2rem}
 #player-status .next {display:inline-flex;margin-left:1rem}
+.back-to-games {display:inline-block;margin-top:20px;color:var(--blue);font-weight:550}
+#arcade {padding-block:30px 60px}
+.arcade-head,.board-heading,.shelf-head {justify-content:space-between;gap:14px}
+.arcade-head {margin-bottom:22px}
+.arcade-head h1 {font-size:clamp(30px,3.3vw,43px);line-height:1.2;letter-spacing:-.04em}
+.bench-link {color:var(--blue);font-size:15px;font-weight:550;gap:6px}
+.showroom {display:grid;grid-template-columns:minmax(0,2fr) minmax(336px,1fr);gap:22px}
+.spotlight {position:relative;isolation:isolate;overflow:hidden;border-radius:20px;background:#101c3c;color:white}
+#feature,.hero-link {height:100%}
+.hero-link {display:flex;align-items:center;padding:34px 0 82px 5%;position:relative}
+.hero-link img {position:absolute;top:0;right:0;width:72%;height:100%;object-fit:cover;object-position:60% center;z-index:-2}
+.hero-link::before {content:"";position:absolute;inset:0;background:linear-gradient(90deg,#101c3c 28%,#101c3cdd 39%,#101c3c00 68%);z-index:-1}
+.hero-link:hover {color:white}
+.hero-link:focus-visible {outline-offset:-5px}
+.feature-info {width:45%;max-width:320px}
+.pick-label {font-weight:650;letter-spacing:.13em;text-transform:uppercase;color:#abcbff;font-size:12px}
+.pick-label::before {content:"";display:inline-block;width:20px;height:2px;background:#7eb2ff;vertical-align:middle;margin-right:10px}
+.feature-info h2 {font-size:clamp(28px,3.1vw,44px);line-height:1.1;letter-spacing:-.035em;margin:12px 0;overflow-wrap:anywhere}
+.feature-info p {font-size:15px;color:#e0e9fd;line-height:1.55;text-shadow:0 1px 4px #101c3c;text-wrap:balance;max-width:225px}
+.feature-info .btn {display:inline-flex;margin-top:22px;height:44px;padding-inline:22px;background:var(--blue);color:white}
+.feature-info .btn::before,.caption::after {content:"";border:6px solid transparent;border-left:10px solid currentColor;border-right:0}
+.feature-info .btn::before {margin-right:3px}
+.hero-link:hover .btn {background:#386aff}
+.feature-steps {position:absolute;bottom:24px;left:5%;gap:13px}
+.feature-steps>button {font:24px/1 Arial;color:white;border:1px solid #ffffff55;height:32px;width:32px;border-radius:50%;padding:0 0 3px}
+.feature-steps>button:hover {background:#ffffff30}
+#picks button {padding:12px 4px}
+#picks button::after {content:"";display:block;width:6px;height:6px;border-radius:10px;background:#92a5ca}
+#picks button[aria-pressed=true]::after {width:21px;background:white}
+.leaderboard {border:1px solid var(--line);border-radius:20px;padding:20px 22px 16px}
+.leaderboard h2 {font-size:21px;gap:8px;letter-spacing:-.03em}
+.leaderboard .icon {color:var(--blue)}
+.board-modes {display:flex;background:#f1f4fb;border-radius:9px;padding:3px}
+.board-modes button {border-radius:7px;padding:3px 12px;color:var(--text);font-size:13px;font-weight:600}
+.board-modes [aria-pressed=true] {box-shadow:0 1px 4px #152b611c;color:var(--blue);background:white}
+.board-modes button:disabled {opacity:.45;cursor:default}
+#chart {list-style:none;padding:0;margin:10px 0}
+#chart li+li {border-top:1px solid #eef2fa}
+.rank-row {display:grid;grid-template-columns:18px 48px 1fr auto;align-items:center;gap:10px;padding-block:10px}
+.rank-row b {color:#8191ac;font-style:italic;font-size:17px;text-align:center}
+#chart li:nth-child(1) b {color:#de8315}
+#chart li:nth-child(2) b {color:#5575ab}
+#chart li:nth-child(3) b {color:#bc704a}
+.rank-row img {width:48px;height:36px;border-radius:6px;object-fit:cover}
+.rank-row span {font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rank-row strong {font:600 12px var(--mono);color:var(--blue)}
+#chart-note,.credits {font-size:13px;color:var(--text)}
+.shelf-head {margin:36px 0 16px}
+.shelf-head h2 {letter-spacing:-.03em;font-size:27px;line-height:1.25}
+#count {vertical-align:middle;font:600 14px var(--mono);color:var(--text);background:#f0f4fc;border-radius:7px;padding:4px 9px;margin-left:4px}
+.game-search {gap:9px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;width:min(265px,100%);color:var(--text)}
+.game-search:focus-within {border-color:var(--blue);box-shadow:0 0 0 3px #214ff114}
+.game-search input {border:none;outline:none;min-width:0;width:100%;color:var(--ink);font-family:inherit;font-size:14px;line-height:1.6;background:transparent}
+#genres {gap:8px;flex-wrap:wrap;margin-bottom:22px}
+#genres button {font-size:14px;padding:6px 15px;border:1px solid var(--line);border-radius:30px;color:var(--text);font-weight:550}
+#genres button:hover {border-color:var(--blue);color:var(--blue)}
+#genres button[aria-pressed=true] {background:var(--blue);border-color:var(--blue);color:white}
+#cards {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:24px 18px}
+.game-card {border:1px solid var(--line);border-radius:14px;overflow:hidden;background:white;transition:box-shadow .18s,border-color .18s}
+.game-card:hover {box-shadow:0 8px 24px #28427318;border-color:#a9befb}
+.game-card img {width:100%;height:auto;aspect-ratio:4/3;display:block;object-fit:cover;background:var(--wash)}
+#arcade img.placeholder {object-fit:contain;background:var(--wash)}
+.caption {position:relative;padding:13px 33px 12px 14px}
+.caption h3 {font-size:16px;line-height:1.35;letter-spacing:-.02em;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.caption small {font-size:12px;color:var(--text)}
+.caption::after {position:absolute;right:15px;top:19px;color:var(--blue)}
+.credits {margin-top:28px}
+#no-games {text-align:center;padding:56px 0}
+#clear-search {font-weight:600;color:var(--blue)}
+@media(max-width:1140px){
+  #cards {grid-template-columns:repeat(4,minmax(0,1fr))}
+  .showroom {gap:16px}
+  .feature-info p {max-width:192px}
+  .leaderboard {padding:16px}
+  .rank-row {gap:8px;padding-block:8px}
+}
+@media(max-width:940px){
+  .showroom {grid-template-columns:1fr}
+  .hero-link {min-height:340px}
+  .feature-info h2 {font-size:37px}
+  #cards {grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:710px){
+  #arcade {padding-block:22px 35px}
+  .demo-nav .wrap {gap:24px}
+  .demo-nav a {font-size:14px;height:48px}
+  .arcade-head {margin-bottom:16px}
+  .bench-link {font-size:13px}
+  .hero-link {min-height:0;padding:0;display:block}
+  .hero-link img {position:static;width:100%;height:auto;display:block;aspect-ratio:4/3}
+  .hero-link::before {display:none}
+  .feature-info {width:100%;max-width:none;padding:16px 18px 18px}
+  .feature-info h2 {font-size:26px;margin:4px 0 8px}
+  .feature-info p {max-width:none;font-size:14px}
+  .feature-info .btn {margin-top:15px;height:40px;padding-inline:14px}
+  .feature-steps {bottom:22px;right:15px;left:auto;gap:7px}
+  .spotlight,.leaderboard {border-radius:15px}
+  .shelf-head {margin-top:24px;align-items:stretch;flex-direction:column}
+  .game-search {width:100%}
+  #cards {grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 10px}
+  #genres {gap:6px}
+  #genres button {padding:5px 11px;font-size:13px}
+  .caption {padding:10px}
+  .caption h3 {font-size:15px}
+  .caption small {font-size:11px}
+  .caption::after {display:none}
+}
+@media(max-width:390px){
+  .arcade-head h1 {font-size:25px}
+  .feature-steps>button {width:28px;height:28px}
+  .feature-steps {bottom:27px;right:12px;gap:4px}
+  #picks button {padding-inline:3px}
+  .board-modes button {padding-inline:8px}
+  .rank-row {grid-template-columns:14px 38px 1fr auto}
+  .rank-row img {width:38px;height:30px}
+}

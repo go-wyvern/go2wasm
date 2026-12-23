@@ -1,7 +1,15 @@
 import { run } from './go2wasm.js'
 
 const $ = id => document.getElementById(id)
-const zh = new URLSearchParams(location.search).get('lang') === 'zh'
+const params = new URLSearchParams(location.search)
+const zh = params.get('lang') === 'zh'
+if (params.get('embed') === '1' && window.frameElement?.id === 'go-editor') {
+  document.documentElement.classList.add('embedded')
+  const editor = window.frameElement
+  new ResizeObserver(() => {
+    editor.style.height = Math.ceil(document.body.getBoundingClientRect().height) + 'px'
+  }).observe(document.body)
+}
 const text = (en, cn) => zh ? cn : en
 if (zh) {
   document.documentElement.lang = 'zh-CN'
@@ -10,11 +18,27 @@ if (zh) {
   $('language').textContent = 'English'
   $('language').href = '?lang=en'
   $('language').lang = 'en'
-  $('docs').href = 'https://go-wyvern.github.io/go2wasm/zh-CN/architecture.html'
+  $('docs').href = 'https://go-wyvern.github.io/go2wasm/zh-CN/document.html'
   document.querySelector('.brand').href = 'https://go-wyvern.github.io/go2wasm/zh-CN/'
 }
 
 const samples = {
+  main: ['main', '', `package main
+
+import (
+    "fmt"
+    "strings"
+)
+
+func greet(s string) string {
+    s = strings.ToUpper(s)
+    return "Hello, " + s + "!"
+}
+
+func main() {
+    fmt.Println(greet("Go"))
+}
+`],
   squares: ['SumSquares', 10, `package calc
 
 // ${text('Add the squares of 1 through n.', '计算 1 到 n 的平方和。')}
@@ -77,6 +101,7 @@ function resetOutput() {
   $('compile-time').textContent = empty
   $('run-time').textContent = empty
   $('size').textContent = binary ? formatSize(binary.length) : empty
+  $('run').querySelector('span').textContent = binary ? text('Run','运行') : text('Compile & run','编译并运行')
   $('download').disabled = !binary
 }
 
@@ -217,6 +242,10 @@ $('files').onchange = async () => {
         }
         input[file.name] = await file.text()
       }
+      if (Object.values(input).some(code => /\bfunc\s+main\s*\(\s*\)/.test(code))) {
+        $('entry').value = 'main'
+        $('args').value = ''
+      }
       openProject(input, selected[0].name)
     }
   } catch (error) {
@@ -279,6 +308,7 @@ $('execute').onsubmit = async event => {
       }
     })
     binary = session.wasm
+    $('run').querySelector('span').textContent = text('Run', '运行')
     $('run-time').textContent = duration(performance.now() - running)
     $('size').textContent = formatSize(binary.length)
     $('result').textContent = session.result === undefined ? text('Done', '完成') : String(session.result)
@@ -293,9 +323,15 @@ $('execute').onsubmit = async event => {
   }
 }
 
-const initial = new URLSearchParams(location.search).get('example')
+source.addEventListener('keydown', event => {
+  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+    event.preventDefault()
+    if (!$('run').disabled) $('execute').requestSubmit()
+  }
+})
+const initial = params.get('example')
 example('squares')
-if (initial === 'wasm' || sourceExamples.has(initial)) {
+if (initial === 'wasm' || sourceExamples.has(initial) || Object.hasOwn(samples, initial)) {
   $('language').href += '&example=' + initial
   example(initial)
 }
