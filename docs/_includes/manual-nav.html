@@ -1,0 +1,27 @@
+<aside class="manual-side">
+  <button type="button" aria-expanded="false" aria-controls="manual-links">{% if zh %}文档目录{% else %}Browse documentation{% endif %}<span aria-hidden="true"></span></button>
+  <nav id="manual-links" aria-label="{% if zh %}文档目录{% else %}Documentation topics{% endif %}">
+    <a class="manual-home" href="{{ home }}document.html"{% if file == 'document.html' %} aria-current="page"{% endif %}>{% if zh %}首页{% else %}Home{% endif %}</a>
+    <h2>{% if zh %}快速入门{% else %}Get started{% endif %}</h2>
+    <a href="{{ home }}usage.html#quickstart">{% if zh %}运行第一个模块{% else %}Quickstart{% endif %}</a>
+    <a href="{{ home }}usage.html#cli">{% if zh %}使用命令行{% else %}Command line{% endif %}</a>
+    <a href="{{ home }}usage.html#sdk">{% if zh %}内嵌 Go SDK{% else %}Embed in Go{% endif %}</a>
+    <a href="{{ home }}usage.html#browser">{% if zh %}浏览器与 Worker{% else %}Browser SDK{% endif %}</a>
+    <h2>Host &amp; Guest</h2>
+    <a href="{{ home }}host-guest.html#link">{% if zh %}构建与运行{% else %}Build and run{% endif %}</a>
+    <a href="{{ home }}host-guest.html#packages">{% if zh %}共享 Go 包{% else %}Share Go packages{% endif %}</a>
+    <a href="{{ home }}host-guest.html#layout">{% if zh %}Wasm 模块布局{% else %}Wasm layout{% endif %}</a>
+    <a href="{{ home }}host-guest.html#lifetime">{% if zh %}加载和替换 Guest{% else %}Load and replace guests{% endif %}</a>
+    <a href="{{ home }}host-guest.html#events">{% if zh %}事件和回调{% else %}Events and callbacks{% endif %}</a>
+    <h2>{% if zh %}进阶阅读{% else %}Reference{% endif %}</h2>
+    {% for guide in site.data.guides %}
+      {% assign name = guide.slug | append: '.html' %}
+      {% if forloop.index > 2 %}
+        <a href="{{ home }}{{ name }}"{% if file == name %} aria-current="page"{% endif %}>{{ guide[page.lang].title }}</a>
+      {% endif %}
+    {% endfor %}
+    {% unless file == 'document.html' or file == 'usage.html' or file == 'host-guest.html' %}
+      <div class="toc" hidden><h2>{% if zh %}本页目录{% else %}On this page{% endif %}</h2><nav aria-label="{% if zh %}章节{% else %}Sections{% endif %}"></nav></div>
+    {% endunless %}
+  </nav>
+</aside>

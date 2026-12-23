@@ -1,25 +1,91 @@
-<div class="wrap doc-index">
-  <h1>{{ title }}</h1>
-  {% for guide in site.data.guides %}
-    {% assign label = guide[page.lang] %}
-    {% assign path = guide.slug | append: '.md' %}
-    {% if zh %}{% assign path = 'zh-CN/' | append: path %}{% endif %}
-    {% assign article = site.pages | where: 'path', path | first %}
-    {% assign url = home | append: guide.slug | append: '.html' %}
-    {% comment %}Use the same Kramdown heading IDs as the article, including Chinese text.{% endcomment %}
-    {% assign sections = article.content | markdownify | split: '<h2 id="' %}
-    <details>
-      <summary>
-        <strong>{{ label.title }}</strong>
-        <span>{{ label.description }}</span>
-      </summary>
-      <nav aria-label="{{ label.title }}">
-        <a class="read-guide" href="{{ url }}">{% if zh %}阅读全文{% else %}Read full guide{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
-        {% for section in sections offset:1 %}
-          {% assign heading = section | split: '</h2>' | first | split: '">' %}
-          <a href="{{ url }}#{{ heading.first }}">{{ heading.last | strip_html }}</a>
-        {% endfor %}
-      </nav>
-    </details>
-  {% endfor %}
-</div>
+<article class="manual-homepage">
+  <h1>{% if zh %}go2wasm 文档{% else %}go2wasm documentation{% endif %}</h1>
+  <section class="quick-panel">
+    <div>
+      <h2>{% if zh %}开发者快速入门{% else %}Developer quickstart{% endif %}</h2>
+      {% if zh %}
+        <p>go2wasm 是用纯 Go 编写的编译器、命令行工具和 SDK。它将 Go SSA 直接编译成 WebAssembly，同一份 Wasm 可以在 Go 应用和浏览器中运行。</p>
+        <p>用一个加法函数试试。切换示例，看看如何编译并调用 <code>Add(2, 3)</code>。</p>
+      {% else %}
+        <p>go2wasm is a pure Go compiler, CLI and SDK. It translates Go SSA directly to WebAssembly. Run the same Wasm bytes in a Go application or a browser.</p>
+        <p>Start with a small function. Choose an example to see how to compile and call <code>Add(2, 3)</code>.</p>
+      {% endif %}
+      <div class="manual-actions">
+        <a href="{{ home }}usage.html#quickstart">{% if zh %}开始使用{% else %}Get started{% endif %}</a>
+        <a href="{{ root }}play/{% if zh %}?lang=zh{% endif %}">{% if zh %}打开在线编辑器{% else %}Open playground{% endif %}<svg class="icon ext" aria-hidden="true"><use href="#external"/></svg></a>
+      </div>
+    </div>
+    <div class="example-window">
+      <div class="example-tools">
+        <label><select id="sample" aria-label="{% if zh %}示例类型{% else %}Example{% endif %}">
+          <option value="shell">{% if zh %}命令行{% else %}CLI{% endif %}</option>
+          <option value="sdk">Go SDK</option>
+          <option value="js">JavaScript</option>
+        </select></label>
+      </div>
+      <div id="shell" data-example>
+{% highlight bash %}go install github.com/go-wyvern/go2wasm/cmd/go2wasm@main
+export PATH="$(go env GOPATH)/bin:$PATH"
+cat > add.go <<'EOF'
+package calc
+func Add(a, b int32) int32 { return a + b }
+EOF
+
+go2wasm build -o add.wasm add.go
+go2wasm run -func Add add.wasm 2 3  # 5{% endhighlight %}
+      </div>
+      <div id="sdk" data-example hidden>
+{% highlight go %}package main
+
+import (
+    "context"
+    "fmt"
+    "github.com/go-wyvern/go2wasm"
+)
+
+func main() {
+    e := go2wasm.New()
+    src := "package calc\nfunc Add(a,b int32) int32 { return a+b }"
+    wasm, err := e.Compile("add.go", []byte(src))
+    if err != nil { panic(err) }
+    out, err := e.Call(context.Background(), wasm, "Add", 2, 3)
+    if err != nil { panic(err) }
+    fmt.Println(out[0]) // 5
+}{% endhighlight %}
+      </div>
+      <div id="js" data-example hidden>
+{% highlight js %}// https://go-wyvern.github.io/go2wasm/play/
+const { run } = await import('./go2wasm.js')
+const files = {
+  'add.go': 'package calc; func Add(a,b int32) int32 { return a+b }'
+}
+const session = await run({ files, entry: 'Add', args: [2, 3] })
+console.log(session.result) // 5
+session.stop(){% endhighlight %}
+      </div>
+    </div>
+  </section>
+  <div class="learn-heading">
+    <h2>{% if zh %}常用示例{% else %}Explore examples{% endif %}</h2>
+    <a href="{{ repo }}/tree/main/examples">{% if zh %}查看全部源码{% else %}All examples{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+  </div>
+  <div class="learn-cards">
+    <a href="{{ home }}usage.html#sdk"><svg class="icon" aria-hidden="true"><use href="#code"/></svg>
+      <h3>{% if zh %}在 Go 中嵌入编译器{% else %}Embed the compiler{% endif %}</h3>
+      <p>{% if zh %}将源码编译为字节，保存模块，换一组参数再调用同一个函数。{% else %}Compile source to bytes, save the module and call the same function with new arguments.{% endif %}</p>
+    </a>
+    <a href="{{ home }}host-guest.html#link"><svg class="icon" aria-hidden="true"><use href="#layers"/></svg>
+      <h3>{% if zh %}连接 Host 与 Guest{% else %}Link a host and guest{% endif %}</h3>
+      <p>{% if zh %}通过共享计数器，了解两个 Wasm 模块怎样访问同一对象并互相回调。{% else %}Follow a counter across two modules to see how a callback changes a shared Go object.{% endif %}</p>
+    </a>
+    <a href="{{ home }}host-guest.html#packages"><svg class="icon" aria-hidden="true"><use href="#cube"/></svg>
+      <h3>{% if zh %}共享依赖包{% else %}Share Go packages{% endif %}</h3>
+      <p>{% if zh %}用两次 <code>-share</code> 暴露两个包，Guest 通过原来的 Go 路径导入它们。{% else %}Expose two dependencies with <code>-share</code> and use their original import paths in a guest.{% endif %}</p>
+    </a>
+  </div>
+  <section class="more-reading">
+    <h2>{% if zh %}选择运行方式{% else %}Choose an execution model{% endif %}</h2>
+    <p>{% if zh %}独立模块随程序携带所需的运行时，适合一次性计算。多个脚本需要共用包状态、内存和回调时，把稳定的代码放在 Host，变化的逻辑编译为 Guest。编译器直接生成 Wasm，无需 LLVM、LLD、Binaryen 或 cgo。{% else %}A standalone module carries its own runtime and works well for an independent calculation. When scripts share state and callbacks, put the stable packages in a host and compile the changing logic as guests. The compiler emits Wasm directly without LLVM, LLD, Binaryen or cgo.{% endif %}</p>
+    <a href="{{ home }}architecture.html">{% if zh %}了解编译流程{% else %}Follow the compiler pipeline{% endif %} →</a>
+  </section>
+</article>

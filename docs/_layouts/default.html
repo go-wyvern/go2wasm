@@ -5,6 +5,7 @@
 {% assign file = page.name | replace: '.md', '.html' | remove: 'index.html' %}
 {% assign repo = 'https://github.com/' | append: site.repository %}
 {% if file == '' or file == 'showcase.html' or file == 'document.html' %}{% assign title = page.title %}{% else %}{% assign title = content | split: '</h1>' | first | strip_html | strip %}{% endif %}
+{% assign docs_page = true %}{% if file == '' or file == 'showcase.html' %}{% assign docs_page = false %}{% endif %}
 <!doctype html>
 <html lang="{{ page.lang }}">
 <head>
@@ -18,8 +19,12 @@
   <link rel="stylesheet" href="{{ root }}assets/site.css">
   {% if file == 'showcase.html' %}<link rel="stylesheet" href="{{ root }}assets/showcase.css">{% endif %}
   <script defer src="{{ root }}assets/site.js"></script>
+  {% if docs_page %}
+  <link rel="stylesheet" href="{{ root }}assets/document.css">
+  <script defer src="{{ root }}assets/document.js"></script>
+  {% endif %}
 </head>
-<body>
+<body{% if docs_page %} class="manual"{% endif %}>
   {% include icons.html %}
   <a href="#main" class="skip">{% if zh %}跳至正文{% else %}Skip to content{% endif %}</a>
   <header class="top">
@@ -37,16 +42,30 @@
         <button class="menu" aria-controls="nav" aria-expanded="false" aria-label="{% if zh %}菜单{% else %}Menu{% endif %}"><svg class="icon" aria-hidden="true"><use href="#menu"/></svg></button>
       </div>
     </div>
+    {% if docs_page %}
+    <nav class="manual-tabs" aria-label="{% if zh %}文档导航{% else %}Documentation{% endif %}">
+      <a href="{{ home }}document.html"{% if file == 'document.html' %} aria-current="page"{% endif %}>{% if zh %}概览{% else %}Overview{% endif %}</a>
+      {% for guide in site.data.guides %}
+        {% assign doc_name = guide.slug | append: '.html' %}
+        <a href="{{ home }}{{ doc_name }}"{% if file == doc_name %} aria-current="page"{% endif %}>{{ guide[page.lang].title | escape }}</a>
+      {% endfor %}
+    </nav>
+    {% endif %}
   </header>
   <main id="main">
   {% if file == '' %}
     {% include home.html %}
   {% elsif file == 'showcase.html' %}
     {% include showcase.html %}
-  {% elsif file == 'document.html' %}
-    {% include document.html %}
   {% else %}
-    {% include guide.html %}
+    <div class="manual-layout">
+      {% include manual-nav.html %}
+      {% if file == 'document.html' %}
+        {% include document.html %}
+      {% else %}
+        {% include guide.html %}
+      {% endif %}
+    </div>
   {% endif %}
   </main>
   <footer class="wrap footer">

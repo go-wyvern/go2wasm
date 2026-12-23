@@ -1,3 +1,17 @@
+- slug: usage
+  en:
+    title: Usage
+    description: Compile and run code with the CLI, Go SDK or JavaScript
+  zh-CN:
+    title: 使用指南
+    description: 通过命令行、Go SDK 和 JavaScript 编译运行
+- slug: host-guest
+  en:
+    title: Host & Guest
+    description: Share packages, link modules and load new code
+  zh-CN:
+    title: Host 与 Guest
+    description: 共享包、模块布局与动态加载
 - slug: use-cases
   en:
     title: Use cases
