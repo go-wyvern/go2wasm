@@ -696,6 +696,21 @@ if (t.wall|u.wall)&hasMonotonic==0 {
     }
     func (check *Checker) assignOperand(x *operand, T Type, context string, fun ast.Expr) {`)
 		patch("x, T, context, cause)", "x, T, check.assignmentContext(context,fun), cause)")
+		// A literal has no operands waiting for a final type. Its assignment
+		// already checked representability and computed the rounded value.
+		// Retain the full update on shifts, untyped results and type sets.
+		patch("if val != nil {\n\t\t\tx.val = val", `if val != nil {
+            if _,lit:=x.expr.(*ast.BasicLit); lit && x.mode==constant_ && newType!=x.typ && !isUntyped(newType) {
+                if old,ok:=check.untyped[x.expr]; ok && !old.isLhs && old.mode==constant_ {
+                    delete(check.untyped,x.expr)
+                    x.typ,x.val=newType,val
+                    check.recordTypeAndValue(x.expr,old.mode,newType,val)
+                    goto typed
+                }
+            }
+			x.val = val`)
+		patch("// x.typ is typed", "typed: // x.typ is typed")
+
 	case "go/types/call":
 		patch(`context := check.sprintf("argument to %s", call.Fun)`, "")
 		patch("check.assignment(a, sigParams.vars[i].typ, context)", `check.assignOperand(a, sigParams.vars[i].typ, "", call.Fun)`)
@@ -713,14 +728,42 @@ if (t.wall|u.wall)&hasMonotonic==0 {
       if sig,ok:=x.typ.(*Signature);ok && sig.TypeParams().Len()==0 {
         if len(call.Args)!=0 || sig.params.Len()!=0 || hasDots(call) {
           args, atargs:=check.genericExprList(call.Args)
-          sig=check.arguments(call,sig,nil,nil,args,atargs)
+          if !check.directArguments(call,sig,args,atargs) {
+            sig=check.arguments(call,sig,nil,nil,args,atargs)
+          }
         }
         return check.callResult(x,call,sig,x.mode==cgofunc)
       }
     }
     return check.otherCall(x,call,ix)
     }
+
+    // A non-generic call with ordinary arguments needs no inference tuple.
+    // Validate the complete shape before assigning any operand: fallback
+    // must see pristine values, including multi-results and partial instances.
+    func (check *Checker) directArguments(call *ast.CallExpr,sig *Signature,args []*operand,atargs [][]Type) bool {
+        if atargs!=nil || hasDots(call) {return false}
+        fixed:=sig.params.Len()
+        if sig.variadic {
+            fixed--
+            if len(args)<fixed {return false}
+        } else if len(args)!=fixed {return false}
+        for _,a:=range args {
+            if f,ok:=a.typ.(*Signature);ok && f.TypeParams().Len()!=0{return false}
+        }
+        for i,a:=range args {
+            var target Type
+            if i<fixed {target=sig.params.vars[i].typ} else {target=sig.params.vars[fixed].typ.(*Slice).elem}
+            check.assignOperand(a,target,"",call.Fun)
+        }
+        return true
+    }
+
     func (check *Checker) otherCall(x *operand, call *ast.CallExpr, ix *indexedExpr) exprKind {`)
+		// Only instantiate and infer on the generic or named function path.
+		patch("// ordinary function/method call", `return check.indirectCall(x,call,ix)
+        }
+        func (check *Checker) indirectCall(x *operand,call *ast.CallExpr,ix *indexedExpr) exprKind {`)
 		patch("// determine result", `return check.callResult(x,call,sig,cgocall)
     }
     func (check *Checker) callResult(x *operand,call *ast.CallExpr,sig *Signature,cgocall bool) exprKind {`)

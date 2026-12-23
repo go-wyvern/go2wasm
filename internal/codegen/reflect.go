@@ -90,7 +90,7 @@ func (e *emitter) metaRef(off, target int) {
 
 func (e *emitter) metaString(off int, s string) {
 	if len(s) > 0 {
-		e.metaRef(off, e.literal([]byte(s)))
+		e.metaRef(off, e.literalString(s))
 		e.metaWord(off-e.layout.LenOffset(), len(s))
 	}
 }

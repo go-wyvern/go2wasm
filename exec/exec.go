@@ -25,8 +25,9 @@ type Context struct {
 	load     func([]byte) (*Instance, error)
 }
 
-// Prepare loads shared declarations once. CompileFile and CompileFiles also call it
-// on demand. A context without a compiler can still load precompiled modules.
+// Prepare loads shared declarations and lets a browser compiler warm up
+// without user source. CompileFile and CompileFiles also call it on demand.
+// A context without a compiler can still load precompiled modules.
 func (c *Context) Prepare() error {
 	if c.build != nil {
 		return nil

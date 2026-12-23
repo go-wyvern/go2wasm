@@ -264,6 +264,8 @@ func (e *Engine) PrepareGuest(host []byte, imports ...string) (func(map[string][
 // PrepareGuests prepares a reusable compiler for guests of one host. It
 // parses and type checks the named dependencies and their transitive imports
 // once. Each call gets independent SSA and may import additional packages.
+// The running browser host also warms its own Wasm code once using an
+// isolated, import-free Go program. No user source participates in preparation.
 // Calls are serialized. Keep Engine.Packages immutable while using the compiler.
 func (e *Engine) PrepareGuests(host []byte, imports ...string) (func(map[string][]byte) ([]byte, error), error) {
 	if len(imports) == 0 && len(e.Packages) == 0 {

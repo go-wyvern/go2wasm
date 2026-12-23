@@ -13,13 +13,11 @@ import (
 // Faulting scalar/address operations cannot reach a later ordinary use; any
 // references needed by recovery have uses outside this uninterrupted region.
 func (e *emitter) elideTemporaryRoots(fn *ssa.Function) {
-	if e.intrinsics || len(e.roots) == 0 {
+	if e.intrinsics || e.roots.bytes == 0 {
 		return
 	}
-	aliases := make([]int, len(e.Params)+len(e.Locals))
-	for _, id := range e.locals {
-		aliases[id]++
-	}
+	// Local assignment gives each SSA definition its own register. Block
+	// sharing only runs after root elision and suspension analysis.
 	for _, block := range fn.Blocks {
 		// A value defined by a safe point belongs to the region after it.
 		// Most regions are short. Check their uses directly, indexing only
@@ -76,16 +74,16 @@ func (e *emitter) elideTemporaryRoots(fn *ssa.Function) {
 				}
 				if immediate {
 					for _, id := range ids {
-						delete(e.roots, id)
+						e.roots.remove(id)
 					}
 				}
 				continue
 			}
 			id, ok := e.locals[v]
-			if !ok || aliases[id] != 1 {
+			if !ok {
 				continue
 			}
-			if _, rooted := e.roots[id]; !rooted {
+			if !e.roots.has(id) {
 				continue
 			}
 			if _, result := e.resultRootSlots[id]; result {
@@ -107,17 +105,11 @@ func (e *emitter) elideTemporaryRoots(fn *ssa.Function) {
 				}
 			}
 			if confined {
-				delete(e.roots, id)
+				e.roots.remove(id)
 			}
 		}
 	}
-	offset := 0
-	for id := range aliases {
-		if _, ok := e.roots[id]; ok {
-			e.roots[id] = offset
-			offset += 4
-		}
-	}
+	e.roots.compact()
 }
 
 // Apart from Phi inputs, SSA uses in the same block follow their

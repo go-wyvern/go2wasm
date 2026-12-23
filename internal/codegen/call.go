@@ -12,7 +12,7 @@ import (
 
 func (e *emitter) helper(name string) {
 	switch name {
-	case "makeChan", "closeChan", "communicate", "index", "asArray", "subSliceInto", "appendSliceInto", "subSlice", "subString", "makeSlice", "appendSlice", "mapSlot", "interfaceEqual", "concatString", "cloneBytes", "runesFromString", "stringFromRunes":
+	case "makeChan", "closeChan", "communicate", "index", "asArray", "subSliceInto", "appendSliceInto", "appendData", "subSlice", "subString", "makeSlice", "appendSlice", "mapSlot", "interfaceEqual", "concatString", "cloneBytes", "runesFromString", "stringFromRunes":
 		e.checkFault = true
 	}
 	id, ok := e.helpers[name]

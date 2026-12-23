@@ -329,7 +329,7 @@ func (e *emitter) i32(n int) { e.integer(wasm.I32, int64(n)) }
 
 // Linear memory at zero is readable. Explicit checks preserve Go's nil traps.
 func (e *emitter) checkedPointer(v ssa.Value) error {
-	if e.firstChecked == v || e.checkedPointers[v] {
+	if e.pointerChecked(v) {
 		return e.load(v)
 	}
 	if err := e.load(v); err != nil {
@@ -345,10 +345,21 @@ func (e *emitter) checkedPointer(v ssa.Value) error {
 	return e.load(v)
 }
 
+// Most blocks check only a few SSA values. Keep those inline and use a
+// map only for overflow. Identity must be the SSA value, not a reused local.
+func (e *emitter) pointerChecked(v ssa.Value) bool {
+	for i := 0; i < e.numChecked; i++ {
+		if e.checked[i] == v {
+			return true
+		}
+	}
+	return e.numChecked == len(e.checked) && e.checkedPointers[v]
+}
+
 func (e *emitter) noteCheckedPointer(v ssa.Value) {
-	// A block often checks only one pointer (usually its receiver).
-	if e.firstChecked == nil || e.firstChecked == v {
-		e.firstChecked = v
+	if e.numChecked < len(e.checked) {
+		e.checked[e.numChecked] = v
+		e.numChecked++
 		return
 	}
 	if e.checkedPointers == nil {

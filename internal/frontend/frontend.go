@@ -351,7 +351,7 @@ func (i *importer) declarations(path, api string) (*types.Package, error) {
 
 func (i *importer) source(path string, sources map[string][]byte, runtime, importable bool) (*ssa.Package, error) {
 	fset := i.prog.Fset
-	var files []*ast.File
+	var files, rangeFiles []*ast.File
 	for _, name := range slices.Sorted(maps.Keys(sources)) {
 		if strings.HasPrefix(name, EmbedPrefix) {
 			continue
@@ -372,6 +372,12 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 			}
 		}
 		files = append(files, f)
+		// The SSA workaround for constant-length ranges only applies to
+		// files containing the range keyword. Comments can cause a harmless
+		// extra walk. Neither print lowering nor embed introduces a range.
+		if bytes.Contains(sources[name], []byte("range")) {
+			rangeFiles = append(rangeFiles, f)
+		}
 	}
 	if len(files) == 0 {
 		return nil, fmt.Errorf("no Go source files")
@@ -427,7 +433,7 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 			return nil, err
 		}
 	}
-	prepareArrayRanges(files, info)
+	prepareArrayRanges(rangeFiles, info)
 	if slices.Contains(pkg.Imports(), types.Unsafe) {
 		prepareLayouts(info)
 	}

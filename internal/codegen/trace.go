@@ -209,17 +209,17 @@ func tracePureScalar(ins ssa.Instruction) bool {
 func (e *emitter) enterTrace(pc int) {
 	e.local(wasm.LocalGet, e.frame)
 	e.word(runtime.TraceHead)
-	e.Code.Mem(wasm.I32Store, 2, len(e.roots)*4)
+	e.Code.Mem(wasm.I32Store, 2, e.roots.bytes)
 	e.i32(runtime.TraceHead)
 	e.local(wasm.LocalGet, e.frame)
-	e.i32(len(e.roots) * 4)
+	e.i32(e.roots.bytes)
 	e.Code.Op(wasm.I32Add)
 	e.Code.Mem(wasm.I32Store, 2, 0)
 	e.tracePC(pc)
 	// PCs are module-relative. Stop unwinding at a host/guest boundary.
 	e.local(wasm.LocalGet, e.frame)
 	e.address(e.trace.address)
-	e.Code.Mem(wasm.I32Store, 2, len(e.roots)*4+8)
+	e.Code.Mem(wasm.I32Store, 2, e.roots.bytes+8)
 }
 func (e *emitter) tracePC(pc int) {
 	if e.tracedPC == pc {
@@ -228,12 +228,12 @@ func (e *emitter) tracePC(pc int) {
 	e.tracedPC = pc
 	e.local(wasm.LocalGet, e.frame)
 	e.integer(wasm.I32, runtime.Named|int64(pc))
-	e.Code.Mem(wasm.I32Store, 2, len(e.roots)*4+4)
+	e.Code.Mem(wasm.I32Store, 2, e.roots.bytes+4)
 }
 func (e *emitter) leaveTrace() {
 	e.i32(runtime.TraceHead)
 	e.local(wasm.LocalGet, e.frame)
-	e.Code.Mem(wasm.I32Load, 2, len(e.roots)*4)
+	e.Code.Mem(wasm.I32Load, 2, e.roots.bytes)
 	e.Code.Mem(wasm.I32Store, 2, 0)
 }
 
@@ -258,10 +258,10 @@ func (e *emitter) traceFault() {
 		e.address(e.trace.address)
 		e.Code.Op(wasm.I32Eq, wasm.If, wasm.Empty)
 		// Preserve the caller's own PC as well as the fault location.
-		off := len(e.roots)*4 + 12
+		off := e.roots.bytes + 12
 		e.local(wasm.LocalGet, e.frame)
 		e.local(wasm.LocalGet, e.frame)
-		e.i32(len(e.roots) * 4)
+		e.i32(e.roots.bytes)
 		e.Code.Op(wasm.I32Add)
 		e.Code.Mem(wasm.I32Store, 2, off)
 		e.local(wasm.LocalGet, e.frame)

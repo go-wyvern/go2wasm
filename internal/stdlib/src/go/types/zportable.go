@@ -418,6 +418,14 @@ func (check *Checker) assignOperand(x *operand, T Type, context string, fun ast.
 			return
 		}
 		if val != nil {
+			if _, lit := x.expr.(*ast.BasicLit); lit && x.mode == constant_ && newType != x.typ && !isUntyped(newType) {
+				if old, ok := check.untyped[x.expr]; ok && !old.isLhs && old.mode == constant_ {
+					delete(check.untyped, x.expr)
+					x.typ, x.val = newType, val
+					check.recordTypeAndValue(x.expr, old.mode, newType, val)
+					goto typed
+				}
+			}
 			x.val = val
 			check.updateExprVal(x.expr, val)
 		}
@@ -426,6 +434,7 @@ func (check *Checker) assignOperand(x *operand, T Type, context string, fun ast.
 			check.updateExprType(x.expr, newType, false)
 		}
 	}
+typed:
 
 	if sig, _ := x.typ.Underlying().(*Signature); sig != nil && sig.TypeParams().Len() > 0 {
 		check.errorf(x, WrongTypeArgCount, "cannot use generic function %s without instantiation in %s", x, check.assignmentContext(context, fun))
@@ -2027,12 +2036,43 @@ func (check *Checker) callExpr(x *operand, call *ast.CallExpr) exprKind {
 		if sig, ok := x.typ.(*Signature); ok && sig.TypeParams().Len() == 0 {
 			if len(call.Args) != 0 || sig.params.Len() != 0 || hasDots(call) {
 				args, atargs := check.genericExprList(call.Args)
-				sig = check.arguments(call, sig, nil, nil, args, atargs)
+				if !check.directArguments(call, sig, args, atargs) {
+					sig = check.arguments(call, sig, nil, nil, args, atargs)
+				}
 			}
 			return check.callResult(x, call, sig, x.mode == cgofunc)
 		}
 	}
 	return check.otherCall(x, call, ix)
+}
+func (check *Checker) directArguments(call *ast.CallExpr, sig *Signature, args []*operand, atargs [][]Type) bool {
+	if atargs != nil || hasDots(call) {
+		return false
+	}
+	fixed := sig.params.Len()
+	if sig.variadic {
+		fixed--
+		if len(args) < fixed {
+			return false
+		}
+	} else if len(args) != fixed {
+		return false
+	}
+	for _, a := range args {
+		if f, ok := a.typ.(*Signature); ok && f.TypeParams().Len() != 0 {
+			return false
+		}
+	}
+	for i, a := range args {
+		var target Type
+		if i < fixed {
+			target = sig.params.vars[i].typ
+		} else {
+			target = sig.params.vars[fixed].typ.(*Slice).elem
+		}
+		check.assignOperand(a, target, "", call.Fun)
+	}
+	return true
 }
 func (check *Checker) otherCall(x *operand, call *ast.CallExpr, ix *indexedExpr) exprKind {
 
@@ -2088,6 +2128,10 @@ func (check *Checker) otherCall(x *operand, call *ast.CallExpr, ix *indexedExpr)
 		}
 		return predeclaredFuncs[id].kind
 	}
+
+	return check.indirectCall(x, call, ix)
+}
+func (check *Checker) indirectCall(x *operand, call *ast.CallExpr, ix *indexedExpr) exprKind {
 
 	cgocall := x.mode == cgofunc
 

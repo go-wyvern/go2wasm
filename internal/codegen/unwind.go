@@ -26,7 +26,6 @@ type unwindState struct {
 	checkFault                bool
 	needsRecover              bool
 	exitDepth                 int
-	faultExits                []int
 }
 
 func deferOwner(d *ssa.Defer) *ssa.Function {

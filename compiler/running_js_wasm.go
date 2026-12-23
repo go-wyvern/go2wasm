@@ -141,6 +141,25 @@ func (e *Engine) prepareRunning(host []byte) (func(map[string][]byte) ([]byte, e
 			prepare.Invoke()
 		}
 		lower := codegen.PrepareGuest(current.Guest(), linked.Roots, model)
+		// Warm lazy Wasm code once per running compiler. A separate program
+		// exercises type checking, SSA, interface dispatch and loop emission
+		// without consuming linked.first or importing any host packages.
+		// This is best-effort: no module is instantiated and the result is
+		// discarded. Actual compilation still reports its own diagnostics.
+		compilerWarmup.Do(func() {
+			const source = `package main
+type counter struct{ n int }
+func (c *counter) Add(n int) { c.n += n }
+func main() {
+	var c counter
+	var v interface{ Add(int) } = &c
+	for i := 0; i < 2; i++ { v.Add(i) }
+}`
+			pkg, err := frontend.BuildStandaloneModel(map[string][]byte{"main.go": []byte(source)}, nil, model)
+			if err == nil {
+				_, _ = encodeModule(lower(pkg))
+			}
+		})
 		var mu sync.Mutex
 		compile := func(files map[string][]byte) ([]byte, error) {
 			mu.Lock()
@@ -160,3 +179,5 @@ func (e *Engine) prepareRunning(host []byte) (func(map[string][]byte) ([]byte, e
 	}
 	return nil, nil
 }
+
+var compilerWarmup sync.Once

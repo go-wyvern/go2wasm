@@ -120,18 +120,18 @@ func (e *emitter) bindFinalizer(c *ssa.CallCommon, fn *ssa.Function) error {
 // A recover block has implicit predecessors, so keep references used in
 // that block pinned even on instructions without explicit panic edges.
 func (e *emitter) deadRoots(fn *ssa.Function) map[ssa.Instruction][]int {
-	if (e.finalize == nil && !e.observeHeap) || len(e.roots) == 0 || fn.Pkg != nil && fn.Pkg.Pkg.Path() == "runtime" {
+	if (e.finalize == nil && !e.observeHeap) || e.roots.bytes == 0 || fn.Pkg != nil && fn.Pkg.Pkg.Path() == "runtime" {
 		return nil
 	}
 	refs := map[ssa.Value][]int{}
 	for v, id := range e.locals {
-		if _, ok := e.roots[id]; ok {
+		if e.roots.has(id) {
 			refs[v] = []int{id}
 		}
 	}
 	for v, ids := range e.tuples {
 		for _, id := range ids {
-			if _, ok := e.roots[id]; ok {
+			if e.roots.has(id) {
 				refs[v] = append(refs[v], id)
 			}
 		}
@@ -288,7 +288,7 @@ func (e *emitter) transferRoots(call *ssa.Call) {
 			if x, ok := e.locals[v]; ok && x == id {
 				e.local(wasm.LocalGet, e.frame)
 				e.i32(0)
-				e.Code.Mem(wasm.I32Store, 2, e.roots[id])
+				e.Code.Mem(wasm.I32Store, 2, e.roots.offset(id))
 				break
 			}
 		}

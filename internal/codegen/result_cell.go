@@ -248,9 +248,9 @@ func (e *emitter) resultCellWrapper(fn *ssa.Function, plan *resultCellPlan) erro
 		e.Params = append(e.Params, t)
 	}
 	e.Results = []byte{wasm.I32}
-	if len(e.roots) > 0 {
+	if e.roots.bytes > 0 {
 		e.frame = e.scratch()
-		e.enterFrame(4 * len(e.roots))
+		e.enterFrame(e.roots.bytes)
 	}
 	if e.guest {
 		e.caller = e.scratch()
@@ -279,7 +279,7 @@ func (e *emitter) resultCellWrapper(fn *ssa.Function, plan *resultCellPlan) erro
 	e.local(wasm.LocalGet, out)
 	e.Code.Op(wasm.Call)
 	e.Code.Index(plan.index)
-	if len(e.roots) > 0 {
+	if e.roots.bytes > 0 {
 		e.i32(runtime.ShadowTop)
 		e.local(wasm.LocalGet, e.frame)
 		e.Code.Mem(wasm.I32Store, 2, 0)
@@ -307,5 +307,5 @@ func (e *emitter) dropRoot(id int) {
 	e.local(wasm.LocalGet, e.frame)
 	e.i32(0)
 	e.local(wasm.LocalTee, id)
-	e.Code.Mem(wasm.I32Store, 2, e.roots[id])
+	e.Code.Mem(wasm.I32Store, 2, e.roots.offset(id))
 }

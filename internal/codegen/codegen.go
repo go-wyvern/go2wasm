@@ -103,6 +103,7 @@ type program struct {
 	intrinsics                bool
 	values                    bool // needs string, map or dynamic equality helpers
 	literals                  map[string]int
+	stringOffsets             map[string]int
 	literalGlobal             int
 	reflection                map[string]*typeRecord
 	reflectMethods            map[string]int // interned immutable rtype method arrays
@@ -780,6 +781,7 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 		}
 	}
 	m.Functions = slices.Grow(m.Functions, len(funcs)+len(p.resultCellOrder)+len(p.spawns))
+	var buffers bodyBuffers
 	for _, fn := range funcs {
 		// Allocate from the function's SSA size once. Instruction emission
 		// still grows these buffers for calls and complex control flow.
@@ -787,7 +789,7 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 		for _, block := range fn.Blocks {
 			n += len(block.Instrs)
 		}
-		e := emitter{program: p, locals: make(map[ssa.Value]int, n), roots: make(map[int]int, n/3)}
+		e := emitter{program: p, locals: make(map[ssa.Value]int, n), bodyBuffers: buffers}
 		e.Locals = make([]byte, 0, n)
 		e.Code = make(wasm.Buf, 0, 24*n)
 		e.Export = p.exports[fn]
@@ -803,14 +805,16 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 		} else if err := e.function(fn); err != nil {
 			return fmt.Errorf("%s: %s: %w", fn.Prog.Fset.Position(fn.Pos()), fn.Name(), err)
 		}
+		buffers = e.releaseBuffers()
 		fn.Signature = originalSignature
 		m.Functions = append(m.Functions, e.Function)
 	}
 	for _, fn := range p.resultCellOrder {
-		e := emitter{program: p, resultPlan: p.resultCells[fn], locals: make(map[ssa.Value]int), roots: make(map[int]int)}
+		e := emitter{program: p, resultPlan: p.resultCells[fn], locals: make(map[ssa.Value]int), bodyBuffers: buffers}
 		if err := e.function(fn); err != nil {
 			return fmt.Errorf("%s: %s result cell: %w", fn.Prog.Fset.Position(fn.Pos()), fn.Name(), err)
 		}
+		buffers = e.releaseBuffers()
 		m.Functions = append(m.Functions, e.Function)
 	}
 	for _, call := range p.spawns {

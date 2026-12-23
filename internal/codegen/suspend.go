@@ -161,8 +161,10 @@ type savedLocal struct {
 // captured arguments and the emitter's defer/recover state. In particular,
 // avoid spilling every short-lived SSA temporary at every recursive call.
 func (e *emitter) savedLocals(fn *ssa.Function) []savedLocal {
-	saved := make([]savedLocal, 0, len(e.Params))
-	ephemeral := make([]bool, len(e.Params)+len(e.Locals))
+	saved := e.live[:0]
+	e.ephemeral = resizeBodyBuffer(e.ephemeral, len(e.Params)+len(e.Locals))
+	ephemeral := e.ephemeral
+	clear(ephemeral)
 	for _, block := range fn.Blocks {
 		// Most suspension-free spans are short. Search their SSA uses
 		// directly and build an index only when a span becomes long.
@@ -327,7 +329,7 @@ func (e *emitter) leaveFrame() {
 	if e.traced {
 		e.leaveTrace()
 	}
-	if len(e.roots) > 0 || e.traced || e.tempSize > 0 {
+	if e.roots.bytes > 0 || e.traced || e.tempSize > 0 {
 		e.i32(runtime.ShadowTop)
 		e.local(wasm.LocalGet, e.frame)
 		e.Code.Mem(wasm.I32Store, 2, 0)

@@ -141,8 +141,13 @@ func appendSlice(dst, src, stride uint32) uint32 {
 // A caller with a confined result can supply a zeroed shadow-frame header.
 // The backing storage still follows the ordinary heap and aliasing rules.
 func appendSliceInto(dst, src, stride, slot uint32) uint32 {
+	return appendData(dst, load(src), load(src+valueLenOffset), stride, slot)
+}
+
+// A freshly materialized argument array already has an address and a
+// constant length. The source remains rooted in the caller through growth.
+func appendData(dst, base, add, stride, slot uint32) uint32 {
 	n := load(dst + valueLenOffset)
-	add := load(src + valueLenOffset)
 	if add == 0 {
 		return dst
 	}
@@ -166,10 +171,12 @@ func appendSliceInto(dst, src, stride, slot uint32) uint32 {
 		if out == 0 {
 			return 0
 		}
-		move(load(out), load(dst), n*stride)
+		if n != 0 {
+			move(load(out), load(dst), n*stride)
+		}
 	}
 	// memory.copy preserves Go's overlapping append semantics.
-	move(load(out)+n*stride, load(src), add*stride)
+	move(load(out)+n*stride, base, add*stride)
 	return out
 }
 

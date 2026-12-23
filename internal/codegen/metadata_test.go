@@ -127,3 +127,41 @@ func TestRelocationGroupsPreserveOrder(t *testing.T) {
 		t.Fatalf("wrong or reordered relocation groups: %+v", p.metadataTables)
 	}
 }
+
+func TestBodyBufferReuse(t *testing.T) {
+	e := &emitter{}
+	for _, id := range []int{0, 5, 18, 61} {
+		e.roots.add(id)
+	}
+	e.roots.remove(5)
+	e.roots.remove(100)
+	e.roots.compact()
+	if e.roots.bytes != 12 || e.roots.has(5) || e.roots.offset(0) != 0 || e.roots.offset(18) != 4 || e.roots.offset(61) != 8 {
+		t.Fatalf("compacted roots: %+v", e.roots)
+	}
+	e.live = append(e.live, savedLocal{id: 1})
+	e.faultExits = append(e.faultExits, 2)
+	next := emitter{bodyBuffers: e.releaseBuffers()}
+	next.roots.add(62)
+	if next.roots.bytes != 4 || next.roots.has(61) || next.roots.has(0) || next.roots.offset(62) != 0 || len(next.live) != 0 || len(next.faultExits) != 0 {
+		t.Fatalf("stale body state: %+v", next.bodyBuffers)
+	}
+}
+
+func TestLiteralKeySeparation(t *testing.T) {
+	for _, first := range []bool{false, true} {
+		e := emitter{program: &program{module: &wasm.Module{}}}
+		if first {
+			e.stringLiteral("abc")
+		}
+		data := make([]byte, e.layout.StringSize()+3)
+		binary.LittleEndian.PutUint32(data[e.layout.LenOffset():], 3)
+		copy(data[e.layout.StringSize():], "abc")
+		raw := e.literal(data)
+		e.stringLiteral("abc")
+		e.stringLiteral("abc")
+		if len(e.stringHeaders) != 1 || e.stringHeaders[0] == raw || e.literal(data) != raw || e.module.Globals != 1 {
+			t.Fatalf("raw offset %d, headers %v, globals %d", raw, e.stringHeaders, e.module.Globals)
+		}
+	}
+}
