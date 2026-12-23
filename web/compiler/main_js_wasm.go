@@ -86,6 +86,8 @@ func compile(request js.Value) ([]byte, error) {
 	}
 
 	switch mode {
+	case "playground":
+		return compilePlayground(compiler, files)
 	case "standalone":
 		return compiler.CompileFiles(files)
 	case "host":

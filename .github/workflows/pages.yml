@@ -26,6 +26,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - name: Test the browser compiler
+        run: env -i PATH="$PATH" HOME="$HOME" CGO_ENABLED=0 GOOS=js GOARCH=wasm go test -exec="$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./web/compiler
       - name: Build the browser SDK and editor
         run: sh web/build.sh
       - uses: actions/configure-pages@v6

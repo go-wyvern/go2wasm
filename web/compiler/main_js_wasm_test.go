@@ -44,6 +44,31 @@ func TestCompile(t *testing.T) {
 	}
 }
 
+func TestPlaygroundStrings(t *testing.T) {
+	request := map[string]any{"files": map[string]any{
+		"echo.go": "package demo; func Echo(s Label) Label { return s }",
+		"type.go": "package demo; type Label string",
+	}}
+	api := js.Global().Get("WebAssembly")
+	sections := func(data js.Value) int {
+		module := api.Get("Module").New(data)
+		return api.Get("Module").Call("customSections", module, "go2wasm.playground").Length()
+	}
+	if sections(submit(t, request)) != 0 {
+		t.Fatal("standalone SDK builds must not carry editor metadata")
+	}
+	request["mode"] = "playground"
+	data := submit(t, request)
+	if sections(data) != 1 {
+		t.Fatal("missing editor string signature")
+	}
+	exports := instantiate(data, map[string]any{})
+	header := exports.Call("__go2wasm_alloc", 8).Int()
+	if header == 0 || exports.Call("Echo", header).Int() != header {
+		t.Fatal("could not pass an empty string to Echo")
+	}
+}
+
 func TestCompileLinked(t *testing.T) {
 	host := submit(t, map[string]any{
 		"files":    map[string]any{"stage.go": "package stage; var n int32; func Add(delta int32) int32 { n+=delta;return n }"},

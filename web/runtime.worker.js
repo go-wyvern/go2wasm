@@ -1,5 +1,5 @@
 // No Go compiler or wasm_exec.js in the execution worker.
-let program, parentExports
+let program, parentExports, stringTypes
 
 // A generated program owns its output buffer. Reset its length after
 // each call, and recreate the views in case linear memory has grown.
@@ -16,8 +16,12 @@ function drain(exports) {
   return new TextDecoder().decode(bytes)
 }
 
-async function start(wasm, host, javascript) {
+async function start(wasm, host, javascript, playground) {
   const module = await WebAssembly.compile(wasm)
+  if (playground) {
+    const [section] = WebAssembly.Module.customSections(module, 'go2wasm.playground')
+    stringTypes = section ? JSON.parse(new TextDecoder().decode(section)) : {}
+  }
   const imports = {}
   const required = WebAssembly.Module.imports(module)
   if (required.some(i => i.module === 'go2wasm.fs')) {
@@ -56,9 +60,53 @@ async function start(wasm, host, javascript) {
   if (usesJS || usesRandom) program.__go2wasm_start()
 }
 
-self.onmessage = async ({ data: { id, op, wasm, host, javascript, entry, args } }) => {
+// Only the Playground opts into Go strings. Plain Wasm has no way to
+// distinguish a string header address from a numeric i32.
+function callEditor(fn, entry, args) {
+  const { params = [], results = [] } = Object.hasOwn(stringTypes, entry) ? stringTypes[entry] : {}
+  const encoder = new TextEncoder()
+  const values = args.map((raw, index) => {
+    if (params.includes(index)) return encoder.encode(raw)
+    if (/^-?\d+n$/.test(raw)) return BigInt(raw.slice(0, -1))
+    if (raw !== '' && Number.isFinite(Number(raw))) return Number(raw)
+    throw new Error(`${entry} expects a number for argument ${index + 1}`)
+  })
+
+  // One allocation keeps earlier arguments alive while filling the other
+  // headers. Each wasm32 Go string points to a pair of byte address and length.
+  if (params.length) {
+    const size = params.reduce((n, i) => n + 8 + values[i].length, 0)
+    let header = program.__go2wasm_alloc(size) >>> 0
+    let data = header + 8 * params.length
+    const view = new DataView(program.memory.buffer)
+    for (const index of params) {
+      const bytes = values[index]
+      view.setUint32(header, data, true)
+      view.setUint32(header + 4, bytes.length, true)
+      new Uint8Array(view.buffer, data, bytes.length).set(bytes)
+      values[index] = header
+      header += 8
+      data += bytes.length
+    }
+  }
+
+  const value = fn(...values)
+  if (!results.length) return value
+  // The call can grow memory, invalidating all earlier views.
+  const view = new DataView(program.memory.buffer)
+  const decode = (ptr, index) => {
+    if (!results.includes(index)) return ptr
+    if (!ptr) return ''
+    const data = view.getUint32(ptr >>> 0, true)
+    const size = view.getUint32((ptr >>> 0) + 4, true)
+    return new TextDecoder('utf-8', { ignoreBOM: true }).decode(new Uint8Array(view.buffer, data, size))
+  }
+  return Array.isArray(value) ? value.map(decode) : decode(value, 0)
+}
+
+self.onmessage = async ({ data: { id, op, wasm, host, playground, javascript, entry, args } }) => {
   try {
-    if (op === 'start') await start(wasm, host, javascript)
+    if (op === 'start') await start(wasm, host, javascript, playground)
     if (op === 'dispatch') {
       entry = '__go2wasm_dispatch'
     } else if (typeof entry !== 'string' || entry.startsWith('__go2wasm_')) {
@@ -79,7 +127,7 @@ self.onmessage = async ({ data: { id, op, wasm, host, javascript, entry, args } 
         if (clock.getBigUint64(4, true) < now) clock.setBigUint64(4, now, true)
       }
     }
-    const value = fn(...args)
+    const value = stringTypes && op !== 'dispatch' ? callEditor(fn, entry, args) : fn(...args)
     self.postMessage({ id, value, output: drain(parentExports) + drain(program) })
   } catch (error) {
     // os.Exit traps to skip defers. Its record lives in shared memory.

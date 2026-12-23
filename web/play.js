@@ -30,13 +30,13 @@ import (
     "strings"
 )
 
-func greet(s string) string {
+func Greet(s string) string {
     s = strings.ToUpper(s)
     return "Hello, " + s + "!"
 }
 
 func main() {
-    fmt.Println(greet("Go"))
+    fmt.Println(Greet("Go"))
 }
 `],
   squares: ['SumSquares', 10, `package calc
@@ -72,6 +72,8 @@ func Count(start int32) int32 {
 }
 `]
 }
+
+samples.greet = ['Greet', 'wasm2go', samples.main[2]]
 
 // These examples use the same Go files as the CLI and native tests.
 const sourceExamples = new Map([
@@ -272,12 +274,20 @@ function busy(active) {
 
 function parseArgs(raw) {
   if (!raw.trim()) return []
-  return raw.split(',').map(part => {
-    const s = part.trim()
-    if (/^-?\d+n$/.test(s)) return BigInt(s.slice(0, -1))
-    if (s && Number.isFinite(Number(s))) return Number(s)
-    throw new Error(text('Use comma-separated numbers.', '请输入用逗号分隔的数字。'))
-  })
+  // Keep numbers as text until the worker knows the Go parameter types.
+  const args = []
+  const field = /\s*("(?:\\.|[^"\\])*"|[^,"]+)\s*(,|$)/y
+  while (true) {
+    const match = field.exec(raw)
+    if (!match || !match[1].trim()) throw new Error(text('Check commas and double quotes.', '请检查参数间的逗号和双引号。'))
+    const value = match[1].trim()
+    try {
+      args.push(value.startsWith('"') ? JSON.parse(value) : value)
+    } catch {
+      throw new Error(text('Use JSON escapes inside double quotes.', '双引号内请使用 JSON 转义。'))
+    }
+    if (!match[2]) return args
+  }
 }
 
 $('stop').onclick = () => controller?.abort()
@@ -290,7 +300,7 @@ $('execute').onsubmit = async event => {
   let session, start, running
   try {
     session = await run({
-      wasm: binary, files, entry: $('entry').value.trim(), args: parseArgs($('args').value),
+      wasm: binary, files, playground: true, entry: $('entry').value.trim(), args: parseArgs($('args').value),
       signal: controller.signal,
       onOutput(chunk) {
         $('console').hidden = false
@@ -311,7 +321,9 @@ $('execute').onsubmit = async event => {
     $('run').querySelector('span').textContent = text('Run', '运行')
     $('run-time').textContent = duration(performance.now() - running)
     $('size').textContent = formatSize(binary.length)
-    $('result').textContent = session.result === undefined ? text('Done', '完成') : String(session.result)
+    const display = value => value === '' ? '""' : String(value)
+    $('result').textContent = session.result === undefined ? text('Done', '完成')
+      : Array.isArray(session.result) ? session.result.map(display).join(', ') : display(session.result)
     status(text('Finished', '已完成'), 'done')
   } catch (error) {
     if (controller.signal.aborted) status(text('Stopped', '已停止'))

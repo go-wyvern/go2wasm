@@ -36,6 +36,7 @@
           <select id="examples" aria-label="Examples">
             <option value="" disabled selected data-zh="示例">Examples</option>
             <option value="main" data-zh="标准库与 main">Go main</option>
+            <option value="greet" data-zh="字符串问候">String greeting</option>
             <option value="squares" data-zh="平方和">Sum of squares</option>
             <option value="fib" data-zh="斐波那契数列">Fibonacci</option>
             <option value="counter" data-zh="闭包计数器">Closure counter</option>
@@ -66,7 +67,7 @@
           <input id="entry" required spellcheck="false" autocomplete="off">
           <label for="args" data-zh="参数">Arguments</label>
           <input id="args" spellcheck="false" autocomplete="off" aria-describedby="hint">
-          <small id="hint" data-zh="多个数字用逗号分隔。i64 写作 42n。">Separate numbers with commas. Use 42n for i64.</small>
+          <small id="hint" data-zh="字符串可直接输入，含逗号时加双引号。多个参数用逗号分隔，i64 写作 42n。">Enter text directly. Quote strings containing commas. Separate arguments with commas. Use 42n for i64.</small>
           <div class="actions">
             <button id="run" type="submit"><svg viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M5 3v18l16-9z"/></svg><span data-zh="编译并运行">Compile &amp; run</span></button>
             <button id="stop" type="button" disabled><svg viewBox="0 0 24 24"><rect fill="currentColor" stroke="none" x="5" y="5" width="14" height="14" rx="1"/></svg><span data-zh="停止">Stop</span></button>

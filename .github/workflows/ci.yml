@@ -12,6 +12,13 @@ on:
       - 'web/index.html'
       - 'web/play.css'
       - 'web/play.js'
+      # Browser editor only. The SPX player still depends on web/javascript.js.
+      - 'web/compiler/main_js_wasm.go'
+      - 'web/compiler/main_js_wasm_test.go'
+      - 'web/compiler/playground_js_wasm.go'
+      - 'web/go2wasm.js'
+      - 'web/go2wasm.test.mjs'
+      - 'web/runtime.worker.js'
   pull_request:
   workflow_dispatch:
 

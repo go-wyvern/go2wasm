@@ -612,6 +612,34 @@ func main() {}` } })
   await editor.click('#run')
   await editor.waitForSelector('#status[data-state=done]')
   assert.equal((await editor.textContent('#console')).trim(), 'Hello, GO!')
+  async function check(entry, args, want) {
+    await editor.fill('#entry', entry)
+    await editor.fill('#args', args)
+    await editor.click('#run')
+    await editor.waitForSelector('#status[data-state=done], #status[data-state=error]')
+    assert.equal(await editor.textContent('#result'), want)
+  }
+  await check('Greet', 'wasm2go', 'Hello, WASM2GO!')
+  assert.equal(await editor.textContent('#compile-time'), 'Skipped')
+  await check('Greet', '"你好, Go 👋"', 'Hello, 你好, GO 👋!')
+  await check('Greet', '00123', 'Hello, 00123!')
+  await check('Greet', '""', 'Hello, !')
+
+  // No standard library or function table. Include a named string type,
+  // grouped parameters, a numeric result and a saved module with no source.
+  await editor.fill('#source', `package demo
+type Word string
+func Join(a, b Word, n int32) (Word, int32) { return a+b, n }
+func Size(s string) int { return len(s) }`)
+  await check('Join', '"a, ",b,42', 'a, b, 42')
+  const download = editor.waitForEvent('download')
+  await editor.click('#download')
+  const path = await (await download).path()
+  await editor.setInputFiles('#files', { name: 'saved.wasm', mimeType: 'application/wasm', buffer: await readFile(path) })
+  await editor.waitForSelector('#binary')
+  await check('Size', '你好', '6')
+  await check('Join', '42n, go, -3', '42ngo, -3')
+  assert.equal(await editor.textContent('#compile-time'), 'Skipped')
   await editor.selectOption('#examples', 'squares')
   await editor.press('#source', 'Control+Enter')
   await editor.waitForSelector('#status[data-state=done]')
