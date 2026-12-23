@@ -416,6 +416,45 @@ func Format()bool{
 	}
 }
 
+func TestReflectImplements(t *testing.T) {
+	m := gcModule(t, `package probe
+import (
+    "reflect"
+    "runtime"
+)
+
+type T int
+func (T) A(int) bool { return true }
+func (*T) Z() {}
+type Value interface { A(int) bool }
+type Both interface { Z(); A(int) bool }
+type Missing interface { A(int) bool; B() }
+type Wrong interface { A(int) int }
+type Outer struct { *T }
+
+func MethodSets() bool {
+    v, p := reflect.TypeFor[T](), reflect.TypeFor[*T]()
+    both := reflect.TypeFor[Both]()
+    return v.Implements(reflect.TypeFor[Value]()) && !v.Implements(both) &&
+        p.Implements(both) && reflect.TypeFor[Outer]().Implements(both) &&
+        !p.Implements(reflect.TypeFor[Missing]()) && !v.Implements(reflect.TypeFor[Wrong]()) &&
+        v.Implements(reflect.TypeFor[any]()) && p.AssignableTo(both)
+}
+
+func MethodScanAllocs() uint64 {
+    p, both := reflect.TypeFor[*T](), reflect.TypeFor[Both]()
+    var before, after runtime.MemStats
+    runtime.ReadMemStats(&before)
+    if !p.Implements(both) {
+        panic("missing methods")
+    }
+    runtime.ReadMemStats(&after)
+    return after.Mallocs - before.Mallocs
+}`)
+	gcCheck(t, m, "MethodSets", 1)
+	gcCheck(t, m, "MethodScanAllocs", 0)
+}
+
 func TestReflectedConversions(t *testing.T) {
 	m := gcModule(t, `package probe
 import "reflect"

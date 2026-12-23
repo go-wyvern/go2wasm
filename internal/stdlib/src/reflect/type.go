@@ -488,10 +488,12 @@ func (t *rtype) Fields() iter.Seq[StructField] {
 func (t *rtype) Implements(u Type) bool {
 	target := u.(*rtype)
 	target.check(Interface)
-	for _, want := range target.methods {
+	// Index the slices to avoid allocating copies of method records in Wasm.
+	for i := range target.methods {
+		wantID := target.methods[i].id
 		found := false
-		for _, have := range t.methods {
-			if have.id == want.id {
+		for j := range t.methods {
+			if t.methods[j].id == wantID {
 				found = true
 				break
 			}
