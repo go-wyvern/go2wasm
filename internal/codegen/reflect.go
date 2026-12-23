@@ -509,11 +509,11 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 	}
 	// The underlying key governs assignment between a named and an
 	// unnamed type. It still preserves the identities of nested names.
-	init := emitter{program: e.program}
-	init.address(base - e.reflectOffset(120))
-	init.typeID(t.Underlying())
-	init.Code.Mem(wasm.I64Store, 3, 0)
-	e.typeInit = append(e.typeInit, init.Code...)
+	e.Code, e.typeInit = e.typeInit, e.Code
+	e.address(base - e.reflectOffset(120))
+	e.typeID(t.Underlying())
+	e.Code.Mem(wasm.I64Store, 3, 0)
+	e.typeInit, e.Code = e.Code, e.typeInit
 	if u, ok := t.(*types.Pointer); ok {
 		el, err := e.reflectType(u.Elem(), false)
 		if err != nil {
@@ -542,7 +542,12 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 		if e.wantMethods {
 			adjusted := false
 			if kind != reflect.Interface && e.guest && len(e.sharedReflectCalls) != 0 {
-				if e.hasImportedAdapter(sel) {
+				// An adjusted host record already supplies the descriptor,
+				// reflection signatures and both invoke handles.
+				info, index := 0, 0
+				if a := e.ancestorSelections[sel]; a != nil && a.prefix && a.path != 0 {
+					info, index = a.records.metadata.Info, a.index
+				} else if e.hasImportedAdapter(sel) {
 					ancestor := e.firstSharedAncestor(sel)
 					path, err := e.receiverAdjustment(sel, ancestor)
 					if err != nil {
@@ -551,24 +556,26 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 					adjusted = path != 0
 					if adjusted {
 						if source, ok := e.hostMethodRecord(sel, ancestor); ok {
-							if n := len(copies); n != 0 {
-								last := &copies[n-1]
-								if last.sourceInfo == source.sourceInfo && last.sourceIndex+last.count == source.sourceIndex && last.index+last.count == i {
-									last.count++
-									methodKey.WriteByte('+')
-									continue
-								}
-							}
-							source.index, source.count = i, 1
-							copies = append(copies, source)
-							methodKey.WriteString("@host:")
-							methodKey.WriteString(strconv.Itoa(source.sourceInfo))
-							methodKey.WriteByte('/')
-							methodKey.WriteString(strconv.Itoa(source.sourceIndex))
-							methodKey.WriteByte(';')
+							info, index = source.sourceInfo, source.sourceIndex
+						}
+					}
+				}
+				if info != 0 {
+					if n := len(copies); n != 0 {
+						last := &copies[n-1]
+						if last.sourceInfo == info && last.sourceIndex+last.count == index && last.index+last.count == i {
+							last.count++
+							methodKey.WriteByte('+')
 							continue
 						}
 					}
+					copies = append(copies, reflectionCopy{sourceInfo: info, sourceIndex: index, index: i, count: 1})
+					methodKey.WriteString("@host:")
+					methodKey.WriteString(strconv.Itoa(info))
+					methodKey.WriteByte('/')
+					methodKey.WriteString(strconv.Itoa(index))
+					methodKey.WriteByte(';')
+					continue
 				}
 			}
 			sig := sel.Type().(*types.Signature)
@@ -620,11 +627,11 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 		}
 		sel := methods[i]
 		m := sel.Obj().(*types.Func)
-		init := emitter{program: e.program}
-		init.address(pos)
-		init.methodID(m)
-		init.Code.Mem(wasm.I64Store, 3, 0)
-		e.typeInit = append(e.typeInit, init.Code...)
+		e.Code, e.typeInit = e.typeInit, e.Code
+		e.address(pos)
+		e.methodID(m)
+		e.Code.Mem(wasm.I64Store, 3, 0)
+		e.typeInit, e.Code = e.Code, e.typeInit
 		e.metaString(pos-e.reflectMethodOffset(8), m.Name())
 		if !m.Exported() {
 			e.metaString(pos-e.reflectMethodOffset(16), pkgPath(m.Pkg()))
@@ -680,13 +687,13 @@ func (p *program) retainReflected(t types.Type, add func(*ssa.Function)) {
 	// A pointer produced by reflect.New or Addr can invoke both value
 	// and pointer methods, including synthetic receiver wrappers.
 	if n, ok := t.(*types.Named); ok {
-		for _, sel := range p.interfaceMethods(types.NewPointer(n)) {
+		for _, sel := range p.localMethods(types.NewPointer(n)) {
 			if !p.hasImportedAdapter(sel) {
 				add(p.methodValue(sel))
 			}
 		}
 	}
-	for _, sel := range p.interfaceMethods(t) {
+	for _, sel := range p.localMethods(t) {
 		if !p.hasImportedAdapter(sel) {
 			add(p.methodValue(sel))
 		}

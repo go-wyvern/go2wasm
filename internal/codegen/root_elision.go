@@ -21,23 +21,31 @@ func (e *emitter) elideTemporaryRoots(fn *ssa.Function) {
 		aliases[id]++
 	}
 	for _, block := range fn.Blocks {
-		regions := make(map[ssa.Instruction]int, len(block.Instrs))
-		transfers := make(map[ssa.Instruction]int)
-		region := 0
-		for _, ins := range block.Instrs {
-			if !e.rootSafeInstruction(ins) {
-				if call, ok := ins.(*ssa.Call); ok && e.rootTransferCall(call) {
-					transfers[ins] = region + 1
+		// A value defined by a safe point belongs to the region after it.
+		// Most regions are short. Check their uses directly, indexing only
+		// long runs to avoid quadratic scans in straight-line code.
+		end := 0
+		var transfer ssa.Instruction
+		var indexed map[ssa.Instruction]bool
+		for i, ins := range block.Instrs {
+			if i == end {
+				end = i + 1
+				for end < len(block.Instrs) && e.rootSafeInstruction(block.Instrs[end]) {
+					end++
 				}
-				region++
-				continue
-			}
-			regions[ins] = region + 1 // zero denotes a safe-point instruction
-		}
-		region = 1
-		for _, ins := range block.Instrs {
-			if regions[ins] == 0 {
-				region++
+				transfer = nil
+				if end < len(block.Instrs) {
+					if call, ok := block.Instrs[end].(*ssa.Call); ok && e.rootTransferCall(call) {
+						transfer = call
+					}
+				}
+				indexed = nil
+				if end-i > 32 {
+					indexed = make(map[ssa.Instruction]bool, end-i)
+					for j := i + 1; j < end; j++ {
+						indexed[block.Instrs[j]] = true
+					}
+				}
 			}
 			v, ok := ins.(ssa.Value)
 			if !ok || v.Referrers() == nil {
@@ -55,7 +63,7 @@ func (e *emitter) elideTemporaryRoots(fn *ssa.Function) {
 			if ids := e.tuples[v]; len(ids) != 0 {
 				immediate := true
 				for _, use := range *v.Referrers() {
-					if _, ok := use.(*ssa.Extract); !ok || regions[use] != region {
+					if _, ok := use.(*ssa.Extract); !ok || !withinRegion(block.Instrs, i+1, end, indexed, use) {
 						immediate = false
 						break
 					}
@@ -81,7 +89,7 @@ func (e *emitter) elideTemporaryRoots(fn *ssa.Function) {
 			}
 			confined := true
 			for _, use := range *v.Referrers() {
-				if regions[use] != region && transfers[use] != region {
+				if use != transfer && !withinRegion(block.Instrs, i+1, end, indexed, use) {
 					confined = false
 					break
 				}
@@ -104,6 +112,20 @@ func (e *emitter) elideTemporaryRoots(fn *ssa.Function) {
 			offset += 4
 		}
 	}
+}
+
+// Apart from Phi inputs, SSA uses in the same block follow their
+// definitions. A Phi is itself a boundary and is never a safe use.
+func withinRegion(instrs []ssa.Instruction, start, end int, indexed map[ssa.Instruction]bool, use ssa.Instruction) bool {
+	if indexed != nil {
+		return indexed[use]
+	}
+	for j := start; j < end; j++ {
+		if instrs[j] == use {
+			return true
+		}
+	}
+	return false
 }
 
 // A direct Go callee mirrors reference parameters before its first allocation.

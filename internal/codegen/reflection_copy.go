@@ -16,6 +16,8 @@ type reflectionCopy struct {
 type sharedAncestor struct {
 	records      *methodRecords
 	depth, index int
+	prefix       bool // promoted through a shared struct prefix with an imported adapter
+	path         int  // emitted adjustment for this exact prefix, local to one lowering
 }
 
 func (e *emitter) methodRecordKey(fn *types.Func) string {

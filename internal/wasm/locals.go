@@ -11,6 +11,7 @@ type localSpan struct {
 type localUse struct{ start, end, id int }
 
 type localScan struct {
+	free   [256][]int
 	spans  []localSpan
 	uses   []localUse
 	region int
@@ -62,21 +63,20 @@ func (s *localScan) compact(f *Function) {
 	if _, ok := scanIndices(f.Code, s); !ok {
 		return
 	}
-	var types []byte
-	var free [256][]int
+	types := make([]byte, 0, len(f.Locals))
 	code := make(Buf, 0, len(f.Code))
 	at := 0
 	for i := 0; i < len(s.uses); i++ {
-		u := s.uses[i]
+		u := &s.uses[i]
 		if u.id < n {
 			continue
 		}
 		r := &s.spans[u.id]
 		kind := f.Locals[u.id-n]
 		if r.slot == 0 {
-			if slots := free[kind]; !r.pinned && len(slots) > 0 {
+			if slots := s.free[kind]; !r.pinned && len(slots) > 0 {
 				r.slot = slots[len(slots)-1]
-				free[kind] = slots[:len(slots)-1]
+				s.free[kind] = slots[:len(slots)-1]
 			} else {
 				types = append(types, kind)
 				r.slot = len(types)
@@ -89,20 +89,30 @@ func (s *localScan) compact(f *Function) {
 			s.uses[i+1].start == u.end+1 && s.uses[i+1].id == u.id && f.Code[u.end] == LocalGet {
 			code = append(code, f.Code[at:u.start-1]...)
 			i++
-			u = s.uses[i]
+			u = &s.uses[i]
 			if r.pinned || r.last != u.start {
 				code.Op(LocalTee)
 				code.Index(n + r.slot - 1)
 			}
 		} else {
 			code = append(code, f.Code[at:u.start]...)
-			code.Index(n + r.slot - 1)
+			if slot := n + r.slot - 1; slot < 128 {
+				code = append(code, byte(slot))
+			} else {
+				code.Index(slot)
+			}
 		}
 		at = u.end
 		if !r.pinned && r.last == u.start {
-			free[kind] = append(free[kind], r.slot)
+			s.free[kind] = append(s.free[kind], r.slot)
 		}
 	}
 	f.Code = append(code, f.Code[at:]...)
+	// All available slots refer to types assigned in this body.
+	for _, kind := range types {
+		if len(s.free[kind]) != 0 {
+			s.free[kind] = s.free[kind][:0]
+		}
+	}
 	f.Locals = types
 }

@@ -35,7 +35,8 @@ type program struct {
 	hostSymbols               map[*types.Package][]string
 	methodValues              map[string]*ssa.Function
 	selectedMethods           map[*types.Selection]*ssa.Function
-	interfaceMethodSets       map[types.Type][]*types.Selection
+	interfaceMethodSets       map[methodReceiver]*dispatchSet
+	embeddings                map[*types.Named][]*embeddedMethods
 	genericReceivers          map[string]bool
 	sharedConcreteTypes       []types.Type
 	receiverPaths             map[string]int
@@ -747,6 +748,19 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 			}
 		}
 	}
+	if p.guest {
+		// Discovery has already counted the methods that need guest
+		// descriptors. Reserve their fixed-size entries together to avoid
+		// moving the literal pool for each successive table.
+		entries := 0
+		for _, set := range p.interfaceMethodSets {
+			if len(set.local) < len(set.all) {
+				entries += len(set.all)
+			}
+		}
+		m.Data = slices.Grow(m.Data, entries*16)
+	}
+	m.Functions = slices.Grow(m.Functions, len(funcs)+len(p.resultCellOrder)+len(p.spawns))
 	for _, fn := range funcs {
 		// Allocate from the function's SSA size once. Instruction emission
 		// still grows these buffers for calls and complex control flow.
@@ -754,7 +768,7 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 		for _, block := range fn.Blocks {
 			n += len(block.Instrs)
 		}
-		e := emitter{program: p, locals: make(map[ssa.Value]int, n), tuples: make(map[ssa.Value][]int), roots: make(map[int]int, n/3)}
+		e := emitter{program: p, locals: make(map[ssa.Value]int, n), roots: make(map[int]int, n/3)}
 		e.Locals = make([]byte, 0, n)
 		e.Code = make(wasm.Buf, 0, 24*n)
 		e.Export = p.exports[fn]
@@ -774,7 +788,7 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 		m.Functions = append(m.Functions, e.Function)
 	}
 	for _, fn := range p.resultCellOrder {
-		e := emitter{program: p, resultPlan: p.resultCells[fn], locals: make(map[ssa.Value]int), tuples: make(map[ssa.Value][]int), roots: make(map[int]int)}
+		e := emitter{program: p, resultPlan: p.resultCells[fn], locals: make(map[ssa.Value]int), roots: make(map[int]int)}
 		if err := e.function(fn); err != nil {
 			return fmt.Errorf("%s: %s result cell: %w", fn.Prog.Fset.Position(fn.Pos()), fn.Name(), err)
 		}

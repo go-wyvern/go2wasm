@@ -69,6 +69,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 		e.helper("nonnull")
 		e.Code.Op(wasm.Drop)
 	}
+	e.Params = make([]byte, 0, len(fn.Params))
 	for _, p := range fn.Params {
 		t, err := e.localRepresentation(p.Type())
 		if err != nil {
@@ -85,6 +86,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 		e.Params = append(e.Params, wasm.I32)
 	}
 	results := fn.Signature.Results()
+	e.Results = make([]byte, 0, results.Len())
 	for i := 0; i < results.Len(); i++ {
 		t, err := e.localRepresentation(results.At(i).Type())
 		if err != nil {
@@ -213,13 +215,21 @@ func (e *emitter) function(fn *ssa.Function) error {
 				if next, ok := v.(*ssa.Next); ok {
 					tuple = nextTuple(next)
 				}
+				if tuple.Len() == 0 {
+					continue
+				}
+				if e.tuples == nil {
+					e.tuples = make(map[ssa.Value][]int)
+				}
+				ids := make([]int, tuple.Len())
 				for i := 0; i < tuple.Len(); i++ {
 					id, err := e.addLocal(tuple.At(i).Type())
 					if err != nil {
 						return err
 					}
-					e.tuples[v] = append(e.tuples[v], id)
+					ids[i] = id
 				}
+				e.tuples[v] = ids
 				continue
 			}
 			if e.suspends[fn] {

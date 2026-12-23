@@ -42,7 +42,8 @@ func CompactImports(m *Module) {
 		if !ok {
 			return
 		}
-		for _, ref := range refs {
+		for j := range refs {
+			ref := &refs[j]
 			if !ref.typ && !mark(ref.index) || ref.typ && ref.index >= oldFunctions+len(m.Types) {
 				return
 			}
@@ -75,7 +76,8 @@ func CompactImports(m *Module) {
 	// An unused imported function may still supply the signature of an
 	// indirect call or a typed block. Retain that signature as an extra type.
 	for _, refs := range references {
-		for _, ref := range refs {
+		for j := range refs {
+			ref := &refs[j]
 			if ref.typ && typeIndices[ref.index] < 0 {
 				typeIndices[ref.index] = len(imports) + len(m.Functions) + len(types)
 				types = append(types, m.Imports[ref.index])
@@ -84,9 +86,13 @@ func CompactImports(m *Module) {
 	}
 	for i, refs := range references {
 		code := m.Functions[i].Code
-		var updated Buf
+		if len(refs) == 0 {
+			continue
+		}
+		updated := make(Buf, 0, len(code))
 		start := 0
-		for _, ref := range refs {
+		for j := range refs {
+			ref := &refs[j]
 			updated = append(updated, code[start:ref.start]...)
 			index := 0
 			if ref.typ {

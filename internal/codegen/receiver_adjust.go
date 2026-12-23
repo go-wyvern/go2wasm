@@ -31,6 +31,9 @@ type embeddedReceiver struct {
 // promoted-method wrapper. The path keeps the complete concrete method set
 // while reusing the declaring method's callback slot.
 func (e *emitter) receiverAdjustment(sel *types.Selection, ancestor *sharedAncestor) (int, error) {
+	if ancestor != nil && ancestor.path != 0 {
+		return ancestor.path, nil
+	}
 	if path, ok := e.receiverSelections[sel]; ok {
 		return path, nil
 	}
@@ -45,6 +48,7 @@ func (e *emitter) receiverAdjustment(sel *types.Selection, ancestor *sharedAnces
 		for j := range e.recentReceivers {
 			prev := &e.recentReceivers[j]
 			if prev.receiver == sel.Recv() && slices.Equal(prev.fields, fields) {
+				ancestor.path = prev.path
 				return prev.path, nil
 			}
 		}
@@ -54,6 +58,7 @@ func (e *emitter) receiverAdjustment(sel *types.Selection, ancestor *sharedAnces
 		return 0, err
 	}
 	if ancestor != nil {
+		ancestor.path = path
 		e.recentReceivers[1] = e.recentReceivers[0]
 		e.recentReceivers[0] = embeddedReceiver{sel.Recv(), fields, path}
 	} else {

@@ -73,7 +73,7 @@ func (p *program) prepareReflectCalls(funcs []*ssa.Function) error {
 			// A method value omits the receiver. Method.Func passes it as the
 			// first argument. Visit both shapes and any function parameters.
 			isInterface := types.IsInterface(t)
-			for _, sel := range p.interfaceMethods(t) {
+			for _, sel := range p.localMethods(t) {
 				if !sel.Obj().Exported() {
 					continue
 				}

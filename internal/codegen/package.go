@@ -213,15 +213,11 @@ func (p *program) publicSymbols(pkg *types.Package) []string {
 // but cannot satisfy an interface method. Do not allocate a table entry
 // for its uninstantiated declaration when boxing the receiver.
 func (p *program) interfaceMethods(t types.Type) []*types.Selection {
-	if methods, ok := p.interfaceMethodSets[t]; ok {
-		return methods
-	}
-	methods := interfaceMethods(p.root.Prog.MethodSets.MethodSet(t))
-	if p.interfaceMethodSets == nil {
-		p.interfaceMethodSets = make(map[types.Type][]*types.Selection)
-	}
-	p.interfaceMethodSets[t] = methods
-	return methods
+	return p.methodsFor(t).all
+}
+
+func (p *program) localMethods(t types.Type) []*types.Selection {
+	return p.methodsFor(t).local
 }
 
 func interfaceMethods(set *types.MethodSet) []*types.Selection {
@@ -500,7 +496,7 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 					if p.reflection != nil {
 						p.retainReflected(x.X.Type(), add)
 					}
-					for _, sel := range p.interfaceMethods(x.X.Type()) {
+					for _, sel := range p.localMethods(x.X.Type()) {
 						if !p.hasImportedAdapter(sel) {
 							add(p.methodValue(sel))
 						}
