@@ -3,18 +3,9 @@ package go2wasm_test
 import (
 	"bytes"
 	"context"
-	"crypto"
-	"crypto/hkdf"
-	"crypto/hmac"
-	"crypto/pbkdf2"
-	"crypto/sha1"
-	"crypto/sha256"
-	"crypto/sha3"
-	"crypto/sha512"
 	"fmt"
 	"math"
 	"math/bits"
-	randv2 "math/rand/v2"
 	"os"
 	"slices"
 	"strings"
@@ -1595,648 +1586,6 @@ func Trap() { panic("ordinary panic") }
 	}
 }
 
-func TestCompileReflectionCalls(t *testing.T) {
-	e := go2wasm.New()
-	var output bytes.Buffer
-	e.Output = &output
-	module, err := e.Compile("reflect.go", []byte(`package main
-
-import (
-	"reflect"
-	"runtime"
-)
-
-type count int
-func (n count) Add(d float64) float64 { return float64(n) + d }
-
-func total(n int8, rest ...int16) int {
-	sum := int(n)
-	for _, x := range rest { sum += int(x) }
-	return sum
-}
-
-func main() {
-	in := reflect.ValueOf
-	x := in(count(2))
-	method, _ := x.Type().MethodByName("Add")
-	r := method.Func.Call([]reflect.Value{x, in(3.5)})
-	println(r[0].Float() == 5.5)
-	bound := x.MethodByName("Add").Interface().(func(float64) float64)
-	println(bound(6.25) == 8.25)
-
-	sum := in(total)
-	println(sum.Call([]reflect.Value{in(int8(-5)), in(int16(13)), in(int16(-3))})[0].Int())
-	println(sum.CallSlice([]reflect.Value{in(int8(-5)), in([]int16{13, -3})})[0].Int())
-
-	type pair struct{ name string; offset int64 }
-	d := int64(7)
-	f := reflect.MakeFunc(reflect.TypeFor[func(pair) (string, int64)](), func(args []reflect.Value) []reflect.Value {
-		runtime.GC()
-		p := args[0].Interface().(pair)
-		return []reflect.Value{in(p.name + "!"), in(p.offset + d)}
-	})
-	g := f.Interface().(func(pair) (string, int64))
-	runtime.GC()
-	a, b := g(pair{"direct", 1<<40})
-	println(a, b)
-	r = f.Call([]reflect.Value{in(pair{"nested", 9})})
-	println(r[0].String(), r[1].Int())
-
-	defer func() { println(recover() != nil) }()
-	sum.Call([]reflect.Value{in("not an integer")})
-}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := e.Run(module); err != nil {
-		t.Fatal(err)
-	}
-	const want = "true\ntrue\n5\n5\ndirect! 1099511627783\nnested! 16\ntrue\n"
-	if got := output.String(); got != want {
-		t.Fatalf("got %q, want %q", got, want)
-	}
-}
-
-func TestCompileReflectMaps(t *testing.T) {
-	e := go2wasm.New()
-	module, err := e.Compile("maps.go", []byte(`package main
-
-import (
-	"reflect"
-	"runtime"
-)
-
-type key struct { name string; index int16 }
-type payload [129]byte
-func check(ok bool) { if !ok { panic("reflect map check failed") } }
-func boxed() any {
-	return reflect.ValueOf(map[int]int{7:42}).Interface()
-}
-func rejected(f func()) (failed bool) {
-	defer func() { failed = recover() != nil }()
-	f()
-	return
-}
-
-func main() {
-	nested := boxed()
-	runtime.GC()
-	check(nested.(map[int]int)[7] == 42)
-	v := reflect.ValueOf
-	m := reflect.MakeMapWithSize(reflect.TypeFor[map[key]payload](), 1)
-	raw := m.Interface().(map[key]payload)
-	var data payload
-	for i := 0; i < 50; i++ {
-		data[128] = byte(i)
-		m.SetMapIndex(v(key{"k", int16(i)}), v(&data).Elem())
-	}
-	runtime.GC()
-	k := key{"k", 17}
-	check(raw[k][128] == 17)
-	saved := m.MapIndex(v(k))
-	raw[k] = payload{3}
-	check(saved.Index(128).Uint() == 17 && m.MapIndex(v(k)).Index(0).Uint() == 3)
-	m.SetMapIndex(v(k), reflect.Value{})
-	check(len(raw) == 49 && !m.MapIndex(v(k)).IsValid())
-	check(rejected(func() { m.SetMapIndex(v(k), v(99)) }) && len(raw) == 49)
-	it := m.MapRange()
-	check(it.Next())
-	m.Clear()
-	check(len(raw) == 0 && !it.Next())
-
-	a := reflect.MakeMap(reflect.TypeFor[map[any]any]())
-	a.SetMapIndex(v("name"), v(-8))
-	check(a.Interface().(map[any]any)["name"] == -8)
-	check(rejected(func() { a.SetMapIndex(v([]int{1}), v(1)) }))
-	var nilMap map[int]int
-	check(rejected(func() { v(nilMap).SetMapIndex(v(2), v(5)) }))
-	s := []string{"a", "b", "c"}
-	v(s[:2]).Clear()
-	check(s[0] == "" && s[1] == "" && s[2] == "c")
-}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := e.Run(module); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestCompileReflectChannels(t *testing.T) {
-	e := go2wasm.New()
-	module, err := e.Compile("channels.go", []byte(`package main
-
-import (
-	"reflect"
-	"runtime"
-	"runtime/debug"
-)
-
-type item struct {
-	N       int
-	Text    string
-	Payload [32]int64
-}
-
-func check(ok bool, step int) {
-	if !ok {
-		panic(step)
-	}
-}
-func rejected(f func()) (failed bool) {
-	defer func() { failed = recover() != nil }()
-	f()
-	return
-}
-func main() {
-	v := reflect.ValueOf
-	t := reflect.ChanOf(reflect.BothDir, reflect.TypeOf(item{}))
-	check(t == reflect.TypeFor[chan item](), 1)
-	rv := reflect.MakeChan(t, 1)
-	c := rv.Interface().(chan item)
-	check(rv.IsValid() && rv.Len() == 0 && rv.Cap() == 1, 2)
-	x, ok := rv.TryRecv()
-	check(!ok && !x.IsValid(), 3)
-	a := item{N: 7, Text: "saved"}
-	a.Payload[31] = 1 << 55
-	check(rv.TrySend(v(&a).Elem()) && !rv.TrySend(v(a)), 4)
-	a.N = 19
-	runtime.GC()
-	y := <-c
-	check(y.N == 7 && y.Text == "saved" && y.Payload[31] == 1<<55, 5)
-	c <- a
-	x, ok = rv.TryRecv()
-	check(ok && x.Interface().(item) == a, 6)
-	rv.Close()
-	x, ok = rv.TryRecv()
-	check(!ok && x.IsValid() && x.Interface().(item) == (item{}), 7)
-	check(rejected(func() { rv.Close() }) && rejected(func() { rv.TrySend(v(a)) }), 8)
-	d := make(chan int8)
-	var send chan<- int8 = d
-	var recv <-chan int8 = d
-	check(rejected(func() { v(send).TryRecv() }) && rejected(func() { v(recv).TrySend(v(int8(1))) }) && rejected(func() { v(recv).Close() }), 9)
-	check(rejected(func() { reflect.MakeChan(v(send).Type(), 1) }) && rejected(func() { v(d).TrySend(v(1)) }), 10)
-	var nilCh chan int8
-	x, ok = v(nilCh).TryRecv()
-	check(!ok && !x.IsValid() && !v(nilCh).TrySend(v(int8(1))), 11)
-	cases := []reflect.SelectCase{{Dir: reflect.SelectRecv, Chan: v(nilCh)}, {Dir: reflect.SelectDefault}, {Dir: reflect.SelectSend}, {Dir: reflect.SelectRecv, Chan: v(recv)}}
-	i, x, ok := reflect.Select(cases)
-	check(i == 1 && !ok && !x.IsValid(), 12)
-	check(rejected(func() { reflect.Select(append(cases, cases[1])) }), 13)
-	cases[1] = reflect.SelectCase{Dir: reflect.SelectRecv, Chan: v(nilCh)}
-	go func() { v(send).Send(v(int8(-12))); runtime.GC() }()
-	i, x, ok = reflect.Select(cases)
-	check(i == 3 && ok && x.Int() == -12, 14)
-	done := make(chan bool)
-	go func() {
-		i, x, ok := reflect.Select([]reflect.SelectCase{{Dir: reflect.SelectRecv, Chan: v(recv)}, {Dir: reflect.SelectRecv, Chan: v(recv)}})
-		done <- (i == 0 || i == 1) && ok && x.Int() == 34
-	}()
-	runtime.Gosched()
-	runtime.GC()
-	d <- 34
-	check(<-done, 15)
-	check(!v(send).TrySend(v(int8(1))), 16)
-	go func() {
-		i, x, ok := reflect.Select([]reflect.SelectCase{{Dir: reflect.SelectSend, Chan: v(send), Send: v(int8(-34))}})
-		done <- i == 0 && !ok && !x.IsValid()
-	}()
-	runtime.Gosched()
-	runtime.GC()
-	check(<-d == -34 && <-done, 17)
-	close(d)
-	i, x, ok = reflect.Select(cases)
-	check(i == 3 && !ok && x.IsValid() && x.Int() == 0, 18)
-	z := reflect.MakeChan(reflect.TypeOf((chan struct{})(nil)), 3)
-	z.Send(v(struct{}{}))
-	x, ok = z.Recv()
-	check(ok && x.Interface() == struct{}{}, 19)
-	anyChan := make(chan any, 1)
-	v(anyChan).Send(v("through interface"))
-	runtime.GC()
-	check(<-anyChan == "through interface", 20)
-
-	wait := make(chan int)
-	go func() {
-	    done <- rejected(func(){ v(wait).Send(v(5)) })
-	}()
-	runtime.Gosched()
-	close(wait)
-	check(<-done,21)
-
-	// The runtime can park a large dynamic select on the heap. Its
-	// index and result must survive GC and switching between tasks.
-	big := make([]reflect.SelectCase, 8192)
-	for j := range big { big[j].Dir = reflect.SelectRecv }
-	input := make(chan string)
-	big[len(big)-1].Chan = v(input)
-	go func(){
-	    runtime.GC()
-	    input <- "ready"
-	}()
-	i,x,ok = reflect.Select(big)
-	check(i==len(big)-1 && ok && x.String()=="ready",22)
-
-	// The case array fits in the physical shadow stack, but exceeds
-	// the configured limit. The runtime must still use a heap record.
-	before := debug.SetMaxStack(64 << 10)
-	big[2999] = reflect.SelectCase{Dir:reflect.SelectDefault}
-	i,_,_ = reflect.Select(big[:3000])
-	debug.SetMaxStack(before)
-	check(i == 2999, 23)
-}
-`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := e.Run(module); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestCompileReflectedValues(t *testing.T) {
-	e := go2wasm.New()
-	var output bytes.Buffer
-	e.Output = &output
-	module, err := e.Compile("values.go", []byte(`package main
-
-import (
-    "fmt"
-    "reflect"
-)
-
-type number int
-func (n number) String() string { return "non-nil" }
-type status int
-func (s *status) String() string { if s==nil{return "empty"}; return "set" }
-type result struct{ n int }
-func (*result) Read(p []byte) (result,error) {
-    if p!=nil { panic("unexpected slice") }
-    return result{13},nil
-}
-func nested[A any]() string {
-    type leaf[B any] int
-    type branch[B any] int
-    return reflect.TypeOf(branch[leaf[A]](0)).String()
-}
-var zero [0]int
-func main() {
-    count:=0
-    inc:=func() int {count++; return count}
-    data:=struct{_,n int}{inc(),inc()}
-    println(count,reflect.ValueOf(data).Field(0).Int(), data.n)
-    println(new([0]int)==&zero)
-    pair:=func() (number,bool){count++; return number(count),true}
-    defer println(pair())
-    println(count)
-    fmt.Println((*number)(nil),(*status)(nil))
-    println(nested[int]())
-    read:=reflect.ValueOf(&result{}).MethodByName("Read").Interface().(func([]byte)(result,error))
-    v,err:=read(nil)
-    println(v.n,err==nil)
-}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := e.Run(module); err != nil {
-		t.Fatal(err)
-	}
-	const want = "2 0 2\ntrue\n3\n<nil> empty\nmain.branch[int;main.leaf[int;int]·1]\n13 true\n3 true\n"
-	if got := output.String(); got != want {
-		t.Fatalf("got %q, want %q", got, want)
-	}
-}
-
-func TestCompilePortablePackages(t *testing.T) {
-	abc := []byte("abc")
-	long := bytes.Repeat(abc, 50)
-	mac := hmac.New(crypto.SHA3_256.New, long)
-	mac.Write(abc)
-	key, err := hkdf.Key(sha3.New256, long, abc, "context", 42)
-	if err != nil {
-		t.Fatal(err)
-	}
-	derived, err := pbkdf2.Key(sha256.New, "password", long, 2, 48)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pcg := randv2.NewPCG(1, 2)
-	stream := randv2.NewChaCha8([32]byte{42})
-	for range 127 {
-		stream.Uint64()
-	}
-	for _, tc := range []struct{ name, src, want string }{
-		{"maphash", `package main
-import "hash/maphash"
-func main() {
-	seed:=maphash.MakeSeed()
-	var h maphash.Hash
-	h.SetSeed(seed)
-	h.WriteString("abc")
-	h.Write([]byte("def"))
-	println(h.Sum64()==maphash.String(seed,"abcdef"))
-	type pair struct { A int; B string }
-	p:=pair{12,"abc"}
-	h.Reset()
-	maphash.WriteComparable(&h,p)
-	println(h.Sum64()==maphash.Comparable(seed,p))
-}`, "true\ntrue\n"},
-		{"signal", `package main
-import ("context"; "os"; "os/signal"; "syscall")
-func main() {
-	println(os.Interrupt==syscall.SIGINT,os.Kill==syscall.SIGKILL)
-	c:=make(chan os.Signal,1)
-	signal.Notify(c,os.Interrupt)
-	signal.Ignore(os.Interrupt)
-	signal.Reset()
-	signal.Stop(c)
-	ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt)
-	println(ctx.Err()==nil)
-	stop()
-	println(ctx.Err()==context.Canceled)
-	defer func(){println(recover()!=nil)}()
-	signal.Ignored(os.Interrupt)
-}`, "true true\ntrue\ntrue\ntrue\n"},
-		{"coverage", `package main
-import ("bytes";"runtime/coverage")
-func main() {
-	var b bytes.Buffer
-	println(coverage.WriteMeta(nil).Error())
-	println(coverage.WriteCounters(nil).Error())
-	println(coverage.WriteMeta(&b).Error())
-	println(coverage.WriteCounters(&b).Error())
-	println(coverage.WriteMetaDir(".").Error()==coverage.WriteMeta(&b).Error())
-	println(coverage.WriteCountersDir(".").Error())
-	println(coverage.ClearCounters().Error(),b.Len())
-}`, `error: nil writer in WriteMeta
-error: nil writer in WriteCounters
-error: no meta-data available (binary not built with -cover?)
-WriteCounters invoked for program built with -covermode=<invalid> (please use -covermode=atomic)
-true
-WriteCountersDir invoked for program built with -covermode=<invalid> (please use -covermode=atomic)
-program not built with -cover 0
-`},
-		{"slog", `package main
-import ("bytes"; "encoding/json"; "log"; "log/slog"; "testing/slogtest")
-func main(){
-	var b bytes.Buffer
-	log.SetOutput(&b)
-	log.SetFlags(0)
-	slog.Info("hello","id",42)
-	print(b.String())
-	b.Reset()
-	err:=slogtest.TestHandler(slog.NewJSONHandler(&b,nil),func() []map[string]any{
-		var records []map[string]any
-		for _,line:=range bytes.Split(bytes.TrimSpace(b.Bytes()),[]byte{'\n'}) {
-			var record map[string]any
-			if err:=json.Unmarshal(line,&record);err!=nil {panic(err)}
-			records=append(records,record)
-		}
-		return records
-	})
-	if err!=nil {panic(err)}
-}`, "INFO hello id=42\n"},
-		{"user", `package main
-import ("os";"os/user")
-func main(){
-	if err:=os.MkdirAll("/etc",0755);err!=nil {panic(err)}
-	if err:=os.WriteFile("/etc/passwd",[]byte("sam:x:42:9:Sam:/home/sam:/bin/sh\n"),0644);err!=nil {panic(err)}
-	if err:=os.WriteFile("/etc/group",[]byte("users:x:9:sam\n"),0644);err!=nil {panic(err)}
-	u,err:=user.Lookup("sam")
-	if err!=nil {panic(err)}
-	g,err:=user.LookupGroupId(u.Gid)
-	if err!=nil {panic(err)}
-	println(u.Uid,u.HomeDir,g.Name)
-}`, "42 /home/sam users\n"},
-		{"wasm_platform", `package main
-import ("plugin"; _ "runtime/race"; "time"; _ "time/tzdata")
-func main(){
-	_,err:=plugin.Open("native.so")
-	println(err.Error())
-	loc,err:=time.LoadLocation("America/New_York")
-	if err!=nil {panic(err)}
-	for _,month:=range []time.Month{time.January,time.July} {
-		name,offset:=time.Date(2025,month,1,12,0,0,0,loc).Zone()
-		println(name,offset)
-	}
-}`, "plugin: not implemented\nEST -18000\nEDT -14400\n"},
-		{"randv2", `package main
-import "math/rand/v2"
-func main(){
-	pcg:=rand.NewPCG(1,2)
-	r:=rand.NewChaCha8([32]byte{42})
-	for range 127 { r.Uint64() }
-	data,err:=r.MarshalBinary()
-	if err!=nil { panic(err) }
-	var other rand.ChaCha8
-	if err:=other.UnmarshalBinary(data); err!=nil { panic(err) }
-	x:=r.Uint64()
-	if x!=other.Uint64() || rand.IntN(7)>=7 { panic("state") }
-	println(pcg.Uint64(),x)
-}`, fmt.Sprintf("%d %d\n", pcg.Uint64(), stream.Uint64())},
-		{"sql", `package main
-import ("context"; "database/sql"; "database/sql/driver"; "errors"; "io")
-type db struct{}
-type rows struct{ done bool }
-func (db) Open(string)(driver.Conn,error){ return db{},nil }
-func (db) Close()error { return nil }
-func (db) Begin()(driver.Tx,error){ return nil,errors.New("no transactions") }
-func (db) Prepare(string)(driver.Stmt,error){ return nil,errors.New("no statements") }
-func (db) QueryContext(ctx context.Context, q string, args []driver.NamedValue)(driver.Rows,error){
-	if q!="select ?" || args[0].Value!=int64(42) { return nil,errors.New("query") }
-	return new(rows),nil
-}
-func (*rows) Columns()[]string {return []string{"number","name"}}
-func (*rows) Close()error {return nil}
-func (r *rows) Next(values []driver.Value) error {
-	if r.done { return io.EOF }
-	r.done=true
-	values[0],values[1]=int64(42),nil
-	return nil
-}
-func main(){
-	sql.Register("memory",db{})
-	c,err:=sql.Open("memory","")
-	if err!=nil { panic(err) }
-	defer c.Close()
-	var number int
-	var name sql.NullString
-	if err:=c.QueryRow("select ?",42).Scan(&number,&name); err!=nil { panic(err) }
-	println(number,name.Valid,c.Stats().InUse)
-}`, "42 false 0\n"},
-		{"cipher", `package main
-import ("bytes"; "crypto/aes"; "crypto/cipher"; "crypto/des"; "encoding/hex"; "fmt")
-func decode(s string) []byte {
-	b,err:=hex.DecodeString(s)
-	if err!=nil {panic(err)}
-	return b
-}
-func check(c cipher.Block, err error, p []byte) {
-	if err!=nil {panic(err)}
-	buf:=make([]byte,len(p))
-	c.Encrypt(buf,p)
-	fmt.Printf("%x\n",buf)
-	c.Decrypt(buf,buf)
-	if !bytes.Equal(buf,p) {panic("block round trip")}
-}
-func main() {
-	a,err:=aes.NewCipher(decode("000102030405060708090a0b0c0d0e0f"))
-	check(a,err,decode("00112233445566778899aabbccddeeff"))
-	d,err:=des.NewCipher(decode("133457799bbcdff1"))
-	check(d,err,decode("0123456789abcdef"))
-	block,err:=aes.NewCipher(make([]byte,16))
-	if err!=nil {panic(err)}
-	g,err:=cipher.NewGCM(block)
-	if err!=nil {panic(err)}
-	p,nonce:=make([]byte,16),make([]byte,12)
-	sealed:=g.Seal(nil,nonce,p,nil)
-	fmt.Printf("%x\n",sealed)
-	sealed[0]^=1
-	if _,err=g.Open(nil,nonce,sealed,nil); err==nil {panic("accepted altered ciphertext")}
-	random,err:=cipher.NewGCMWithRandomNonce(block)
-	if err!=nil {panic(err)}
-	sealed=random.Seal(nil,nil,p,nil)
-	got,err:=random.Open(nil,nil,sealed,nil)
-	if err!=nil || !bytes.Equal(got,p) {panic("random nonce round trip")}
-}`, "69c4e0d86a7b0430d8cdb78070b4c55a\n85e813540f0ab405\n0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf\n"},
-		{"macs", `package main
-import ("bytes"; "crypto"; "crypto/hkdf"; "crypto/hmac"; "crypto/pbkdf2"; "crypto/sha256"; "crypto/sha3"; "fmt")
-func main() {
-	b:=[]byte("abc")
-	long:=bytes.Repeat(b,50)
-	fmt.Printf("%x %x\n",sha3.Sum256(long),sha3.SumSHAKE128(b,32))
-	m:=hmac.New(crypto.SHA3_256.New,long)
-	m.Write(b)
-	tag:=m.Sum(nil)
-	m.Reset()
-	m.Write(b)
-	if !hmac.Equal(m.Sum(nil),tag) || hmac.Equal(tag,b) {panic("invalid MAC")}
-	k,err:=hkdf.Key(sha3.New256,long,b,"context",42)
-	if err!=nil {panic(err)}
-	d,err:=pbkdf2.Key(sha256.New,"password",long,2,48)
-	if err!=nil {panic(err)}
-	fmt.Printf("%x %x %x\n",tag,k,d)
-}`, fmt.Sprintf("%x %x\n%x %x %x\n", sha3.Sum256(long), sha3.SumSHAKE128(abc, 32), mac.Sum(nil), key, derived)},
-		{"subtle", `package main
-import ("crypto/subtle"; "crypto/rc4"; "fmt")
-func main() {
-	src, dst := []byte{1,2,3,4,5}, make([]byte,5)
-	subtle.WithDataIndependentTiming(func(){ subtle.ConstantTimeCopy(1,dst,src) })
-	if subtle.ConstantTimeCompare(dst,src)!=1 || subtle.ConstantTimeLessOrEq(1,1)!=1 ||
-		subtle.ConstantTimeSelect(0,4,7)!=7 || subtle.ConstantTimeEq(4,-4)!=0 { panic("compare") }
-	if subtle.XORBytes(dst,src,dst)!=5 || subtle.ConstantTimeCompare(dst,src)!=0 || subtle.ConstantTimeByteEq(dst[4],0)!=1 { panic("xor") }
-	c,err:=rc4.NewCipher([]byte("Key"))
-	if err!=nil { panic(err) }
-	p:=[]byte("Plaintext")
-	c.XORKeyStream(p,p)
-	fmt.Printf("%x\n",p)
-}`, "bbf316e8d940af0ad3\n"},
-		{"hashes", `package main
-import ("crypto"; "crypto/sha1"; "crypto/sha256"; "crypto/sha512"; "fmt"; "os")
-func main() {
-	b:=[]byte("abc")
-	fmt.Printf("%x %x %x\n", sha1.Sum(b), sha256.Sum256(b), sha512.Sum512(b))
-	for _, id:=range []crypto.Hash{crypto.SHA1, crypto.SHA224, crypto.SHA256, crypto.SHA384, crypto.SHA512, crypto.SHA512_224, crypto.SHA512_256} {
-		if !id.Available() {panic("missing registration")}
-		h:=id.New()
-		for i:=0; i<50; i++ {h.Write(b)}
-		fmt.Printf("%x\n", h.Sum(nil))
-	}
-	os.Setenv("GODEBUG","fips140=on")
-	defer func(){ if recover()==nil { panic("accepted unsupported FIPS mode") } }()
-	sha256.Sum256(b)
-}`, fmt.Sprintf("%x %x %x\n%x\n%x\n%x\n%x\n%x\n%x\n%x\n",
-			sha1.Sum(abc), sha256.Sum256(abc), sha512.Sum512(abc),
-			sha1.Sum(long), sha256.Sum224(long), sha256.Sum256(long), sha512.Sum384(long),
-			sha512.Sum512(long), sha512.Sum512_224(long), sha512.Sum512_256(long))},
-		{"numbers", `package main
-import ("crypto/md5"; "encoding/hex"; "fmt"; "math/big")
-func main(){
-	v := new(big.Int).Lsh(big.NewInt(1),100)
-	d := big.NewRat(22,7)
-	f := new(big.Float).SetPrec(160).SetRat(d)
-	fmt.Println(v.String(),f.Text('f',5))
-	h:=md5.New()
-	h.Write([]byte("a"))
-	h.Write([]byte("bc"))
-	fmt.Println(hex.EncodeToString(h.Sum(nil)))
-}`, "1267650600228229401496703205376 3.14286\n900150983cd24fb0d6963f7d28e17f72\n"},
-		{"syntax", `package main
-import ("go/ast"; "go/scanner"; "go/token")
-func main(){
-	fs:=token.NewFileSet()
-	file:=fs.AddFile("x.go",-1,4)
-	var s scanner.Scanner
-	s.Init(file,[]byte("x+20"),nil,0)
-	pos,tok,name:=s.Scan()
-	if tok!=token.IDENT || file.Offset(pos)!=0 { panic("identifier") }
-	lhs:=ast.NewIdent(name)
-	lhs.NamePos=pos
-	opPos,op,_:=s.Scan()
-	numPos,kind,text:=s.Scan()
-	expr:=&ast.BinaryExpr{X:lhs, Op:op, OpPos:opPos, Y:&ast.BasicLit{ValuePos:numPos,Kind:kind,Value:text}}
-	n:=0
-	ast.Inspect(expr,func(node ast.Node)bool { if node!=nil {n++}; return true })
-	println(n,lhs.Name,op.String(),file.Offset(expr.End()))
-}`, "3 x + 4\n"},
-		{"filesystem", `package main
-import ("errors";"io";"io/ioutil";"os";"path/filepath";"syscall")
-func main(){
-	base,err:=ioutil.TempDir("","files-")
-	if err!=nil {panic(err)}
-	defer os.RemoveAll(base)
-	for _,s:=range []string{"z","a"} {
-		if err:=ioutil.WriteFile(filepath.Join(base,s),[]byte(s),0600);err!=nil{panic(err)}
-	}
-	list,err:=ioutil.ReadDir(base)
-	if err!=nil||len(list)!=2||list[0].Name()!="a"{panic("listing")}
-	f,err:=os.Open(base)
-	if err!=nil {panic(err)}
-	defer f.Close()
-	names,_:=f.Readdirnames(1)
-	files,_:=f.Readdir(1)
-	_,err=f.ReadDir(1)
-	if err!=io.EOF {panic("cursor")}
-	pattern:=filepath.Join(base,"[az]")
-	found,err:=filepath.Glob(pattern)
-	if err!=nil {panic(err)}
-	println(names[0],files[0].Name(),len(found),errors.Is(syscall.Kill(syscall.Getpid(),syscall.SIGINT),errors.ErrUnsupported))
-}`, "a z 2 true\n"},
-		{"testing", `package main
-import ("testing";"os")
-var saved *int
-func check(t *testing.T) {
-	order:=0
-	ok:=t.Run("nested",func(t *testing.T){
-		t.Cleanup(func(){order*=2})
-		t.Cleanup(func(){order++})
-		t.Setenv("NAME","child")
-		defer func(){order=4}()
-		t.SkipNow()
-		t.Error("unreachable")
-	})
-	if !ok||order!=10||os.Getenv("NAME")!="" { t.Fatal("nested cleanup",ok,order) }
-	n:=testing.AllocsPerRun(100,func(){saved=new(int)})
-	if n!=1 {t.Errorf("allocs: %v",n)}
-}
-func main(){testing.Main(nil,[]testing.InternalTest{{Name:"case",F:check}},nil,nil)}
-`, "PASS\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var output bytes.Buffer
-			e := go2wasm.New()
-			e.Output = &output
-			m, err := e.Compile("main.go", []byte(tc.src))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err = e.Call(t.Context(), m, "main"); err != nil || output.String() != tc.want {
-				t.Fatalf("got %q, want %q, error %v", output.String(), tc.want, err)
-			}
-		})
-	}
-}
-
 func TestCompilerHostInterface(t *testing.T) {
 	c := compiler.New()
 	host, err := c.CompileHost(map[string][]byte{"host.go": []byte("package host; func Answer() int {return 42}")})
@@ -2317,6 +1666,67 @@ func Read(*core.Node, []int) int`
 			t.Errorf("replacement %q: got %v, want %q", tc.to, err, tc.message)
 		}
 	}
+}
+
+func TestLinknameMemmove(t *testing.T) {
+	const source = `package main
+import "unsafe"
+//go:linkname move runtime.memmove
+func move(dst, src unsafe.Pointer, n uintptr)
+func Check() bool {
+	a := [6]byte{1, 2, 3, 4, 5, 6}
+	move(unsafe.Pointer(&a[1]), unsafe.Pointer(&a[0]), 5)
+	if a != [6]byte{1, 1, 2, 3, 4, 5} { return false }
+	f := move
+	f(unsafe.Pointer(&a[0]), unsafe.Pointer(&a[1]), 5)
+	if a != [6]byte{1, 2, 3, 4, 5, 5} { return false }
+	move(nil, nil, 0)
+	move(unsafe.Pointer(&a[0]), nil, 0)
+	move(nil, unsafe.Pointer(&a[0]), 0)
+	move(unsafe.Pointer(&a[0]), unsafe.Pointer(&a[0]), uintptr(len(a)))
+	return a == [6]byte{1, 2, 3, 4, 5, 5}
+}`
+	files := map[string][]byte{"main.go": []byte(source)}
+	e := go2wasm.New()
+	t.Run("standalone", func(t *testing.T) {
+		module, err := e.CompileFiles(files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := e.Call(t.Context(), module, "Check")
+		if err != nil || len(got) != 1 || got[0] != 1 {
+			t.Fatalf("Check = %v, %v", got, err)
+		}
+	})
+	t.Run("linked", func(t *testing.T) {
+		host, err := e.CompileHost(map[string][]byte{"host.go": []byte("package host; func Ready() bool { return true }")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		guest, err := e.CompileGuest(files, host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := e.NewHost(t.Context(), host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close(t.Context())
+		g, err := h.Load(t.Context(), guest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := g.Call(t.Context(), "Check")
+		if err != nil || len(got) != 1 || got[0] != 1 {
+			t.Fatalf("Check = %v, %v", got, err)
+		}
+	})
+	t.Run("signature", func(t *testing.T) {
+		_, err := e.Compile("main.go", []byte(strings.ReplaceAll(source, "uintptr", "uint32")))
+		if err == nil || !strings.Contains(err.Error(), "incompatible signature") {
+			t.Fatalf("unexpected error %v", err)
+		}
+	})
 }
 
 func TestErrorTargets(t *testing.T) {

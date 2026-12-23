@@ -270,3 +270,363 @@ func Check()bool{sample.n=7;return consume(sample)==7&&sample.n==41}
 		})
 	}
 }
+
+func TestCallerOwnedAggregateResults(t *testing.T) {
+	const source = `package example
+import("runtime";"weak")
+type Item struct{N int64;P *int}
+func makeItem(n int64,p *int)Item{return Item{N:n,P:p}}
+func forward(n int64,p *int)Item{return makeItem(n,p)}
+func sum(v Item)int64{return v.N+int64(*v.P)}
+func newInt(n int)*int{return &n}
+func readAfterGC(v Item)int64{runtime.GC();return sum(v)}
+func mutateCopy(v Item)int64{v.N++;runtime.GC();return sum(v)}
+func NoCopies()bool{
+    x:=19
+    var before,after runtime.MemStats
+    runtime.ReadMemStats(&before)
+    for i:=int64(0);i<128;i++{if sum(forward(i,&x))!=i+19{return false}}
+    runtime.ReadMemStats(&after)
+    return after.Mallocs==before.Mallocs
+}
+func Check()bool{
+    a:=forward(5,newInt(9))
+    if readAfterGC(a)!=14||mutateCopy(a)!=15||sum(a)!=14{return false}
+    b:=forward(11,newInt(13))
+    runtime.GC()
+    return sum(a)==14&&sum(b)==24
+}
+func newItem(n int)Item{return Item{N:7,P:newInt(n)}}
+func panicItem(p *int)Item{return Item{N:int64(*p),P:p}}
+func Panic()(ok bool){defer func(){ok=recover()!=nil}();var p *int;_=panicItem(p);return false}
+func discard(v Item)int{return *v.P}
+func Drop()bool{
+    v:=newItem(42)
+    w:=weak.Make(v.P)
+    if discard(v)!=42{return false}
+    runtime.GC()
+    return w.Value()==nil
+}
+var indirect=forward
+func Indirect()bool{
+    a:=indirect(17,newInt(19))
+    b:=indirect(23,newInt(29))
+    runtime.GC()
+    return sum(a)==36&&sum(b)==52
+}
+func wait(v Item,ch chan bool)int64{<-ch;runtime.GC();return sum(v)}
+func Suspended()bool{
+    ch:=make(chan bool)
+    go func(){runtime.GC();ch<-true}()
+    return wait(forward(31,newInt(37)),ch)==68
+}
+`
+	for _, bits := range []int{32, 64} {
+		t.Run(map[int]string{32: "wasm32", 64: "int64-pointer32"}[bits], func(t *testing.T) {
+			e := New()
+			e.IntBits = bits
+			code, err := e.Compile("result.go", []byte(source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"NoCopies", "Check", "Drop", "Indirect", "Suspended", "Panic"} {
+				got, err := e.Call(t.Context(), code, name)
+				if err != nil || len(got) != 1 || got[0] != 1 {
+					t.Fatalf("%s=%v,%v", name, got, err)
+				}
+			}
+		})
+	}
+}
+
+func TestLinkCallerOwnedAggregateResults(t *testing.T) {
+	for _, bits := range []int{32, 64} {
+		t.Run(map[int]string{32: "wasm32", 64: "int64-pointer32"}[bits], func(t *testing.T) {
+			e := New()
+			e.IntBits = bits
+			host, err := e.CompileHost(files(`package host
+import "runtime"
+type Item struct{N int64;P *int}
+func Make(n int64,p *int)Item{return Item{n,p}}
+func Forward(n int64,p *int)Item{return Make(n,p)}
+func local(v Item)int64{return v.N+int64(*v.P)}
+func Sum(n int64)int64{x:=int(7);return local(Forward(n,&x))}
+func Apply(f func(Item)int64,n int64)int64{x:=int(11);v:=Forward(n,&x);runtime.GC();return f(v)}
+`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			guest, err := New().CompileGuest(files(`package main
+import("runtime";"host")
+func Check()bool{
+    x:=13
+    a:=host.Forward(17,&x)
+    b:=host.Forward(19,&x)
+    runtime.GC()
+    return a.N==17&&b.N==19&&a.P==&x&&host.Sum(23)==30&&host.Apply(func(v host.Item)int64{return v.N+int64(*v.P)},29)==40
+}
+`), host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := openHost(t, host)
+			g := loadGuest(t, h, guest)
+			checkCall(t, g, "Check", 1)
+		})
+	}
+}
+
+func TestScalarLifetimes(t *testing.T) {
+	const src = `package sample
+ import ("runtime"; "sync"; "unsafe";"path/filepath")
+ type Pair struct{ X,Y float64 }
+ type Array [2]float64
+ func (p *Pair) array() Array {return *(*Array)(unsafe.Pointer(p))}
+ func from(a Array) Pair {return *(*Pair)(unsafe.Pointer(&a))}
+ func copyPair(p *Pair) Pair {return *p}
+ func sum(p Pair) float64{return p.X+p.Y}
+ func change(a Array) Array {a[0]++;return a}
+ func Check()bool{
+   p:=Pair{3,4}
+   a:=p.array()
+   after:=change(a)
+   q:=copyPair(&p)
+   p.X=99
+   runtime.GC()
+   if a[0]!=3 || after[0]!=4 || sum(from(a))!=7||sum(q)!=7 {return false}
+   var m sync.Map
+   m.Store(uint64(10),p)
+   if !m.CompareAndSwap(uint64(10),p,q){return false}
+   m.Range(func(k,v any) bool {m.Store("second",7);m.Delete(k);return true})
+   if _,ok:=m.Load(uint64(10));ok {return false}
+   if v,ok:=m.Load("second");!ok||v.(int)!=7{return false}
+   m.Clear()
+   if v,ok:=m.LoadOrStore(42,nil);ok||v!=nil{return false}
+   if v,ok:=m.LoadAndDelete(42);!ok||v!=nil{return false}
+   m.Store(42,p)
+   if !m.CompareAndDelete(42,p){return false}
+   c:=make(chan struct{},1)
+   for i:=0;i<32;i++ {select{case <-c:return false;default:}}
+   c<-struct{}{}
+   select {case _,ok:=<-c:if !ok{return false};default:return false}
+   close(c)
+   select {case _,ok:=<-c:if ok{return false};default:return false}
+   return filepath.Clean("/a/b.c")=="/a/b.c" && filepath.Clean("a/../b/./c/")=="b/c" && filepath.Clean("//") == "/" && filepath.Clean("")=="."
+ }
+ func Fault()(ok bool) {defer func(){ok=recover()!=nil}();return sum(copyPair(nil))==0}
+ func captures(n int32)(func()int32,func()int32){
+    p:=new(int32)
+    *p=n
+    read:=func() int32{return *p+n}
+    runtime.Gosched()
+    if n>0 {*p++}
+    return read,func()int32{runtime.GC();return *p-n}
+ }
+ func Captures()bool{
+    a,b:=captures(3)
+    x:=int32(3)
+    read:=func()int32{return x}
+    write:=func(){x++}
+    write()
+    return read()==4 && b()==1 && a()==7
+ }
+ func IDs()bool{
+    id:=runtime.GoroutineID()
+    c:=make(chan uint64)
+    go func(){a:=runtime.GoroutineID();runtime.Gosched();if a!=runtime.GoroutineID(){a=0}; c<-a}()
+    other:=<-c
+    return other!=0 && other!=id && id!=0 && runtime.GoroutineID()==id
+ }`
+	for _, bits := range []int{32, 64} {
+		e := New()
+		e.IntBits = bits
+		code, err := e.Compile("check.go", []byte(src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"Check", "Fault", "IDs", "Captures"} {
+			got, err := e.Call(t.Context(), code, name)
+			if err != nil || len(got) != 1 || got[0] != 1 {
+				t.Fatalf("int%d %s = %v, %v", bits, name, got, err)
+			}
+		}
+	}
+}
+
+func TestDeferredScalarArguments(t *testing.T) {
+	const source = `package probe
+type state struct { offset int }
+func deferred(s *state) (got int) {
+	defer func(n int){got=n}(s.offset-1)
+	s.offset=99
+	return
+}
+func suspended(s *state) (got int) {
+	ready:=make(chan bool,1)
+	ready<-true
+	defer func(n int){<-ready;got=n}(s.offset*3+1)
+	s.offset=111
+	return
+}
+func Check() bool {return deferred(&state{offset:9})==8 && suspended(&state{offset:7})==22}
+`
+	for _, bits := range []int{32, 64} {
+		t.Run(map[int]string{32: "int32", 64: "int64"}[bits], func(t *testing.T) {
+			e := New()
+			e.IntBits = bits
+			module, err := e.Compile("defer.go", []byte(source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := e.Call(t.Context(), module, "Check")
+			if err != nil || len(got) != 1 || got[0] != 1 {
+				t.Fatalf("Check=%v,%v", got, err)
+			}
+		})
+	}
+}
+
+func TestInterfaceWrapperLifetime(t *testing.T) {
+	const source = `package probe
+import "runtime"
+type box struct { V any }
+type other struct { V any }
+func wrap(b box) any { return b }
+func Check() bool {
+	var a [64]any
+	var b box
+	if wrap(b).(box).V != nil { return false }
+	for i:=range a {
+		b.V = i
+		a[i] = wrap(b)
+	}
+	b.V = "first"
+	first := wrap(b)
+	alt := any(other{b.V})
+	b.V = new(int)
+	*b.V.(*int) = 45
+	last := wrap(b)
+	b.V = nil
+	runtime.GC()
+	for i,v := range a {
+		if v.(box).V.(int) != i { return false }
+	}
+	if _,ok := alt.(box); ok { return false }
+	return first.(box).V == "first" && alt.(other).V == "first" && *last.(box).V.(*int) == 45
+}
+`
+	for _, bits := range []int{32, 64} {
+		e := New()
+		e.IntBits = bits
+		module, err := e.Compile("box.go", []byte(source))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := e.Call(t.Context(), module, "Check")
+		if err != nil || len(got) != 1 || got[0] != 1 {
+			t.Fatalf("int%d standalone=%v,%v", bits, got, err)
+		}
+		host, err := e.CompileHost(files("package host"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		guest, err := e.CompileGuest(files(source), host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkCall(t, loadGuest(t, openHost(t, host), guest), "Check", 1)
+	}
+}
+
+func TestTemporaryRootsAcrossSafePoints(t *testing.T) {
+	const source = `package probe
+import ("runtime";"unsafe")
+type node struct { next *node; items [2]*node; value int }
+func makeNode(v int) *node { return &node{value:v} }
+func immediate(p *node) int {
+	p.next.value += p.items[1].value
+	return p.next.value
+}
+func retained() int {
+	p:=makeNode(3)
+	p.next=makeNode(17)
+	q:=p.next
+	p=nil
+	runtime.GC()
+	return q.value
+}
+func fromAddress(address uintptr) int {
+	runtime.GC()
+	for i:=0;i<8;i++ { p:=makeNode(i);runtime.KeepAlive(p) }
+	return (*node)(unsafe.Pointer(address)).value
+}
+func addressRoot() int { return fromAddress(uintptr(unsafe.Pointer(makeNode(91)))) }
+func snapshot() int {
+	p:=makeNode(2)
+	p.next=makeNode(29)
+	copy:=*p
+	p=nil
+	runtime.GC()
+	return copy.next.value
+}
+func acrossBlocks(flag bool) int {
+	p:=makeNode(37)
+	q:=p
+	if flag { runtime.GC();q=makeNode(q.value+4) }
+	runtime.GC()
+	return q.value
+}
+func acrossSuspend() int {
+	p:=makeNode(43)
+	done:=make(chan bool)
+	go func(){runtime.GC();done<-true}()
+	<-done
+	return p.value
+}
+func Check() bool {
+	p:=&node{next:makeNode(5)}
+	p.items[1]=makeNode(7)
+	return immediate(p)==12 && retained()==17 && addressRoot()==91 && snapshot()==29 && acrossBlocks(true)==41 && acrossBlocks(false)==37 && acrossSuspend()==43
+}
+`
+	for _, bits := range []int{32, 64} {
+		t.Run(map[int]string{32: "int32", 64: "int64"}[bits], func(t *testing.T) {
+			e := New()
+			e.IntBits = bits
+			module, err := e.Compile("roots.go", []byte(source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := e.Call(t.Context(), module, "Check")
+			if err != nil || len(got) != 1 || got[0] != 1 {
+				t.Fatalf("standalone=%v,%v", got, err)
+			}
+			e.Packages = map[string]map[string][]byte{"example.org/shared": files(`package shared
+import "runtime"
+type Node struct { value int }
+func New(n int) *Node {return &Node{value:n}}
+func Read(p *Node,n int) bool {runtime.GC();return p.value==n}
+func Invoke(f func() bool) bool {runtime.GC();return f()}
+`)}
+			host, err := e.CompileHostPackages(files("package host\nimport _ \"example.org/shared\""), "example.org/shared")
+			if err != nil {
+				t.Fatal(err)
+			}
+			guestSource := files(source)
+			guestSource["shared.go"] = []byte(`package probe
+import "example.org/shared"
+func CheckHostRoots() bool {
+	p:=makeNode(59)
+	return shared.Read(shared.New(61),61) && shared.Invoke(func()bool{return p.value==59})
+}
+`)
+			guest, err := New().CompileGuest(guestSource, host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			instance := loadGuest(t, openHost(t, host), guest)
+			checkCall(t, instance, "Check", 1)
+			checkCall(t, instance, "CheckHostRoots", 1)
+		})
+	}
+}
