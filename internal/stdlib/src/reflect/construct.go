@@ -87,8 +87,17 @@ func canonicalFunc(t *rtype) *rtype {
 	return internType(&copy)
 }
 func internType(t *rtype) *rtype {
+	unnamedPtr := t.kind == Pointer && t.name == ""
 	for u := knownTypes; u != nil; u = u.next {
-		if t.kind == u.kind && sameType(t, u) {
+		if t.kind != u.kind {
+			continue
+		}
+		// Reject unrelated pointers before the full structural comparison.
+		// Linked modules can have distinct records for the same element.
+		if unnamedPtr && u.name == "" && !sameIdentity(t.elem, u.elem) {
+			continue
+		}
+		if sameType(t, u) {
 			return u
 		}
 	}
@@ -129,7 +138,16 @@ func methodType(template, receiver *rtype, id uint64, bound *rtype) *rtype {
 	t.in[0] = receiver
 	t.next = nil
 	for u := knownTypes; u != nil; u = u.next {
-		if u.kind == Func && sameType(&t, u) {
+		if u.kind != Func {
+			continue
+		}
+		// The receiver is always the first input of an unbound method.
+		// Leave named types and the full signature check to sameType.
+		if t.name == "" && u.name == "" && (len(u.in) != len(t.in) ||
+			len(u.out) != len(t.out) || !sameIdentity(u.in[0], receiver)) {
+			continue
+		}
+		if sameType(&t, u) {
 			return u
 		}
 	}

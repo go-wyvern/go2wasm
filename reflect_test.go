@@ -579,3 +579,25 @@ func Check() bool {
 }`)
 	gcCheck(t, m, "Check", 1)
 }
+
+func TestReflectPointerIdentityAcrossGC(t *testing.T) {
+	m := gcModule(t, `package probe
+import ("reflect"; "runtime")
+type A struct{ N int }
+type B struct{ N int }
+type Named *A
+type Alias = A
+func Check() bool {
+	a, b := reflect.TypeOf(A{}), reflect.TypeOf(B{})
+	ptr := reflect.PointerTo(a)
+	if ptr != reflect.TypeOf((*Alias)(nil)) || ptr == reflect.TypeOf(Named(nil)) || ptr == reflect.PointerTo(b) {
+		return false
+	}
+	pa := reflect.PointerTo(reflect.ArrayOf(7, a))
+	pb := reflect.PointerTo(reflect.ArrayOf(7, b))
+	runtime.GC()
+	return pa != pb && pa == reflect.PointerTo(reflect.ArrayOf(7, a)) &&
+		pb == reflect.PointerTo(reflect.ArrayOf(7, b)) && pa.Elem().Elem() == a && pb.Elem().Elem() == b
+}`)
+	gcCheck(t, m, "Check", 1)
+}

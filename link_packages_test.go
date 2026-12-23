@@ -524,6 +524,8 @@ func (c Cell) Read() int32 { return c.Value }
 func (c Cell) hidden() int32 { return c.Value }
 func Hidden(v interface{hidden() int32}) int32 { return v.hidden() }
 func (c Cell) Add(v int32) int32 { return c.Value + v }
+func (c Cell) Sum(v ...int32) int32 { return c.Value }
+func (c Cell) Count(v []int32) int32 { return int32(len(v)) }
 type Scale struct { Factor int32 }
 func (s *Scale) Gain() int32 { return s.Factor }
 func (s *Scale) Half() int32 { return s.Factor / 2 }
@@ -557,6 +559,14 @@ func Interface() int32 { return base.Read(item()) }
 func Reflected() int32 { return base.ReflectRead(item()) }
 func ReflectedAdd() int32 { return base.ReflectAdd(item()) - 2 }
 func Identity() bool {
+	outer := reflect.PointerTo(reflect.TypeOf(Outer{}))
+	if outer != reflect.TypeOf((*Outer)(nil)) || reflect.PointerTo(reflect.TypeOf(base.Cell{})) != reflect.TypeOf((*base.Cell)(nil)) { return false }
+	sum, ok := outer.MethodByName("Sum")
+	if !ok || sum.Type != reflect.TypeOf((func(*Outer, ...int32) int32)(nil)) { return false }
+	count, ok := outer.MethodByName("Count")
+	if !ok || count.Type != reflect.TypeOf((func(*Outer, []int32) int32)(nil)) { return false }
+	inner, ok := reflect.TypeOf((*Middle)(nil)).MethodByName("Sum")
+	if !ok || inner.Type != reflect.TypeOf((func(*Middle, ...int32) int32)(nil)) { return false }
 	m, ok := reflect.TypeOf((*Outer)(nil)).MethodByName("Read")
 	if !ok || m.Type != reflect.TypeOf(func(*Outer) int32 { return 0 }) { return false }
 	if m.Func.Interface().(func(*Outer) int32)(item()) != 42 { return false }
