@@ -69,7 +69,11 @@ func main() {
 		}
 	}
 	test("accept(H{});number(apply(identity,42));many(pair());many([]int{1}...);many();number(identity[int](1))", "")
-	test("accept(&C{})", "field")
+	test("var a A; a.M1(); a.M1(); p:=&a; p.M1(); p.M1()", "")
+    test("var a A; a.M1(); A{}.M1()", "pointer method")
+    test("s:=make([]int,1); s=append(s,2); number(cap(s)); number(len(s)); copy(s,s); clear(s); _=new(int); _=min(1,2); _=max(1,2); m:=map[int]int{}; delete(m,0); c:=make(chan int); close(c); _=real(complex(1,2))", "")
+    test("number(len(1))", "invalid argument")
+    test("accept(&C{})", "field")
 	test("accept(&D{})", "wrong type for method Own")
 	test("accept(&E{})", "wrong type for method M3")
 	test("accept(&F{})", "ambiguous selector")

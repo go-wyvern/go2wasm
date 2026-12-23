@@ -664,9 +664,47 @@ if (t.wall|u.wall)&hasMonotonic==0 {
 			}
 		}
 		x := constant.ToFloat(x)`)
+	case "go/types/builtins":
+		// Keep shared argument checks and the len/cap defer on the caller.
+		// The builtin switch is large. Separate its arms so a cold browser
+		// need only compile the code for the builtins actually encountered.
+		start := strings.Index(src, "\n\tswitch id {\n\tcase _Append:")
+		end := strings.Index(src, "\n\tdefault:\n\t\tpanic(\"unreachable\")\n\t}\n\n\tassert(x.mode != invalid)")
+		if start < 0 || end <= start {
+			panic("unexpected builtin switch")
+		}
+		parts := strings.Split(src[start:end], "\n\tcase ")
+		var calls, bodies strings.Builder
+		calls.WriteString(parts[0])
+		for _, arm := range parts[1:] {
+			labels, body, ok := strings.Cut(arm, ":")
+			if !ok {
+				panic("unexpected builtin case")
+			}
+			label, _, _ := strings.Cut(labels, ",")
+			name := "builtin" + strings.TrimPrefix(label, "_")
+			fmt.Fprintf(&calls, "\n\tcase %s: return check.%s(x,call,id,args,nargs)\n", labels, name)
+			fmt.Fprintf(&bodies, "\nfunc (check *Checker) %s(x *operand,call *ast.CallExpr,id builtinId,args []*operand,nargs int) (_ bool) {\n", name)
+			if strings.Contains(body, "bin.") {
+				bodies.WriteString("bin:=predeclaredFuncs[id]\n")
+			}
+			if strings.Contains(body, "argList") {
+				bodies.WriteString("argList:=call.Args\n")
+			}
+			// Preserve breaks out of the original case.
+			if strings.Contains(body, "break") {
+				body = "switch { default: " + body + "\n}"
+			}
+			bodies.WriteString(body + "\n assert(x.mode!=invalid)\nreturn true\n}\n")
+		}
+		rest := strings.Index(src[end:], "\n// sliceElem")
+		if rest < 0 {
+			panic("unexpected builtin end")
+		}
+		src = src[:start] + calls.String() + "\n default: panic(\"unreachable\")\n }\n}\n" + bodies.String() + src[end+rest:]
 	case "go/types/check":
-		patch("type Checker struct {", "type Checker struct {\n promoted *methodProof")
-		patch("func (check *Checker) initFiles(files []*ast.File) {", "func (check *Checker) initFiles(files []*ast.File) {\n check.promoted = nil")
+		patch("type Checker struct {", "type Checker struct {\n promoted *methodProof\n selectors map[selectorKey]selectorHit")
+		patch("func (check *Checker) initFiles(files []*ast.File) {", "func (check *Checker) initFiles(files []*ast.File) {\n check.promoted = nil\n check.selectors = nil")
 	case "go/types/instantiate":
 		patch("if !check.hasAllMethods(V, T, true, Identical, cause)", "if !check.implementsMethods(V, T, Ti, constraint, cause)")
 	case "go/types/lookup":
@@ -712,6 +750,7 @@ if (t.wall|u.wall)&hasMonotonic==0 {
 		patch("// x.typ is typed", "typed: // x.typ is typed")
 
 	case "go/types/call":
+		patch("lookupFieldOrMethod(x.typ, x.mode == variable, check.pkg, sel, false)", "check.lookupSelector(x.typ,x.mode==variable,sel)")
 		patch(`context := check.sprintf("argument to %s", call.Fun)`, "")
 		patch("check.assignment(a, sigParams.vars[i].typ, context)", `check.assignOperand(a, sigParams.vars[i].typ, "", call.Fun)`)
 		// Only partially instantiated arguments need a type-argument vector.

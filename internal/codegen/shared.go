@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"go/types"
+	"maps"
 	"slices"
 	"strconv"
 
@@ -80,6 +81,11 @@ func (p *program) packageSymbol(path, name string) string {
 }
 
 func (p *program) functionSymbol(fn *types.Func) string {
+	if p.prepared != nil {
+		if name := p.prepared.names[fn]; name != "" {
+			return name
+		}
+	}
 	return p.packageSymbol(fn.Pkg().Path(), symbol(fn))
 }
 
@@ -137,14 +143,74 @@ func (p *program) symbolIndex(name string) (int, bool) {
 }
 
 type preparedHost struct {
-	sharedSet         map[string]bool
-	hostMethodRecords map[*types.Named]*methodRecords
+	payload                    []byte
+	err                        error
+	imports                    map[*types.Signature]wasm.Function
+	names                      map[*types.Func]string
+	helpers                    []wasm.Function
+	baseIndices, helperIndices map[string]int
+	concreteTypes              map[types.Type]bool
+	referencedLayouts          map[types.Type]bool
+	validatedStorage           map[types.Type]int
+	sharedSet                  map[string]bool
+	hostMethodRecords          map[*types.Named]*methodRecords
 }
 
-// PrepareGuest indexes the immutable part of the host's method tables.
+// prepareImports records the Wasm calling convention of concrete Host
+// declarations. No symbol is imported until a Guest actually references it.
+// Unrepresentable signatures use the normal error path on first use.
+func (h *preparedHost) prepareImports(roots []*types.Package, paths []string, model abi.Model) {
+	p := program{layout: model, sharedPaths: paths}
+	h.imports = make(map[*types.Signature]wasm.Function)
+	h.names = make(map[*types.Func]string)
+	add := func(fn *types.Func) {
+		sig := fn.Signature()
+		if sig.TypeParams().Len() != 0 || sig.RecvTypeParams().Len() != 0 {
+			return
+		}
+		if f, err := p.importSignature(sig); err == nil {
+			h.imports[sig] = f
+			h.names[fn] = p.functionSymbol(fn)
+		}
+	}
+	for _, pkg := range roots {
+		scope := pkg.Scope()
+		for _, name := range scope.Names() {
+			switch obj := scope.Lookup(name).(type) {
+			case *types.Func:
+				if obj.Exported() {
+					add(obj)
+				}
+			case *types.TypeName:
+				n, ok := obj.Type().(*types.Named)
+				if !ok || obj.IsAlias() || n.TypeParams().Len() != 0 || types.IsInterface(n) {
+					continue
+				}
+				for i := range n.NumMethods() {
+					add(n.Method(i))
+				}
+			}
+		}
+	}
+	h.validatedStorage, h.concreteTypes, h.referencedLayouts = p.validatedStorage, p.concreteTypes, p.referencedLayouts
+}
+
+// PrepareGuest indexes the immutable part of the host's ABI and method tables.
 // Per-build additions, SSA values and receiver paths belong to the guest.
 func PrepareGuest(contract linker.Contract, roots []*types.Package, model abi.Model) func(*ssa.Package) (wasm.Module, error) {
 	prepared := preparedHost{sharedSet: sharedPaths(contract.Paths)}
+	prepared.payload, prepared.err = linkPayload(contract)
+	prepared.prepareImports(roots, contract.Paths, model)
+	prepared.helperIndices = make(map[string]int)
+	for i, list := range [][]runtimeHelper{sharedHelpers, valueHelpers} {
+		if i == 1 {
+			prepared.baseIndices = maps.Clone(prepared.helperIndices)
+		}
+		for _, helper := range list {
+			prepared.helperIndices[helper.name] = len(prepared.helpers)
+			prepared.helpers = append(prepared.helpers, helper.signature(contract, model.Wide()))
+		}
+	}
 	// Use the same key encoder as lowering without retaining its temporary
 	// type-key cache in the reusable compiler.
 	p := program{sharedTypes: contract.Types, lookupType: contract.LookupType}

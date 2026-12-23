@@ -162,6 +162,12 @@ func (p *program) checkStorage(t types.Type, seen map[types.Type]int) error {
 	if _, ok := seen[t]; ok {
 		return nil
 	}
+	if p.prepared != nil {
+		if size, ok := p.prepared.validatedStorage[t]; ok {
+			seen[t] = size
+			return nil
+		}
+	}
 	if p.hasTypeParam(t) {
 		return fmt.Errorf("uninstantiated generic storage type %s", t)
 	}
@@ -224,11 +230,11 @@ func (p *program) checkStorage(t types.Type, seen map[types.Type]int) error {
 // a whole successful traversal, including recursive components. A traversal
 // that finds a free parameter publishes no partial results.
 func (p *program) hasTypeParam(t types.Type) bool {
-	if p.concreteTypes[t] {
+	if p.concreteTypes[t] || p.prepared != nil && p.prepared.concreteTypes[t] {
 		return false
 	}
 	seen := make(map[types.Type]bool)
-	if containsTypeParam(t, seen, p.concreteTypes) {
+	if p.containsTypeParam(t, seen) {
 		return true
 	}
 	if p.concreteTypes == nil {
@@ -240,8 +246,8 @@ func (p *program) hasTypeParam(t types.Type) bool {
 	return false
 }
 
-func containsTypeParam(t types.Type, seen, known map[types.Type]bool) bool {
-	if t == nil || seen[t] || known[t] {
+func (p *program) containsTypeParam(t types.Type, seen map[types.Type]bool) bool {
+	if t == nil || seen[t] || p.concreteTypes[t] || p.prepared != nil && p.prepared.concreteTypes[t] {
 		return false
 	}
 	seen[t] = true
@@ -250,31 +256,31 @@ func containsTypeParam(t types.Type, seen, known map[types.Type]bool) bool {
 	}
 	switch u := t.Underlying().(type) {
 	case *types.Array:
-		return containsTypeParam(u.Elem(), seen, known)
+		return p.containsTypeParam(u.Elem(), seen)
 	case *types.Slice:
-		return containsTypeParam(u.Elem(), seen, known)
+		return p.containsTypeParam(u.Elem(), seen)
 	case *types.Map:
-		return containsTypeParam(u.Key(), seen, known) || containsTypeParam(u.Elem(), seen, known)
+		return p.containsTypeParam(u.Key(), seen) || p.containsTypeParam(u.Elem(), seen)
 	case *types.Chan:
-		return containsTypeParam(u.Elem(), seen, known)
+		return p.containsTypeParam(u.Elem(), seen)
 	case *types.Pointer:
-		return containsTypeParam(u.Elem(), seen, known)
+		return p.containsTypeParam(u.Elem(), seen)
 	case *types.Struct:
 		for i := 0; i < u.NumFields(); i++ {
-			if containsTypeParam(u.Field(i).Type(), seen, known) {
+			if p.containsTypeParam(u.Field(i).Type(), seen) {
 				return true
 			}
 		}
 	case *types.Interface:
 		for i := 0; i < u.NumEmbeddeds(); i++ {
-			if containsTypeParam(u.EmbeddedType(i), seen, known) {
+			if p.containsTypeParam(u.EmbeddedType(i), seen) {
 				return true
 			}
 		}
 	case *types.Signature:
 		for _, tuple := range []*types.Tuple{u.Params(), u.Results()} {
 			for i := 0; i < tuple.Len(); i++ {
-				if containsTypeParam(tuple.At(i).Type(), seen, known) {
+				if p.containsTypeParam(tuple.At(i).Type(), seen) {
 					return true
 				}
 			}
@@ -831,7 +837,7 @@ func (p *program) copiedSnapshot(load *ssa.UnOp) bool {
 }
 
 func (p *program) checkReferencedLayout(t types.Type, seen map[types.Type]bool) (err error) {
-	if p.referencedLayouts[t] || seen[t] {
+	if p.referencedLayouts[t] || seen[t] || p.prepared != nil && p.prepared.referencedLayouts[t] {
 		return nil
 	}
 	if seen == nil {

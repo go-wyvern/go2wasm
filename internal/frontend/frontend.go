@@ -352,6 +352,7 @@ func (i *importer) declarations(path, api string) (*types.Package, error) {
 func (i *importer) source(path string, sources map[string][]byte, runtime, importable bool) (*ssa.Package, error) {
 	fset := i.prog.Fset
 	var files, rangeFiles []*ast.File
+	var mayPrint bool
 	for _, name := range slices.Sorted(maps.Keys(sources)) {
 		if strings.HasPrefix(name, EmbedPrefix) {
 			continue
@@ -372,6 +373,9 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 			}
 		}
 		files = append(files, f)
+		// Lowering the print builtins otherwise walks the entire Uses
+		// map. Their spelling must occur literally in some input file.
+		mayPrint = mayPrint || bytes.Contains(sources[name], []byte("print"))
 		// The SSA workaround for constant-length ranges only applies to
 		// files containing the range keyword. Comments can cause a harmless
 		// extra walk. Neither print lowering nor embed introduces a range.
@@ -426,7 +430,7 @@ func (i *importer) source(path string, sources map[string][]byte, runtime, impor
 	// Resolve builtins before lowering so local declarations named print or
 	// println retain normal Go semantics. Let go/types and SSA build the
 	// variadic argument slice, including for go and deferred calls.
-	if lowerPrint(fset, files, info) || embedded {
+	if mayPrint && lowerPrint(fset, files, info) || embedded {
 		info = newInfo()
 		pkg, err = conf.Check(path, fset, files, info)
 		if err != nil {

@@ -65,17 +65,20 @@ func (p *program) findSuspensions(funcs []*ssa.Function) {
 					mark(fn)
 				}
 				caller := fn
+				var c *ssa.CallCommon
 				switch call := i.(type) {
 				case *ssa.Defer:
+					c = &call.Call
 					// A range-over-function yield closure registers on its
 					// enclosing function's stack. That owner will make the call.
 					caller = deferOwner(call)
 					p.deferSites[caller] = append(p.deferSites[caller], call)
 				case *ssa.Call:
+					c = &call.Call
 				default:
 					continue
 				}
-				c := i.(ssa.CallInstruction).Common()
+
 				if _, ok := c.Value.(*ssa.Builtin); ok {
 					continue
 				}
@@ -85,6 +88,11 @@ func (p *program) findSuspensions(funcs []*ssa.Function) {
 					continue
 				}
 				callers[f] = append(callers[f], caller)
+				// Keep every reverse edge, but look up external effects only
+				// once per callee. They are independent of the call site.
+				if len(callers[f]) > 1 {
+					continue
+				}
 				if p.guest && p.sharedFunction(f) {
 					waits, known := p.sharedSuspend(p.functionName(f))
 					if !known || waits {

@@ -981,6 +981,84 @@ func (check *Checker) builtin(x *operand, call *ast.CallExpr, id builtinId) (_ b
 
 	switch id {
 	case _Append:
+		return check.builtinAppend(x, call, id, args, nargs)
+
+	case _Cap, _Len:
+		return check.builtinCap(x, call, id, args, nargs)
+
+	case _Clear:
+		return check.builtinClear(x, call, id, args, nargs)
+
+	case _Close:
+		return check.builtinClose(x, call, id, args, nargs)
+
+	case _Complex:
+		return check.builtinComplex(x, call, id, args, nargs)
+
+	case _Copy:
+		return check.builtinCopy(x, call, id, args, nargs)
+
+	case _Delete:
+		return check.builtinDelete(x, call, id, args, nargs)
+
+	case _Imag, _Real:
+		return check.builtinImag(x, call, id, args, nargs)
+
+	case _Make:
+		return check.builtinMake(x, call, id, args, nargs)
+
+	case _Max, _Min:
+		return check.builtinMax(x, call, id, args, nargs)
+
+	case _New:
+		return check.builtinNew(x, call, id, args, nargs)
+
+	case _Panic:
+		return check.builtinPanic(x, call, id, args, nargs)
+
+	case _Print, _Println:
+		return check.builtinPrint(x, call, id, args, nargs)
+
+	case _Recover:
+		return check.builtinRecover(x, call, id, args, nargs)
+
+	case _Add:
+		return check.builtinAdd(x, call, id, args, nargs)
+
+	case _Alignof:
+		return check.builtinAlignof(x, call, id, args, nargs)
+
+	case _Offsetof:
+		return check.builtinOffsetof(x, call, id, args, nargs)
+
+	case _Sizeof:
+		return check.builtinSizeof(x, call, id, args, nargs)
+
+	case _Slice:
+		return check.builtinSlice(x, call, id, args, nargs)
+
+	case _SliceData:
+		return check.builtinSliceData(x, call, id, args, nargs)
+
+	case _String:
+		return check.builtinString(x, call, id, args, nargs)
+
+	case _StringData:
+		return check.builtinStringData(x, call, id, args, nargs)
+
+	case _Assert:
+		return check.builtinAssert(x, call, id, args, nargs)
+
+	case _Trace:
+		return check.builtinTrace(x, call, id, args, nargs)
+
+	default:
+		panic("unreachable")
+	}
+}
+func (check *Checker) builtinAppend(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
+	switch {
+	default:
 
 		E, err := sliceElem(x)
 		if err != nil {
@@ -1025,7 +1103,14 @@ func (check *Checker) builtin(x *operand, call *ast.CallExpr, id builtinId) (_ b
 		}
 		x.mode = value
 
-	case _Cap, _Len:
+	}
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinCap(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
+	bin := predeclaredFuncs[id]
+	switch {
+	default:
 
 		mode := invalid
 		var val constant.Value
@@ -1103,125 +1188,140 @@ func (check *Checker) builtin(x *operand, call *ast.CallExpr, id builtinId) (_ b
 		x.typ = Typ[Int]
 		x.val = val
 
-	case _Clear:
+	}
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinClear(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
 
-		check.verifyVersionf(call.Fun, go1_21, "clear")
+	check.verifyVersionf(call.Fun, go1_21, "clear")
 
-		if !underIs(x.typ, func(u Type) bool {
-			switch u.(type) {
-			case *Map, *Slice:
-				return true
-			}
-			check.errorf(x, InvalidClear, invalidArg+"cannot clear %s: argument must be (or constrained by) map or slice", x)
-			return false
-		}) {
-			return
-		}
-
-		x.mode = novalue
-		if check.recordTypes() {
-			check.recordBuiltinType(call.Fun, makeSig(nil, x.typ))
-		}
-
-	case _Close:
-
-		if !underIs(x.typ, func(u Type) bool {
-			uch, _ := u.(*Chan)
-			if uch == nil {
-				check.errorf(x, InvalidClose, invalidOp+"cannot close non-channel %s", x)
-				return false
-			}
-			if uch.dir == RecvOnly {
-				check.errorf(x, InvalidClose, invalidOp+"cannot close receive-only channel %s", x)
-				return false
-			}
+	if !underIs(x.typ, func(u Type) bool {
+		switch u.(type) {
+		case *Map, *Slice:
 			return true
-		}) {
-			return
 		}
-		x.mode = novalue
-		if check.recordTypes() {
-			check.recordBuiltinType(call.Fun, makeSig(nil, x.typ))
+		check.errorf(x, InvalidClear, invalidArg+"cannot clear %s: argument must be (or constrained by) map or slice", x)
+		return false
+	}) {
+		return
+	}
+
+	x.mode = novalue
+	if check.recordTypes() {
+		check.recordBuiltinType(call.Fun, makeSig(nil, x.typ))
+	}
+
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinClose(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
+
+	if !underIs(x.typ, func(u Type) bool {
+		uch, _ := u.(*Chan)
+		if uch == nil {
+			check.errorf(x, InvalidClose, invalidOp+"cannot close non-channel %s", x)
+			return false
 		}
-
-	case _Complex:
-
-		y := args[1]
-
-		d := 0
-		if isUntyped(x.typ) {
-			d |= 1
+		if uch.dir == RecvOnly {
+			check.errorf(x, InvalidClose, invalidOp+"cannot close receive-only channel %s", x)
+			return false
 		}
-		if isUntyped(y.typ) {
-			d |= 2
-		}
-		switch d {
-		case 0:
+		return true
+	}) {
+		return
+	}
+	x.mode = novalue
+	if check.recordTypes() {
+		check.recordBuiltinType(call.Fun, makeSig(nil, x.typ))
+	}
 
-		case 1:
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinComplex(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
 
-			check.convertUntyped(x, y.typ)
-		case 2:
+	y := args[1]
 
-			check.convertUntyped(y, x.typ)
-		case 3:
+	d := 0
+	if isUntyped(x.typ) {
+		d |= 1
+	}
+	if isUntyped(y.typ) {
+		d |= 2
+	}
+	switch d {
+	case 0:
 
-			if x.mode == constant_ && y.mode == constant_ {
-				toFloat := func(x *operand) {
-					if isNumeric(x.typ) && constant.Sign(constant.Imag(x.val)) == 0 {
-						x.typ = Typ[UntypedFloat]
-					}
-				}
-				toFloat(x)
-				toFloat(y)
-			} else {
-				check.convertUntyped(x, Typ[Float64])
-				check.convertUntyped(y, Typ[Float64])
+	case 1:
 
-			}
-		}
-		if x.mode == invalid || y.mode == invalid {
-			return
-		}
+		check.convertUntyped(x, y.typ)
+	case 2:
 
-		if !Identical(x.typ, y.typ) {
-			check.errorf(x, InvalidComplex, invalidOp+"%v (mismatched types %s and %s)", call, x.typ, y.typ)
-			return
-		}
-
-		f := func(typ Type) Type {
-			assert(!isTypeParam(typ))
-			if t, _ := typ.Underlying().(*Basic); t != nil {
-				switch t.kind {
-				case Float32:
-					return Typ[Complex64]
-				case Float64:
-					return Typ[Complex128]
-				case UntypedFloat:
-					return Typ[UntypedComplex]
-				}
-			}
-			return nil
-		}
-		resTyp := check.applyTypeFunc(f, x, id)
-		if resTyp == nil {
-			check.errorf(x, InvalidComplex, invalidArg+"arguments have type %s, expected floating-point", x.typ)
-			return
-		}
+		check.convertUntyped(y, x.typ)
+	case 3:
 
 		if x.mode == constant_ && y.mode == constant_ {
-			x.val = constant.BinaryOp(constant.ToFloat(x.val), token.ADD, constant.MakeImag(constant.ToFloat(y.val)))
+			toFloat := func(x *operand) {
+				if isNumeric(x.typ) && constant.Sign(constant.Imag(x.val)) == 0 {
+					x.typ = Typ[UntypedFloat]
+				}
+			}
+			toFloat(x)
+			toFloat(y)
 		} else {
-			x.mode = value
+			check.convertUntyped(x, Typ[Float64])
+			check.convertUntyped(y, Typ[Float64])
+
 		}
+	}
+	if x.mode == invalid || y.mode == invalid {
+		return
+	}
 
-		if check.recordTypes() && x.mode != constant_ {
-			check.recordBuiltinType(call.Fun, makeSig(resTyp, x.typ, x.typ))
+	if !Identical(x.typ, y.typ) {
+		check.errorf(x, InvalidComplex, invalidOp+"%v (mismatched types %s and %s)", call, x.typ, y.typ)
+		return
+	}
+
+	f := func(typ Type) Type {
+		assert(!isTypeParam(typ))
+		if t, _ := typ.Underlying().(*Basic); t != nil {
+			switch t.kind {
+			case Float32:
+				return Typ[Complex64]
+			case Float64:
+				return Typ[Complex128]
+			case UntypedFloat:
+				return Typ[UntypedComplex]
+			}
 		}
+		return nil
+	}
+	resTyp := check.applyTypeFunc(f, x, id)
+	if resTyp == nil {
+		check.errorf(x, InvalidComplex, invalidArg+"arguments have type %s, expected floating-point", x.typ)
+		return
+	}
 
-		x.typ = resTyp
+	if x.mode == constant_ && y.mode == constant_ {
+		x.val = constant.BinaryOp(constant.ToFloat(x.val), token.ADD, constant.MakeImag(constant.ToFloat(y.val)))
+	} else {
+		x.mode = value
+	}
 
-	case _Copy:
+	if check.recordTypes() && x.mode != constant_ {
+		check.recordBuiltinType(call.Fun, makeSig(resTyp, x.typ, x.typ))
+	}
+
+	x.typ = resTyp
+
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinCopy(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
+	switch {
+	default:
 
 		y := args[1]
 		var special bool
@@ -1267,507 +1367,569 @@ func (check *Checker) builtin(x *operand, call *ast.CallExpr, id builtinId) (_ b
 		x.mode = value
 		x.typ = Typ[Int]
 
-	case _Delete:
+	}
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinDelete(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
 
-		map_ := x.typ
-		var key Type
-		if !underIs(map_, func(u Type) bool {
-			map_, _ := u.(*Map)
-			if map_ == nil {
-				check.errorf(x, InvalidDelete, invalidArg+"%s is not a map", x)
-				return false
-			}
-			if key != nil && !Identical(map_.key, key) {
-				check.errorf(x, InvalidDelete, invalidArg+"maps of %s must have identical key types", x)
-				return false
-			}
-			key = map_.key
-			return true
-		}) {
-			return
+	map_ := x.typ
+	var key Type
+	if !underIs(map_, func(u Type) bool {
+		map_, _ := u.(*Map)
+		if map_ == nil {
+			check.errorf(x, InvalidDelete, invalidArg+"%s is not a map", x)
+			return false
 		}
-
-		*x = *args[1]
-		check.assignment(x, key, "argument to delete")
-		if x.mode == invalid {
-			return
+		if key != nil && !Identical(map_.key, key) {
+			check.errorf(x, InvalidDelete, invalidArg+"maps of %s must have identical key types", x)
+			return false
 		}
+		key = map_.key
+		return true
+	}) {
+		return
+	}
 
-		x.mode = novalue
-		if check.recordTypes() {
-			check.recordBuiltinType(call.Fun, makeSig(nil, map_, key))
-		}
+	*x = *args[1]
+	check.assignment(x, key, "argument to delete")
+	if x.mode == invalid {
+		return
+	}
 
-	case _Imag, _Real:
+	x.mode = novalue
+	if check.recordTypes() {
+		check.recordBuiltinType(call.Fun, makeSig(nil, map_, key))
+	}
 
-		if isUntyped(x.typ) {
-			if x.mode == constant_ {
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinImag(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
 
-				if isNumeric(x.typ) {
-					x.typ = Typ[UntypedComplex]
-				}
-			} else {
-
-				check.convertUntyped(x, Typ[Complex128])
-
-				if x.mode == invalid {
-					return
-				}
-			}
-		}
-
-		f := func(typ Type) Type {
-			assert(!isTypeParam(typ))
-			if t, _ := typ.Underlying().(*Basic); t != nil {
-				switch t.kind {
-				case Complex64:
-					return Typ[Float32]
-				case Complex128:
-					return Typ[Float64]
-				case UntypedComplex:
-					return Typ[UntypedFloat]
-				}
-			}
-			return nil
-		}
-		resTyp := check.applyTypeFunc(f, x, id)
-		if resTyp == nil {
-			code := InvalidImag
-			if id == _Real {
-				code = InvalidReal
-			}
-			check.errorf(x, code, invalidArg+"argument has type %s, expected complex type", x.typ)
-			return
-		}
-
+	if isUntyped(x.typ) {
 		if x.mode == constant_ {
-			if id == _Real {
-				x.val = constant.Real(x.val)
-			} else {
-				x.val = constant.Imag(x.val)
+
+			if isNumeric(x.typ) {
+				x.typ = Typ[UntypedComplex]
 			}
 		} else {
-			x.mode = value
-		}
 
-		if check.recordTypes() && x.mode != constant_ {
-			check.recordBuiltinType(call.Fun, makeSig(resTyp, x.typ))
-		}
+			check.convertUntyped(x, Typ[Complex128])
 
-		x.typ = resTyp
-
-	case _Make:
-
-		arg0 := argList[0]
-		T := check.varType(arg0)
-		if !isValid(T) {
-			return
-		}
-
-		u, err := commonUnder(T, func(_, u Type) *typeError {
-			switch u.(type) {
-			case *Slice, *Map, *Chan:
-				return nil
-			case nil:
-				return typeErrorf("no specific type")
-			default:
-				return typeErrorf("type must be slice, map, or channel")
-			}
-		})
-		if err != nil {
-			check.errorf(arg0, InvalidMake, invalidArg+"cannot make %s: %s", arg0, err.format(check))
-			return
-		}
-
-		var min int
-		switch u.(type) {
-		case *Slice:
-			min = 2
-		case *Map, *Chan:
-			min = 1
-		default:
-
-			panic("unreachable")
-		}
-		if nargs < min || min+1 < nargs {
-			check.errorf(call, WrongArgCount, invalidOp+"%v expects %d or %d arguments; found %d", call, min, min+1, nargs)
-			return
-		}
-
-		types := []Type{T}
-		var sizes []int64
-		for _, arg := range argList[1:] {
-			typ, size := check.index(arg, -1)
-			types = append(types, typ)
-			if size >= 0 {
-				sizes = append(sizes, size)
-			}
-		}
-		if len(sizes) == 2 && sizes[0] > sizes[1] {
-			check.error(argList[1], SwappedMakeArgs, invalidArg+"length and capacity swapped")
-
-		}
-		x.mode = value
-		x.typ = T
-		if check.recordTypes() {
-			check.recordBuiltinType(call.Fun, makeSig(x.typ, types...))
-		}
-
-	case _Max, _Min:
-
-		check.verifyVersionf(call.Fun, go1_21, "built-in %s", bin.name)
-
-		op := token.LSS
-		if id == _Max {
-			op = token.GTR
-		}
-
-		for i, a := range args {
-			if a.mode == invalid {
-				return
-			}
-
-			if !allOrdered(a.typ) {
-				check.errorf(a, InvalidMinMaxOperand, invalidArg+"%s cannot be ordered", a)
-				return
-			}
-
-			if i > 0 {
-				check.matchTypes(x, a)
-				if x.mode == invalid {
-					return
-				}
-
-				if !Identical(x.typ, a.typ) {
-					check.errorf(a, MismatchedTypes, invalidArg+"mismatched types %s (previous argument) and %s (type of %s)", x.typ, a.typ, a.expr)
-					return
-				}
-
-				if x.mode == constant_ && a.mode == constant_ {
-					if constant.Compare(a.val, op, x.val) {
-						*x = *a
-					}
-				} else {
-					x.mode = value
-				}
-			}
-		}
-
-		if x.mode != constant_ {
-			x.mode = value
-
-			check.assignment(x, &emptyInterface, "argument to built-in "+bin.name)
 			if x.mode == invalid {
 				return
 			}
 		}
+	}
 
-		for _, a := range args {
-			check.updateExprType(a.expr, x.typ, true)
-		}
-
-		if check.recordTypes() && x.mode != constant_ {
-			types := make([]Type, nargs)
-			for i := range types {
-				types[i] = x.typ
-			}
-			check.recordBuiltinType(call.Fun, makeSig(x.typ, types...))
-		}
-
-	case _New:
-
-		arg := argList[0]
-		check.exprOrType(x, arg, false)
-		check.exclude(x, 1<<novalue|1<<builtin)
-		switch x.mode {
-		case invalid:
-			return
-		case typexpr:
-
-			check.validVarType(arg, x.typ)
-		default:
-
-			if isUntyped(x.typ) {
-
-				check.assignment(x, nil, "argument to new")
-				if x.mode == invalid {
-					return
-				}
-				assert(isTyped(x.typ))
-			}
-
-			check.verifyVersionf(call.Fun, go1_26, "new(%s)", arg)
-		}
-
-		T := x.typ
-		x.mode = value
-		x.typ = NewPointer(T)
-		if check.recordTypes() {
-			check.recordBuiltinType(call.Fun, makeSig(x.typ, T))
-		}
-
-	case _Panic:
-
-		if check.sig != nil && check.sig.results.Len() > 0 {
-
-			p := check.isPanic
-			if p == nil {
-
-				p = make(map[*ast.CallExpr]bool)
-				check.isPanic = p
-			}
-			p[call] = true
-		}
-
-		check.assignment(x, &emptyInterface, "argument to panic")
-		if x.mode == invalid {
-			return
-		}
-
-		x.mode = novalue
-		if check.recordTypes() {
-			check.recordBuiltinType(call.Fun, makeSig(nil, &emptyInterface))
-		}
-
-	case _Print, _Println:
-
-		var params []Type
-		if nargs > 0 {
-			params = make([]Type, nargs)
-			for i, a := range args {
-				check.assignment(a, nil, "argument to built-in "+predeclaredFuncs[id].name)
-				if a.mode == invalid {
-					return
-				}
-				params[i] = a.typ
+	f := func(typ Type) Type {
+		assert(!isTypeParam(typ))
+		if t, _ := typ.Underlying().(*Basic); t != nil {
+			switch t.kind {
+			case Complex64:
+				return Typ[Float32]
+			case Complex128:
+				return Typ[Float64]
+			case UntypedComplex:
+				return Typ[UntypedFloat]
 			}
 		}
-
-		x.mode = novalue
-		if check.recordTypes() {
-			check.recordBuiltinType(call.Fun, makeSig(nil, params...))
+		return nil
+	}
+	resTyp := check.applyTypeFunc(f, x, id)
+	if resTyp == nil {
+		code := InvalidImag
+		if id == _Real {
+			code = InvalidReal
 		}
+		check.errorf(x, code, invalidArg+"argument has type %s, expected complex type", x.typ)
+		return
+	}
 
-	case _Recover:
-
-		x.mode = value
-		x.typ = &emptyInterface
-		if check.recordTypes() {
-			check.recordBuiltinType(call.Fun, makeSig(x.typ))
-		}
-
-	case _Add:
-
-		check.verifyVersionf(call.Fun, go1_17, "unsafe.Add")
-
-		check.assignment(x, Typ[UnsafePointer], "argument to unsafe.Add")
-		if x.mode == invalid {
-			return
-		}
-
-		y := args[1]
-		if !check.isValidIndex(y, InvalidUnsafeAdd, "length", true) {
-			return
-		}
-
-		x.mode = value
-		x.typ = Typ[UnsafePointer]
-		if check.recordTypes() {
-			check.recordBuiltinType(call.Fun, makeSig(x.typ, x.typ, y.typ))
-		}
-
-	case _Alignof:
-
-		check.assignment(x, nil, "argument to unsafe.Alignof")
-		if x.mode == invalid {
-			return
-		}
-
-		if hasVarSize(x.typ, nil) {
-			x.mode = value
-			if check.recordTypes() {
-				check.recordBuiltinType(call.Fun, makeSig(Typ[Uintptr], x.typ))
-			}
+	if x.mode == constant_ {
+		if id == _Real {
+			x.val = constant.Real(x.val)
 		} else {
-			x.mode = constant_
-			x.val = constant.MakeInt64(check.conf.alignof(x.typ))
-
+			x.val = constant.Imag(x.val)
 		}
-		x.typ = Typ[Uintptr]
+	} else {
+		x.mode = value
+	}
 
-	case _Offsetof:
+	if check.recordTypes() && x.mode != constant_ {
+		check.recordBuiltinType(call.Fun, makeSig(resTyp, x.typ))
+	}
 
-		arg0 := argList[0]
-		selx, _ := ast.Unparen(arg0).(*ast.SelectorExpr)
-		if selx == nil {
-			check.errorf(arg0, BadOffsetofSyntax, invalidArg+"%s is not a selector expression", arg0)
-			check.use(arg0)
-			return
-		}
+	x.typ = resTyp
 
-		check.expr(nil, x, selx.X)
-		if x.mode == invalid {
-			return
-		}
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinMake(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
+	argList := call.Args
 
-		base := derefStructPtr(x.typ)
-		sel := selx.Sel.Name
-		obj, index, indirect := lookupFieldOrMethod(base, false, check.pkg, sel, false)
-		switch obj.(type) {
+	arg0 := argList[0]
+	T := check.varType(arg0)
+	if !isValid(T) {
+		return
+	}
+
+	u, err := commonUnder(T, func(_, u Type) *typeError {
+		switch u.(type) {
+		case *Slice, *Map, *Chan:
+			return nil
 		case nil:
-			check.errorf(x, MissingFieldOrMethod, invalidArg+"%s has no single field %s", base, sel)
-			return
-		case *Func:
+			return typeErrorf("no specific type")
+		default:
+			return typeErrorf("type must be slice, map, or channel")
+		}
+	})
+	if err != nil {
+		check.errorf(arg0, InvalidMake, invalidArg+"cannot make %s: %s", arg0, err.format(check))
+		return
+	}
 
-			check.errorf(arg0, InvalidOffsetof, invalidArg+"%s is a method value", arg0)
+	var min int
+	switch u.(type) {
+	case *Slice:
+		min = 2
+	case *Map, *Chan:
+		min = 1
+	default:
+
+		panic("unreachable")
+	}
+	if nargs < min || min+1 < nargs {
+		check.errorf(call, WrongArgCount, invalidOp+"%v expects %d or %d arguments; found %d", call, min, min+1, nargs)
+		return
+	}
+
+	types := []Type{T}
+	var sizes []int64
+	for _, arg := range argList[1:] {
+		typ, size := check.index(arg, -1)
+		types = append(types, typ)
+		if size >= 0 {
+			sizes = append(sizes, size)
+		}
+	}
+	if len(sizes) == 2 && sizes[0] > sizes[1] {
+		check.error(argList[1], SwappedMakeArgs, invalidArg+"length and capacity swapped")
+
+	}
+	x.mode = value
+	x.typ = T
+	if check.recordTypes() {
+		check.recordBuiltinType(call.Fun, makeSig(x.typ, types...))
+	}
+
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinMax(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
+	bin := predeclaredFuncs[id]
+
+	check.verifyVersionf(call.Fun, go1_21, "built-in %s", bin.name)
+
+	op := token.LSS
+	if id == _Max {
+		op = token.GTR
+	}
+
+	for i, a := range args {
+		if a.mode == invalid {
 			return
 		}
-		if indirect {
-			check.errorf(x, InvalidOffsetof, invalidArg+"field %s is embedded via a pointer in %s", sel, base)
+
+		if !allOrdered(a.typ) {
+			check.errorf(a, InvalidMinMaxOperand, invalidArg+"%s cannot be ordered", a)
 			return
 		}
 
-		check.recordSelection(selx, FieldVal, base, obj, index, false)
-
-		{
-			mode := value
-			if x.mode == variable || indirect {
-				mode = variable
-			}
-			check.record(&operand{mode, selx, obj.Type(), nil, 0})
-		}
-
-		if hasVarSize(base, nil) {
-			x.mode = value
-			if check.recordTypes() {
-				check.recordBuiltinType(call.Fun, makeSig(Typ[Uintptr], obj.Type()))
-			}
-		} else {
-			offs := check.conf.offsetof(base, index)
-			if offs < 0 {
-				check.errorf(x, TypeTooLarge, "%s is too large", x)
+		if i > 0 {
+			check.matchTypes(x, a)
+			if x.mode == invalid {
 				return
 			}
-			x.mode = constant_
-			x.val = constant.MakeInt64(offs)
 
-		}
-		x.typ = Typ[Uintptr]
-
-	case _Sizeof:
-
-		check.assignment(x, nil, "argument to unsafe.Sizeof")
-		if x.mode == invalid {
-			return
-		}
-
-		if hasVarSize(x.typ, nil) {
-			x.mode = value
-			if check.recordTypes() {
-				check.recordBuiltinType(call.Fun, makeSig(Typ[Uintptr], x.typ))
-			}
-		} else {
-			size := check.conf.sizeof(x.typ)
-			if size < 0 {
-				check.errorf(x, TypeTooLarge, "%s is too large", x)
+			if !Identical(x.typ, a.typ) {
+				check.errorf(a, MismatchedTypes, invalidArg+"mismatched types %s (previous argument) and %s (type of %s)", x.typ, a.typ, a.expr)
 				return
 			}
-			x.mode = constant_
-			x.val = constant.MakeInt64(size)
 
+			if x.mode == constant_ && a.mode == constant_ {
+				if constant.Compare(a.val, op, x.val) {
+					*x = *a
+				}
+			} else {
+				x.mode = value
+			}
 		}
-		x.typ = Typ[Uintptr]
+	}
 
-	case _Slice:
-
-		check.verifyVersionf(call.Fun, go1_17, "unsafe.Slice")
-
-		u, _ := commonUnder(x.typ, nil)
-		ptr, _ := u.(*Pointer)
-		if ptr == nil {
-			check.errorf(x, InvalidUnsafeSlice, invalidArg+"%s is not a pointer", x)
-			return
-		}
-
-		y := args[1]
-		if !check.isValidIndex(y, InvalidUnsafeSlice, "length", false) {
-			return
-		}
-
+	if x.mode != constant_ {
 		x.mode = value
-		x.typ = NewSlice(ptr.base)
-		if check.recordTypes() {
-			check.recordBuiltinType(call.Fun, makeSig(x.typ, ptr, y.typ))
-		}
 
-	case _SliceData:
-
-		check.verifyVersionf(call.Fun, go1_20, "unsafe.SliceData")
-
-		u, _ := commonUnder(x.typ, nil)
-		slice, _ := u.(*Slice)
-		if slice == nil {
-			check.errorf(x, InvalidUnsafeSliceData, invalidArg+"%s is not a slice", x)
-			return
-		}
-
-		x.mode = value
-		x.typ = NewPointer(slice.elem)
-		if check.recordTypes() {
-			check.recordBuiltinType(call.Fun, makeSig(x.typ, slice))
-		}
-
-	case _String:
-
-		check.verifyVersionf(call.Fun, go1_20, "unsafe.String")
-
-		check.assignment(x, NewPointer(universeByte), "argument to unsafe.String")
+		check.assignment(x, &emptyInterface, "argument to built-in "+bin.name)
 		if x.mode == invalid {
 			return
 		}
+	}
 
-		y := args[1]
-		if !check.isValidIndex(y, InvalidUnsafeString, "length", false) {
-			return
+	for _, a := range args {
+		check.updateExprType(a.expr, x.typ, true)
+	}
+
+	if check.recordTypes() && x.mode != constant_ {
+		types := make([]Type, nargs)
+		for i := range types {
+			types[i] = x.typ
+		}
+		check.recordBuiltinType(call.Fun, makeSig(x.typ, types...))
+	}
+
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinNew(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
+	argList := call.Args
+
+	arg := argList[0]
+	check.exprOrType(x, arg, false)
+	check.exclude(x, 1<<novalue|1<<builtin)
+	switch x.mode {
+	case invalid:
+		return
+	case typexpr:
+
+		check.validVarType(arg, x.typ)
+	default:
+
+		if isUntyped(x.typ) {
+
+			check.assignment(x, nil, "argument to new")
+			if x.mode == invalid {
+				return
+			}
+			assert(isTyped(x.typ))
 		}
 
+		check.verifyVersionf(call.Fun, go1_26, "new(%s)", arg)
+	}
+
+	T := x.typ
+	x.mode = value
+	x.typ = NewPointer(T)
+	if check.recordTypes() {
+		check.recordBuiltinType(call.Fun, makeSig(x.typ, T))
+	}
+
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinPanic(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
+
+	if check.sig != nil && check.sig.results.Len() > 0 {
+
+		p := check.isPanic
+		if p == nil {
+
+			p = make(map[*ast.CallExpr]bool)
+			check.isPanic = p
+		}
+		p[call] = true
+	}
+
+	check.assignment(x, &emptyInterface, "argument to panic")
+	if x.mode == invalid {
+		return
+	}
+
+	x.mode = novalue
+	if check.recordTypes() {
+		check.recordBuiltinType(call.Fun, makeSig(nil, &emptyInterface))
+	}
+
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinPrint(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
+
+	var params []Type
+	if nargs > 0 {
+		params = make([]Type, nargs)
+		for i, a := range args {
+			check.assignment(a, nil, "argument to built-in "+predeclaredFuncs[id].name)
+			if a.mode == invalid {
+				return
+			}
+			params[i] = a.typ
+		}
+	}
+
+	x.mode = novalue
+	if check.recordTypes() {
+		check.recordBuiltinType(call.Fun, makeSig(nil, params...))
+	}
+
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinRecover(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
+
+	x.mode = value
+	x.typ = &emptyInterface
+	if check.recordTypes() {
+		check.recordBuiltinType(call.Fun, makeSig(x.typ))
+	}
+
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinAdd(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
+
+	check.verifyVersionf(call.Fun, go1_17, "unsafe.Add")
+
+	check.assignment(x, Typ[UnsafePointer], "argument to unsafe.Add")
+	if x.mode == invalid {
+		return
+	}
+
+	y := args[1]
+	if !check.isValidIndex(y, InvalidUnsafeAdd, "length", true) {
+		return
+	}
+
+	x.mode = value
+	x.typ = Typ[UnsafePointer]
+	if check.recordTypes() {
+		check.recordBuiltinType(call.Fun, makeSig(x.typ, x.typ, y.typ))
+	}
+
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinAlignof(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
+
+	check.assignment(x, nil, "argument to unsafe.Alignof")
+	if x.mode == invalid {
+		return
+	}
+
+	if hasVarSize(x.typ, nil) {
 		x.mode = value
-		x.typ = Typ[String]
 		if check.recordTypes() {
-			check.recordBuiltinType(call.Fun, makeSig(x.typ, NewPointer(universeByte), y.typ))
+			check.recordBuiltinType(call.Fun, makeSig(Typ[Uintptr], x.typ))
 		}
+	} else {
+		x.mode = constant_
+		x.val = constant.MakeInt64(check.conf.alignof(x.typ))
 
-	case _StringData:
+	}
+	x.typ = Typ[Uintptr]
 
-		check.verifyVersionf(call.Fun, go1_20, "unsafe.StringData")
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinOffsetof(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
+	argList := call.Args
 
-		check.assignment(x, Typ[String], "argument to unsafe.StringData")
-		if x.mode == invalid {
-			return
+	arg0 := argList[0]
+	selx, _ := ast.Unparen(arg0).(*ast.SelectorExpr)
+	if selx == nil {
+		check.errorf(arg0, BadOffsetofSyntax, invalidArg+"%s is not a selector expression", arg0)
+		check.use(arg0)
+		return
+	}
+
+	check.expr(nil, x, selx.X)
+	if x.mode == invalid {
+		return
+	}
+
+	base := derefStructPtr(x.typ)
+	sel := selx.Sel.Name
+	obj, index, indirect := lookupFieldOrMethod(base, false, check.pkg, sel, false)
+	switch obj.(type) {
+	case nil:
+		check.errorf(x, MissingFieldOrMethod, invalidArg+"%s has no single field %s", base, sel)
+		return
+	case *Func:
+
+		check.errorf(arg0, InvalidOffsetof, invalidArg+"%s is a method value", arg0)
+		return
+	}
+	if indirect {
+		check.errorf(x, InvalidOffsetof, invalidArg+"field %s is embedded via a pointer in %s", sel, base)
+		return
+	}
+
+	check.recordSelection(selx, FieldVal, base, obj, index, false)
+
+	{
+		mode := value
+		if x.mode == variable || indirect {
+			mode = variable
 		}
+		check.record(&operand{mode, selx, obj.Type(), nil, 0})
+	}
 
+	if hasVarSize(base, nil) {
 		x.mode = value
-		x.typ = NewPointer(universeByte)
 		if check.recordTypes() {
-			check.recordBuiltinType(call.Fun, makeSig(x.typ, Typ[String]))
+			check.recordBuiltinType(call.Fun, makeSig(Typ[Uintptr], obj.Type()))
 		}
-
-	case _Assert:
-
-		if x.mode != constant_ || !isBoolean(x.typ) {
-			check.errorf(x, Test, invalidArg+"%s is not a boolean constant", x)
+	} else {
+		offs := check.conf.offsetof(base, index)
+		if offs < 0 {
+			check.errorf(x, TypeTooLarge, "%s is too large", x)
 			return
 		}
-		if x.val.Kind() != constant.Bool {
-			check.errorf(x, Test, "internal error: value of %s should be a boolean constant", x)
+		x.mode = constant_
+		x.val = constant.MakeInt64(offs)
+
+	}
+	x.typ = Typ[Uintptr]
+
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinSizeof(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
+
+	check.assignment(x, nil, "argument to unsafe.Sizeof")
+	if x.mode == invalid {
+		return
+	}
+
+	if hasVarSize(x.typ, nil) {
+		x.mode = value
+		if check.recordTypes() {
+			check.recordBuiltinType(call.Fun, makeSig(Typ[Uintptr], x.typ))
+		}
+	} else {
+		size := check.conf.sizeof(x.typ)
+		if size < 0 {
+			check.errorf(x, TypeTooLarge, "%s is too large", x)
 			return
 		}
-		if !constant.BoolVal(x.val) {
-			check.errorf(call, Test, "%v failed", call)
+		x.mode = constant_
+		x.val = constant.MakeInt64(size)
 
-		}
+	}
+	x.typ = Typ[Uintptr]
 
-	case _Trace:
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinSlice(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
+
+	check.verifyVersionf(call.Fun, go1_17, "unsafe.Slice")
+
+	u, _ := commonUnder(x.typ, nil)
+	ptr, _ := u.(*Pointer)
+	if ptr == nil {
+		check.errorf(x, InvalidUnsafeSlice, invalidArg+"%s is not a pointer", x)
+		return
+	}
+
+	y := args[1]
+	if !check.isValidIndex(y, InvalidUnsafeSlice, "length", false) {
+		return
+	}
+
+	x.mode = value
+	x.typ = NewSlice(ptr.base)
+	if check.recordTypes() {
+		check.recordBuiltinType(call.Fun, makeSig(x.typ, ptr, y.typ))
+	}
+
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinSliceData(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
+
+	check.verifyVersionf(call.Fun, go1_20, "unsafe.SliceData")
+
+	u, _ := commonUnder(x.typ, nil)
+	slice, _ := u.(*Slice)
+	if slice == nil {
+		check.errorf(x, InvalidUnsafeSliceData, invalidArg+"%s is not a slice", x)
+		return
+	}
+
+	x.mode = value
+	x.typ = NewPointer(slice.elem)
+	if check.recordTypes() {
+		check.recordBuiltinType(call.Fun, makeSig(x.typ, slice))
+	}
+
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinString(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
+
+	check.verifyVersionf(call.Fun, go1_20, "unsafe.String")
+
+	check.assignment(x, NewPointer(universeByte), "argument to unsafe.String")
+	if x.mode == invalid {
+		return
+	}
+
+	y := args[1]
+	if !check.isValidIndex(y, InvalidUnsafeString, "length", false) {
+		return
+	}
+
+	x.mode = value
+	x.typ = Typ[String]
+	if check.recordTypes() {
+		check.recordBuiltinType(call.Fun, makeSig(x.typ, NewPointer(universeByte), y.typ))
+	}
+
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinStringData(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
+
+	check.verifyVersionf(call.Fun, go1_20, "unsafe.StringData")
+
+	check.assignment(x, Typ[String], "argument to unsafe.StringData")
+	if x.mode == invalid {
+		return
+	}
+
+	x.mode = value
+	x.typ = NewPointer(universeByte)
+	if check.recordTypes() {
+		check.recordBuiltinType(call.Fun, makeSig(x.typ, Typ[String]))
+	}
+
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinAssert(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
+
+	if x.mode != constant_ || !isBoolean(x.typ) {
+		check.errorf(x, Test, invalidArg+"%s is not a boolean constant", x)
+		return
+	}
+	if x.val.Kind() != constant.Bool {
+		check.errorf(x, Test, "internal error: value of %s should be a boolean constant", x)
+		return
+	}
+	if !constant.BoolVal(x.val) {
+		check.errorf(call, Test, "%v failed", call)
+
+	}
+
+	assert(x.mode != invalid)
+	return true
+}
+func (check *Checker) builtinTrace(x *operand, call *ast.CallExpr, id builtinId, args []*operand, nargs int) (_ bool) {
+	argList := call.Args
+	switch {
+	default:
 
 		if nargs == 0 {
 			check.dump("%v: trace() without arguments", call.Pos())
@@ -1785,10 +1947,7 @@ func (check *Checker) builtin(x *operand, call *ast.CallExpr, id builtinId) (_ b
 			return
 		}
 
-	default:
-		panic("unreachable")
 	}
-
 	assert(x.mode != invalid)
 	return true
 }
@@ -2604,7 +2763,7 @@ func (check *Checker) selector(x *operand, e *ast.SelectorExpr, wantType bool) {
 		goto Error
 	}
 
-	obj, index, indirect = lookupFieldOrMethod(x.typ, x.mode == variable, check.pkg, sel, false)
+	obj, index, indirect = check.lookupSelector(x.typ, x.mode == variable, sel)
 	if obj == nil {
 
 		if !isValid(x.typ.Underlying()) {
@@ -2882,7 +3041,8 @@ type actionDesc struct {
 	args   []any
 }
 type Checker struct {
-	promoted *methodProof
+	promoted  *methodProof
+	selectors map[selectorKey]selectorHit
 
 	conf *Config
 	ctxt *Context
@@ -3009,6 +3169,7 @@ func NewChecker(conf *Config, fset *token.FileSet, pkg *Package, info *Info) *Ch
 }
 func (check *Checker) initFiles(files []*ast.File) {
 	check.promoted = nil
+	check.selectors = nil
 
 	check.files = nil
 	check.imports = nil

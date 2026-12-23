@@ -105,7 +105,12 @@ type Outer struct { Padding int64; *base.Counter }
 func (Outer) Read() int {return 5}
 func Value() int {return base.Read(Outer{9,&base.Counter{N:value.New()}})}
 func main(){println(Value())}`
-	for j, src := range []string{`package main; func main(){}`, before, after, before} {
+	const calls = `package main
+import "example.org/base"
+func Value() int {c:=base.Counter{N:4};return c.Read()+c.Read()+base.Read(&c)}
+func main(){}`
+	const empty = `package main; func main(){}`
+	for j, src := range []string{empty, before, calls, after, empty, calls, before} {
 		pkg, err := linked.Build(file(src))
 		if err != nil || pkg == nil {
 			t.Fatalf("edit %d: %v", j, err)

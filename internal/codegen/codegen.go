@@ -21,6 +21,7 @@ import (
 )
 
 type program struct {
+	prepared    *preparedHost
 	layout      abi.Model
 	wallClock   bool
 	clockImport int // system clock import index plus one
@@ -198,11 +199,20 @@ func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 	return lowerModel(pkg, hostAPI, contract, mountRoot, model, nil, clock...)
 }
 
+func linkPayload(payload linker.Contract) ([]byte, error) {
+	if payload.Kind == linker.Guest {
+		payload.Paths, payload.Symbols, payload.Types, payload.ReflectCalls, payload.Suspends = nil, nil, nil, nil, nil
+		payload.RuntimeFunctions = nil
+	}
+	return json.Marshal(payload)
+}
+
 func lowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool, model abi.Model, prepared *preparedHost, clock ...bool) (wasm.Module, error) {
 	m := wasm.Module{MaxMemoryPages: contract.MaxMemoryPages}
 	p := program{layout: model, root: pkg, hostAPI: hostAPI, mountRoot: mountRoot, hostPath: contract.Path, table: contract.Kind != "", indices: make(map[*ssa.Function]int), globals: make(map[*ssa.Global]int), guest: contract.Kind == linker.Guest}
 	p.sharedPaths, p.hostCallbacks = contract.Paths, contract.Symbols
 	if prepared != nil {
+		p.prepared = prepared
 		p.sharedSet = prepared.sharedSet
 		p.hostMethodRecords = maps.Clone(prepared.hostMethodRecords)
 	}
@@ -249,16 +259,13 @@ func lowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 	if contract.Kind == linker.Host && len(p.sharedPaths) == 0 {
 		contract = contract.WithIntBits(model.IntBits).WithWallClock(p.wallClock)
 	}
-	if contract.Kind != "" {
-		payload := contract
-		if p.guest {
-			payload.Paths, payload.Symbols, payload.Types, payload.ReflectCalls, payload.Suspends = nil, nil, nil, nil, nil
-			payload.RuntimeFunctions = nil
-		}
-		m.Contract, err = json.Marshal(payload)
-		if err != nil {
-			return m, err
-		}
+	if prepared != nil {
+		m.Contract, err = prepared.payload, prepared.err
+	} else if contract.Kind != "" {
+		m.Contract, err = linkPayload(contract)
+	}
+	if err != nil {
+		return m, err
 	}
 	if len(p.exports) == 0 && contract.Kind != linker.Host {
 		return m, fmt.Errorf("package has no exported function or main entry point")

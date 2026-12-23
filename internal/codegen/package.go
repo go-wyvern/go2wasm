@@ -474,7 +474,7 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 		var boxes []*ssa.MakeInterface
 		for _, b := range fn.Blocks {
 			for _, inst := range b.Instrs {
-				if usesScheduler(inst) {
+				if !p.table && usesScheduler(inst) {
 					p.table = true
 				}
 				switch x := inst.(type) {
@@ -516,7 +516,7 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 						}
 					}
 				}
-				if c, ok := inst.(*ssa.Call); ok && (c.Common().IsInvoke() || c.Common().StaticCallee() == nil && c.Common().Value != nil) {
+				if c, ok := inst.(*ssa.Call); !p.table && ok && (c.Common().IsInvoke() || c.Common().StaticCallee() == nil && c.Common().Value != nil) {
 					if _, builtin := c.Common().Value.(*ssa.Builtin); !builtin {
 						p.table = true
 					}

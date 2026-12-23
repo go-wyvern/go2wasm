@@ -100,3 +100,37 @@ func (check *Checker) implementsMethods(V, T Type, target *Interface, constraint
 	}
 	return true
 }
+
+// A checker may process additional files later. Only cache successful
+// selections in bodies, after package-level methods have been collected.
+type selectorKey struct {
+	base             *Named
+	name             string
+	ptr, addressable bool
+}
+
+type selectorHit struct {
+	obj      Object
+	index    []int
+	indirect bool
+}
+
+func (check *Checker) lookupSelector(t Type, addressable bool, name string) (Object, []int, bool) {
+	base, ptr := deref(t)
+	n, _ := base.(*Named)
+	if check.sig == nil || n == nil || n.obj.pkg == nil || n.obj.parent != n.obj.pkg.scope || n.TypeParams().Len() != 0 || !ptr && n != t {
+		return lookupFieldOrMethod(t, addressable, check.pkg, name, false)
+	}
+	key := selectorKey{n, name, ptr, addressable}
+	if h, ok := check.selectors[key]; ok {
+		return h.obj, h.index, h.indirect
+	}
+	obj, index, indirect := lookupFieldOrMethod(t, addressable, check.pkg, name, false)
+	if obj != nil {
+		if check.selectors == nil {
+			check.selectors = make(map[selectorKey]selectorHit)
+		}
+		check.selectors[key] = selectorHit{obj, index, indirect}
+	}
+	return obj, index, indirect
+}
