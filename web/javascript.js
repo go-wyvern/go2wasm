@@ -53,20 +53,22 @@ export async function instantiateHost(input, { javascript = false } = {}) {
   if (requiresJS) {
     // Package initialization is synchronous. Let exec capture this instance
     // before main, even if several hosts share a Window or Worker.
-    // The Go compiler usually needs only a few names from the host.
-    // Keep the original ABI ordinals and build the index only on first use.
+    // Preparing a compiler can index the immutable ABI before any source
+    // arrives. Hosts that only run precompiled modules pay no indexing cost.
     let slots
+    function prepareSymbols() {
+      if (slots) return
+      slots = new Map()
+      contract.symbols.forEach((symbol, i) => slots.set(symbol, i))
+    }
     function symbolIndex(name) {
-      if (!slots) {
-        slots = new Map()
-        contract.symbols.forEach((symbol, i) => slots.set(symbol, i))
-      }
+      prepareSymbols()
       return slots.get(name)
     }
     const key = Symbol.for('go2wasm.host')
     const previous = Object.getOwnPropertyDescriptor(globalThis, key)
     Object.defineProperty(globalThis, key, {
-      configurable: true, value: {exports: instance.exports, module, contract, symbolIndex}
+      configurable: true, value: {exports: instance.exports, module, contract, symbolIndex, prepareSymbols}
     })
     try {
       instance.exports.__go2wasm_start()

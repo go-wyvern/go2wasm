@@ -601,8 +601,8 @@ func (e *emitter) writeDescriptor(t types.Type, kind byte, methods []*types.Sele
 	e.Code.Mem(wasm.I32Store, 2, 12)
 	for i, sel := range methods {
 		if len(bases) != 0 && bases[0] < 0 {
-			if ancestor, ok := e.firstSharedAncestor(sel); ok {
-				path, err := e.receiverAdjustment(sel)
+			if ancestor := e.firstSharedAncestor(sel); ancestor != nil {
+				path, err := e.receiverAdjustment(sel, ancestor)
 				if err != nil {
 					return err
 				}
@@ -632,7 +632,8 @@ func (e *emitter) writeDescriptor(t types.Type, kind byte, methods []*types.Sele
 		}
 		e.Code.Mem(wasm.I32Store, 2, 24+i*16)
 		if name != "" {
-			path, err := e.receiverAdjustment(sel)
+			ancestor := e.firstSharedAncestor(sel)
+			path, err := e.receiverAdjustment(sel, ancestor)
 			if err != nil {
 				return err
 			}

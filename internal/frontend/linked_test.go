@@ -12,13 +12,14 @@ func TestLinkedGuestImports(t *testing.T) {
 	data := exportedGraph(t)
 	const a, b = "example.org/a", "example.org/b"
 	var loaded []string
-	build, err := LinkedGuests([]string{a, b, "example.org/unrelated"}, func(path string) ([]byte, error) {
+	linked, err := PrepareLinkedGuests([]string{a, b, "example.org/unrelated"}, nil, func(path string) ([]byte, error) {
 		loaded = append(loaded, path)
 		return data[path], nil
 	}, abi.Model{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	build := linked.Build
 	if len(loaded) != 0 {
 		t.Fatalf("prepared %v", loaded)
 	}
@@ -67,7 +68,7 @@ func Value() int32 { a.Current=b.New(); return a.Current.Read() + b.Shared.Link.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(loaded, []string{a, a, b}) {
+	if !slices.Equal(loaded, []string{a, b}) {
 		t.Fatalf("loaded %v", loaded)
 	}
 	if !bothPkg.Prog.ImportedPackage(b).Pkg.Complete() {

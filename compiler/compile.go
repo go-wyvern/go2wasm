@@ -191,7 +191,15 @@ func (e *Engine) CompileHostPackages(files map[string][]byte, paths ...string) (
 	}
 	// Every imported declaration supplied by the host must have the same
 	// executable ownership, including functions taken as values by guests.
-	return emitModel(root, nil, linker.NewHostPackages(paths[0], exports, codegen.HostPackageSymbols(root, sharedPaths)).WithMaxMemoryPages(e.MaxMemoryPages).WithSymbolEncoding(1).WithTypeMetadata(linker.TypeMetadataAncestors), false, abi.Model{IntBits: e.IntBits}, e.WallClock)
+	contract := linker.NewHostPackages(paths[0], exports, codegen.HostPackageSymbols(root, sharedPaths)).WithMaxMemoryPages(e.MaxMemoryPages).WithSymbolEncoding(1).WithTypeMetadata(linker.TypeMetadataAncestors)
+	for _, path := range paths {
+		if shared[path] != nil {
+			contract.Roots = append(contract.Roots, path)
+		}
+	}
+	slices.Sort(contract.Roots)
+	contract.Roots = slices.Compact(contract.Roots)
+	return emitModel(root, nil, contract, false, abi.Model{IntBits: e.IntBits}, e.WallClock)
 }
 
 func emitHost(root, public *ssa.Package, path string, model abi.Model, wallClock bool, maxMemoryPages int) ([]byte, error) {
@@ -304,7 +312,10 @@ func emit(pkg, public *ssa.Package, c linker.Contract, mountRoot bool) ([]byte, 
 }
 
 func emitModel(pkg, public *ssa.Package, c linker.Contract, mountRoot bool, model abi.Model, clock ...bool) ([]byte, error) {
-	module, err := codegen.LowerModel(pkg, public, c, mountRoot, model, clock...)
+	return encodeModule(codegen.LowerModel(pkg, public, c, mountRoot, model, clock...))
+}
+
+func encodeModule(module wasm.Module, err error) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}

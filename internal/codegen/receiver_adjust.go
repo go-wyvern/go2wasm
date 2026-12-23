@@ -3,6 +3,7 @@ package codegen
 import (
 	"fmt"
 	"go/types"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -21,32 +22,40 @@ const (
 )
 
 type embeddedReceiver struct {
-	receiver    types.Type
-	field, path int
+	receiver types.Type
+	fields   []int
+	path     int
 }
 
 // Each method entry may carry a receiver path instead of a dedicated
 // promoted-method wrapper. The path keeps the complete concrete method set
 // while reusing the declaring method's callback slot.
-func (e *emitter) receiverAdjustment(sel *types.Selection) (int, error) {
+func (e *emitter) receiverAdjustment(sel *types.Selection, ancestor *sharedAncestor) (int, error) {
 	if path, ok := e.receiverSelections[sel]; ok {
 		return path, nil
 	}
 	if pkg, _ := e.hostWrapper(sel); pkg != nil {
 		return 0, nil // the imported host wrapper already adjusts its receiver
 	}
-	ancestor, _ := e.firstSharedAncestor(sel)
-	// Methods promoted through the same direct field all adjust to the
-	// same receiver. Adjacent selections are common in both method tables.
-	if ancestor != nil && ancestor.depth == 1 && e.lastAncestor.receiver == sel.Recv() && e.lastAncestor.field == sel.Index()[0] {
-		return e.lastAncestor.path, nil
+	// The entire prefix to a shared receiver determines the adjustment.
+	// Promoted methods may alternate between different embedded fields.
+	var fields []int
+	if ancestor != nil {
+		fields = sel.Index()[:ancestor.depth]
+		for j := range e.recentReceivers {
+			prev := &e.recentReceivers[j]
+			if prev.receiver == sel.Recv() && slices.Equal(prev.fields, fields) {
+				return prev.path, nil
+			}
+		}
 	}
 	path, err := e.resolveReceiver(sel, ancestor)
 	if err != nil {
 		return 0, err
 	}
-	if ancestor != nil && ancestor.depth == 1 {
-		e.lastAncestor = embeddedReceiver{sel.Recv(), sel.Index()[0], path}
+	if ancestor != nil {
+		e.recentReceivers[1] = e.recentReceivers[0]
+		e.recentReceivers[0] = embeddedReceiver{sel.Recv(), fields, path}
 	} else {
 		if e.receiverSelections == nil {
 			e.receiverSelections = make(map[*types.Selection]int)

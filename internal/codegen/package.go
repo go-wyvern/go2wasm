@@ -216,7 +216,15 @@ func (p *program) interfaceMethods(t types.Type) []*types.Selection {
 	if methods, ok := p.interfaceMethodSets[t]; ok {
 		return methods
 	}
-	set := p.root.Prog.MethodSets.MethodSet(t)
+	methods := interfaceMethods(p.root.Prog.MethodSets.MethodSet(t))
+	if p.interfaceMethodSets == nil {
+		p.interfaceMethodSets = make(map[types.Type][]*types.Selection)
+	}
+	p.interfaceMethodSets[t] = methods
+	return methods
+}
+
+func interfaceMethods(set *types.MethodSet) []*types.Selection {
 	methods := make([]*types.Selection, 0, set.Len())
 	for i := range set.Len() {
 		sel := set.At(i)
@@ -224,10 +232,6 @@ func (p *program) interfaceMethods(t types.Type) []*types.Selection {
 			methods = append(methods, sel)
 		}
 	}
-	if p.interfaceMethodSets == nil {
-		p.interfaceMethodSets = make(map[types.Type][]*types.Selection)
-	}
-	p.interfaceMethodSets[t] = methods
 	return methods
 }
 

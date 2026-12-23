@@ -108,7 +108,7 @@ type program struct {
 	reflectionCopyTable       int
 	hostMethodRecords         map[*types.Named]*methodRecords
 	methodRecordKeys          map[*types.Func]string
-	lastAncestor              embeddedReceiver
+	recentReceivers           [2]embeddedReceiver
 	ancestorSelections        map[*types.Selection]*sharedAncestor
 	descriptorCopies          []descriptorCopy
 	descriptorCopyTable       int
@@ -192,9 +192,17 @@ func Lower(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool) 
 	return LowerModel(pkg, hostAPI, contract, mountRoot, abi.Model{})
 }
 func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool, model abi.Model, clock ...bool) (wasm.Module, error) {
+	return lowerModel(pkg, hostAPI, contract, mountRoot, model, nil, clock...)
+}
+
+func lowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot bool, model abi.Model, prepared *preparedHost, clock ...bool) (wasm.Module, error) {
 	m := wasm.Module{MaxMemoryPages: contract.MaxMemoryPages}
 	p := program{layout: model, root: pkg, hostAPI: hostAPI, mountRoot: mountRoot, hostPath: contract.Path, table: contract.Kind != "", indices: make(map[*ssa.Function]int), globals: make(map[*ssa.Global]int), guest: contract.Kind == linker.Guest}
 	p.sharedPaths, p.hostCallbacks = contract.Paths, contract.Symbols
+	if prepared != nil {
+		p.sharedSet = prepared.sharedSet
+		p.hostMethodRecords = maps.Clone(prepared.hostMethodRecords)
+	}
 	p.lookupSymbol = contract.LookupSymbol
 	p.sharedTypes = contract.Types
 	p.lookupType, p.lookupSuspend = contract.LookupType, contract.LookupSuspend
@@ -229,7 +237,9 @@ func LowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 	if contract.Kind == linker.Host && len(p.sharedPaths) != 0 {
 		symbols := slices.Concat(contract.Symbols, instances)
 		slices.Sort(symbols)
+		roots := contract.Roots
 		contract = linker.NewHostPackages(contract.Path, contract.Packages, slices.Compact(symbols)).WithMaxMemoryPages(contract.MaxMemoryPages).WithSymbolEncoding(contract.SymbolEncoding).WithIntBits(model.IntBits).WithWallClock(p.wallClock).WithTypeMetadata(contract.TypeMetadata).WithRuntimeFunctions(p.runtimeFunctions)
+		contract.Roots = roots
 		p.hostCallbacks = contract.Symbols
 	}
 	if contract.Kind == linker.Host && len(p.sharedPaths) == 0 {

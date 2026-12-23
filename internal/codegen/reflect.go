@@ -543,13 +543,14 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 			adjusted := false
 			if kind != reflect.Interface && e.guest && len(e.sharedReflectCalls) != 0 {
 				if e.hasImportedAdapter(sel) {
-					path, err := e.receiverAdjustment(sel)
+					ancestor := e.firstSharedAncestor(sel)
+					path, err := e.receiverAdjustment(sel, ancestor)
 					if err != nil {
 						return nil, err
 					}
 					adjusted = path != 0
 					if adjusted {
-						if source, ok := e.hostMethodRecord(sel); ok {
+						if source, ok := e.hostMethodRecord(sel, ancestor); ok {
 							if n := len(copies); n != 0 {
 								last := &copies[n-1]
 								if last.sourceInfo == source.sourceInfo && last.sourceIndex+last.count == source.sourceIndex && last.index+last.count == i {

@@ -5,7 +5,9 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/go-wyvern/go2wasm/internal/abi"
 	"github.com/go-wyvern/go2wasm/internal/linker"
+	"github.com/go-wyvern/go2wasm/internal/wasm"
 	"golang.org/x/tools/go/ssa"
 )
 
@@ -23,13 +25,18 @@ func HostPackageSymbols(root *ssa.Package, paths []string) []string {
 	return slices.Compact(symbols)
 }
 
+func sharedPaths(paths []string) map[string]bool {
+	set := make(map[string]bool, len(paths))
+	for _, path := range paths {
+		set[path] = true
+	}
+	return set
+}
+
 func (p *program) sharedPackage(path string) bool {
 	if len(p.sharedPaths) != 0 {
 		if p.sharedSet == nil {
-			p.sharedSet = make(map[string]bool, len(p.sharedPaths))
-			for _, name := range p.sharedPaths {
-				p.sharedSet[name] = true
-			}
+			p.sharedSet = sharedPaths(p.sharedPaths)
 		}
 		return p.sharedSet[path]
 	}
@@ -127,4 +134,46 @@ func (p *program) symbolIndex(name string) (int, bool) {
 		return p.lookupSymbol(name)
 	}
 	return slices.BinarySearch(p.hostCallbacks, name)
+}
+
+type preparedHost struct {
+	sharedSet         map[string]bool
+	hostMethodRecords map[*types.Named]*methodRecords
+}
+
+// PrepareGuest indexes the immutable part of the host's method tables.
+// Per-build additions, SSA values and receiver paths belong to the guest.
+func PrepareGuest(contract linker.Contract, roots []*types.Package, model abi.Model) func(*ssa.Package) (wasm.Module, error) {
+	prepared := preparedHost{sharedSet: sharedPaths(contract.Paths)}
+	// Use the same key encoder as lowering without retaining its temporary
+	// type-key cache in the reusable compiler.
+	p := program{sharedTypes: contract.Types, lookupType: contract.LookupType}
+	if contract.TypeMetadata >= linker.TypeMetadataAncestors {
+		for _, pkg := range roots {
+			for _, name := range pkg.Scope().Names() {
+				obj, ok := pkg.Scope().Lookup(name).(*types.TypeName)
+				if !ok || !obj.Exported() || obj.IsAlias() {
+					continue
+				}
+				named, ok := obj.Type().(*types.Named)
+				if !ok || named.TypeParams().Len() != 0 || types.IsInterface(named) {
+					continue
+				}
+				ptr := types.NewPointer(named)
+				key := interfaceKey{emitter: &emitter{program: &p}}
+				key.typ(ptr)
+				meta, ok := p.sharedType(key.String())
+				if !ok || meta.Info <= 0 || !meta.Boxed || len(meta.Methods) == 0 {
+					continue
+				}
+				if prepared.hostMethodRecords == nil {
+					prepared.hostMethodRecords = make(map[*types.Named]*methodRecords)
+				}
+				prepared.hostMethodRecords[named] = newMethodRecords(ptr, meta, interfaceMethods(types.NewMethodSet(ptr)))
+			}
+		}
+	}
+	return func(pkg *ssa.Package) (wasm.Module, error) {
+		return lowerModel(pkg, nil, contract, false, model, &prepared)
+	}
 }

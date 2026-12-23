@@ -191,6 +191,15 @@ func MixedPaths() int32 {
  half := reflect.ValueOf(v).MethodByName("Half").Call(nil)[0].Int()
  return base.ReflectAdd(v) + int32(gain + half)
 }
+// The first field index is the same for both paths. The next step
+// distinguishes a value from a pointer with a different adjustment.
+type Nested struct { *Mixed }
+func NestedPaths() int32 {
+ v := &Nested{&Mixed{99, base.Cell{10}, &base.Scale{20}}}
+ gain := reflect.ValueOf(v).MethodByName("Gain").Call(nil)[0].Int()
+ half := reflect.ValueOf(v).MethodByName("Half").Call(nil)[0].Int()
+ return base.ReflectAdd(v) + int32(gain + half)
+}
 type NilOuter struct { *base.Cell }
 func NilInterface() (ok bool) { defer func(){ok=recover()!=nil}();base.Read(&NilOuter{});return false }
 func NilReflect() (ok bool) { defer func(){ok=recover()!=nil}();base.ReflectRead(&NilOuter{});return false }
@@ -200,7 +209,7 @@ func NilReflect() (ok bool) { defer func(){ok=recover()!=nil}();base.ReflectRead
 			}
 			h := openHost(t, host)
 			g := loadGuest(t, h, guest)
-			for _, name := range []string{"Direct", "Interface", "Reflected", "ReflectedAdd", "ByValue", "Hidden", "MixedPaths"} {
+			for _, name := range []string{"Direct", "Interface", "Reflected", "ReflectedAdd", "ByValue", "Hidden", "MixedPaths", "NestedPaths"} {
 				checkCall(t, g, name, 42)
 			}
 			checkCall(t, g, "Identity", 1)

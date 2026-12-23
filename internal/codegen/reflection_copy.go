@@ -44,6 +44,14 @@ type methodRecords struct {
 	keys     map[string]int
 }
 
+func newMethodRecords(ptr *types.Pointer, meta linker.Type, set []*types.Selection) *methodRecords {
+	r := &methodRecords{pointer: ptr, metadata: meta, index: make(map[*types.Func]int, len(set))}
+	for i, sel := range set {
+		r.index[sel.Obj().(*types.Func)] = i
+	}
+	return r
+}
+
 func (e *emitter) sharedMethodRecord(named *types.Named, fn *types.Func) (int, *methodRecords, bool) {
 	r, known := e.hostMethodRecords[named]
 	if !known {
@@ -54,11 +62,7 @@ func (e *emitter) sharedMethodRecord(named *types.Named, fn *types.Func) (int, *
 		key := interfaceKey{emitter: e}
 		key.typ(ptr)
 		if shared, ok := e.sharedType(key.String()); ok && shared.Info > 0 && shared.Boxed {
-			set := e.interfaceMethods(ptr)
-			r = &methodRecords{pointer: ptr, metadata: shared, index: make(map[*types.Func]int, len(set))}
-			for i, sel := range set {
-				r.index[sel.Obj().(*types.Func)] = i
-			}
+			r = newMethodRecords(ptr, shared, e.interfaceMethods(ptr))
 		}
 		e.hostMethodRecords[named] = r
 	}
@@ -68,6 +72,10 @@ func (e *emitter) sharedMethodRecord(named *types.Named, fn *types.Func) (int, *
 	i, ok := r.index[fn]
 	if !ok {
 		if r.keys == nil {
+			// The prepared entry can be shared by many lowerings.
+			local := *r
+			r = &local
+			e.hostMethodRecords[named] = r
 			r.keys = make(map[string]int, len(r.index))
 			for j, sel := range e.interfaceMethods(r.pointer) {
 				r.keys[e.methodRecordKey(sel.Obj().(*types.Func))] = j
@@ -81,12 +89,12 @@ func (e *emitter) sharedMethodRecord(named *types.Named, fn *types.Func) (int, *
 // Stop at the first shared embedded receiver whose method is the exact
 // declaring Go method selected by the guest. A shadowing declaration with
 // merely the same Wasm shape or Go signature cannot match this key.
-func (e *emitter) firstSharedAncestor(sel *types.Selection) (*sharedAncestor, bool) {
+func (e *emitter) firstSharedAncestor(sel *types.Selection) *sharedAncestor {
 	if !e.guest || e.typeMetadata < linker.TypeMetadataAncestors {
-		return nil, false
+		return nil
 	}
 	if cached, ok := e.ancestorSelections[sel]; ok {
-		return cached, cached != nil
+		return cached
 	}
 	if e.ancestorSelections == nil {
 		e.ancestorSelections = make(map[*types.Selection]*sharedAncestor)
@@ -105,7 +113,7 @@ func (e *emitter) firstSharedAncestor(sel *types.Selection) (*sharedAncestor, bo
 				result := &sharedAncestor{records: records, depth: depth, index: index}
 
 				e.ancestorSelections[sel] = result
-				return result, true
+				return result
 			}
 		}
 		if depth == len(fields) {
@@ -123,20 +131,20 @@ func (e *emitter) firstSharedAncestor(sel *types.Selection) (*sharedAncestor, bo
 	}
 
 	e.ancestorSelections[sel] = nil
-	return nil, false
+	return nil
 }
 
 // A promoted method can reuse the complete immutable record belonging to a
 // pointer to its declaring host type. The apparent function type is rebuilt
 // lazily, and the receiver path still calls the actual declaring signature.
-func (e *emitter) hostMethodRecord(sel *types.Selection) (reflectionCopy, bool) {
+func (e *emitter) hostMethodRecord(sel *types.Selection, ancestor *sharedAncestor) (reflectionCopy, bool) {
 	if !e.guest || len(e.sharedReflectCalls) == 0 {
 		return reflectionCopy{}, false
 	}
 	if kind, err := e.representation(sel.Recv()); err != nil || kind != wasm.I32 {
 		return reflectionCopy{}, false
 	}
-	if ancestor, ok := e.firstSharedAncestor(sel); ok {
+	if ancestor != nil {
 		return reflectionCopy{sourceInfo: ancestor.records.metadata.Info, sourceIndex: ancestor.index}, true
 	}
 	fn := sel.Obj().(*types.Func)
