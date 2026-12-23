@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"math"
+	"slices"
 
 	"github.com/go-wyvern/go2wasm/internal/abi"
 	"github.com/go-wyvern/go2wasm/internal/wasm"
@@ -86,13 +87,22 @@ func (e *emitter) copyTable(a *ssa.Alloc) (int, error) {
 		for _, field := range t.strings {
 			e.metaString(off-field.off, field.text)
 		}
+		// Each box relocates at least its payload pointer.
+		if e.guest && len(t.boxes) != 0 {
+			e.metadataRefs = slices.Grow(e.metadataRefs, len(t.boxes))
+		}
+		// Consecutive boxes of the same type share a reflection descriptor.
+		var lastType types.Type
+		var descriptor int
 		for _, field := range t.boxes {
 			box, err := e.constantInterface(field.value)
 			if err != nil {
 				return 0, err
 			}
-			descriptor := box - 16
-			if e.reflection != nil {
+			if e.reflection == nil {
+				descriptor = box - 16
+			} else if lastType != field.value.Type() {
+				lastType = field.value.Type()
 				record, err := e.reflectType(field.value.Type(), true)
 				if err != nil {
 					return 0, err

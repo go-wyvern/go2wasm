@@ -57,6 +57,7 @@ type program struct {
 	reflectHead               int // last host type in the prelinked knownTypes list
 	typeFactory               bool
 	reflectedValues           map[types.Type]bool
+	boxSites                  map[*ssa.Function][]*ssa.MakeInterface
 	reflectCalls              map[string]reflectCall
 	sharedReflectCalls        map[string]linker.ReflectCall
 	sharedSuspends            map[string]bool
@@ -226,6 +227,7 @@ func lowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 	if p.hostPath != "" || pkg.Prog.ImportedPackage("reflect") != nil {
 		p.reflection = make(map[string]*typeRecord)
 		p.reflectedValues = make(map[types.Type]bool)
+		p.boxSites = make(map[*ssa.Function][]*ssa.MakeInterface)
 	}
 	funcs, err := p.functions(packages)
 	if err != nil {
@@ -256,9 +258,6 @@ func lowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 		if err != nil {
 			return m, err
 		}
-	}
-	if p.guest {
-		p.findExternalGlobals(funcs)
 	}
 	if len(p.exports) == 0 && contract.Kind != linker.Host {
 		return m, fmt.Errorf("package has no exported function or main entry point")
@@ -467,11 +466,10 @@ func lowerModel(pkg, hostAPI *ssa.Package, contract linker.Contract, mountRoot b
 		m.Data = p.packedLiterals
 	}
 	if p.guest {
-		wasm.CompactImports(&m)
-		wasm.ShareBodies(&m)
+		wasm.CompactGuest(&m)
 	}
 	p.compactSymbols(&m, contract)
-	if p.guest || contract.Kind == linker.Host {
+	if contract.Kind == linker.Host {
 		wasm.CompactModuleLocals(m.Functions)
 	}
 	return m, nil
@@ -754,9 +752,9 @@ func (p *program) emit(m *wasm.Module, funcs []*ssa.Function) error {
 		// moving the literal pool for each successive table.
 		entries, runs := 0, 0
 		for _, set := range p.interfaceMethodSets {
-			if set.runs != 0 {
+			if len(set.runs) != 0 {
 				entries += len(set.all)
-				runs += set.runs
+				runs += len(set.runs)
 			}
 		}
 		if runs > 0 {

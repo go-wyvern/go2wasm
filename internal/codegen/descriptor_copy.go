@@ -12,16 +12,16 @@ type descriptorCopy struct {
 
 // Keep only runs, even while emitting a descriptor. Large embedded method
 // sets often occupy just a few consecutive ranges in the same host table.
-func (p *program) addDescriptorCopy(destination, sourceDescriptor, sourceIndex, path int) {
+func (p *program) addDescriptorCopy(destination, sourceDescriptor, sourceIndex, path, count int) {
 	if n := len(p.descriptorCopies); n != 0 {
 		last := &p.descriptorCopies[n-1]
 		if last.sourceDescriptor == sourceDescriptor && last.sourceIndex+last.count == sourceIndex &&
 			last.destination-16*last.count == destination && last.path == path {
-			last.count++
+			last.count += count
 			return
 		}
 	}
-	p.descriptorCopies = append(p.descriptorCopies, descriptorCopy{destination, sourceDescriptor, sourceIndex, path, 1})
+	p.descriptorCopies = append(p.descriptorCopies, descriptorCopy{destination, sourceDescriptor, sourceIndex, path, count})
 }
 
 func (p *program) prepareDescriptorCopies() {

@@ -539,12 +539,14 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 	// Record host methods as ranges while building the interning key. The
 	// destination is only known on an interning miss, after metaSlice.
 	var copies []reflectionCopy
-	if e.wantMethods && set.runs != 0 {
-		copies = make([]reflectionCopy, 0, set.runs)
-		methodKey.Grow(len(methods) + 16*set.runs)
+	runs := set.runs
+	if e.wantMethods && len(runs) != 0 {
+		copies = make([]reflectionCopy, 0, len(runs))
+		methodKey.Grow(len(methods) + 16*len(runs))
 	}
 	var fullSignatures []*types.Signature
-	for i, sel := range methods {
+	for i := 0; i < len(methods); i++ {
+		sel := methods[i]
 		if e.wantMethods {
 			adjusted := false
 			if kind != reflect.Interface && e.guest && len(e.sharedReflectCalls) != 0 {
@@ -552,10 +554,15 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 				// reflection signatures and both invoke handles.
 				info, index := 0, 0
 				var a *sharedAncestor
-				if set.sources != nil {
-					a = set.sources[i]
-				}
-				if a != nil && a.path != 0 {
+				count := 1
+				if len(runs) != 0 && runs[0].start == i {
+					a, count = runs[0].source, runs[0].count
+					runs = runs[1:]
+					// Reflection and the descriptor can be emitted in either
+					// order. Resolve the adjustment once on the first use.
+					if _, err := e.receiverAdjustment(sel, a); err != nil {
+						return nil, err
+					}
 					info, index = a.records.metadata.Info, a.index
 				} else if e.hasImportedAdapter(sel) {
 					ancestor := e.firstSharedAncestor(sel)
@@ -574,12 +581,13 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 					if n := len(copies); n != 0 {
 						last := &copies[n-1]
 						if last.sourceInfo == info && last.sourceIndex+last.count == index && last.index+last.count == i {
-							last.count++
-							methodKey.WriteByte('+')
+							last.count += count
+							methodKey.WriteString(strings.Repeat("+", count))
+							i += count - 1
 							continue
 						}
 					}
-					copies = append(copies, reflectionCopy{sourceInfo: info, sourceIndex: index, index: i, count: 1})
+					copies = append(copies, reflectionCopy{sourceInfo: info, sourceIndex: index, index: i, count: count})
 					if a != nil && a.key != "" {
 						methodKey.WriteString(a.key)
 					} else {
@@ -588,6 +596,10 @@ func (e *emitter) reflectType(t types.Type, boxed bool) (*typeRecord, error) {
 							a.key = key
 						}
 						methodKey.WriteString(key)
+					}
+					if count > 1 {
+						methodKey.WriteString(strings.Repeat("+", count-1))
+						i += count - 1
 					}
 					continue
 				}

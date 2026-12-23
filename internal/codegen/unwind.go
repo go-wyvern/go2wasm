@@ -47,9 +47,9 @@ func (e *emitter) rootLocal() int {
 	return id
 }
 
-func (e *emitter) prepareUnwind(fn *ssa.Function) {
+func (e *emitter) usesUnwind(fn *ssa.Function) bool {
 	if e.panicFn == nil {
-		return
+		return false
 	}
 	if fn.Pkg == e.panicFn.Pkg && fn.Name() != "main" {
 		// Panic construction cannot recursively enter its own unwinder.
@@ -57,9 +57,13 @@ func (e *emitter) prepareUnwind(fn *ssa.Function) {
 		// closures, and need the same defer/recover behavior as user code.
 		file := fn.Prog.Fset.Position(fn.Pos()).Filename
 		if fn.Name() == "drainGoexit" || !strings.HasSuffix(file, "api.go") {
-			return
+			return false
 		}
 	}
+	return true
+}
+
+func (e *emitter) prepareUnwind(fn *ssa.Function) {
 	e.fn = fn
 	e.permission = -1
 	if e.handles() {

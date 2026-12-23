@@ -114,29 +114,6 @@ func (p *program) link(m *wasm.Module, c linker.Contract) error {
 	return nil
 }
 
-// Only reachable guest code needs an accessor import. The host package's
-// initializer and synthetic zero values never allocate guest storage.
-func (p *program) findExternalGlobals(funcs []*ssa.Function) {
-	for _, fn := range funcs {
-		var operands [6]*ssa.Value
-		for _, block := range fn.Blocks {
-			for _, inst := range block.Instrs {
-
-				for _, operand := range inst.Operands(operands[:0]) {
-					g, ok := (*operand).(*ssa.Global)
-					if !ok || !p.sharedPackage(g.Pkg.Pkg.Path()) {
-						continue
-					}
-					if p.externalGlobals == nil {
-						p.externalGlobals = make(map[*ssa.Global]int)
-					}
-					p.externalGlobals[g] = -1
-				}
-			}
-		}
-	}
-}
-
 // Standalone externals and guest imports use the same calling convention,
 // including the explicit receiver argument and multi-value results.
 func (p *program) importFunctions(m *wasm.Module, module string) error {

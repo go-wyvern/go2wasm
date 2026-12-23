@@ -124,12 +124,8 @@ func (p *program) prepareReflectCalls(funcs []*ssa.Function) error {
 		}
 	}
 	for _, fn := range funcs {
-		for _, b := range fn.Blocks {
-			for _, inst := range b.Instrs {
-				if x, ok := inst.(*ssa.MakeInterface); ok {
-					visit(x.X.Type())
-				}
-			}
+		for _, x := range p.boxSites[fn] {
+			visit(x.X.Type())
 		}
 	}
 	// Host descriptors are emitted for each shared named type, including

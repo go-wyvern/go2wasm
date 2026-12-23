@@ -27,9 +27,15 @@ func TestPromotedMethodSets(t *testing.T) {
  type F struct{shared.Base; *Extra; X string}
  func (F) Local(){}
  func (F) Alpha(){}
+ func (F) ABD(){}
+ func (F) ABE2(){}
  func (F) Zulu(){}
  `), map[string]map[string][]byte{path: src(`package shared
  type Base struct{}
+ func (Base) ABC(){}
+ func (Base) ABD(){}
+ func (Base) ABE(){}
+ func (Base) ABF(){}
  func (Base) Show(){}
  func (Base) Hide(){}
  func (*Base) Pointer(){}
@@ -59,7 +65,29 @@ func TestPromotedMethodSets(t *testing.T) {
 			if len(got.all) != len(want) {
 				t.Fatalf("%s: got %d methods, want %d", typ, len(got.all), len(want))
 			}
+			// A direct declaration both hides ABD and inserts ABE2.
+			// Neither a source gap nor a local method may be copied over.
+			covered := make([]bool, len(got.all))
+			for _, run := range got.runs {
+				for j := range run.count {
+					i := run.start + j
+					sel := got.all[i]
+					a := p.ancestorSelections[sel]
+					first := got.all[run.start]
+					if covered[i] || a == nil || a.records != run.source.records || a.index != run.source.index+j ||
+						!slices.Equal(sel.Index()[:a.depth], first.Index()[:run.source.depth]) {
+						t.Fatalf("%s: invalid copy at %d in %+v", typ, i, run)
+					}
+					covered[i] = true
+				}
+			}
+			if name == "A" && (len(got.runs) == 0 || got.runs[0].count < 4) {
+				t.Fatalf("lost consecutive methods for %s", typ)
+			}
 			for i, sel := range got.all {
+				if slices.Contains(got.local, sel) == covered[i] {
+					t.Fatalf("%s: incorrect copy coverage for %s", typ, sel)
+				}
 				if sel.Obj() != want[i].Obj() || !slices.Equal(sel.Index(), want[i].Index()) || sel.Indirect() != want[i].Indirect() {
 					t.Fatalf("%s method %d: got %v, want %v", typ, i, sel, want[i])
 				}

@@ -39,22 +39,11 @@ func directLoopHeader(fn *ssa.Function) int {
 
 func (e *emitter) blocks(fn *ssa.Function) error {
 	e.dead = e.deadRoots(fn)
-	// Split a block immediately before each potentially suspending call.
-	// The resume PC retries only the innermost call at each stack depth.
-	e.starts = make([]int, len(fn.Blocks))
 	dispatch := e.handles() || e.suspends[fn]
 	for _, b := range fn.Blocks {
 		for _, to := range b.Succs {
 			if to.Index <= b.Index {
 				dispatch = true
-			}
-		}
-		e.starts[b.Index] = e.cases
-		e.cases++
-		for _, i := range b.Instrs {
-			_, drain := i.(*ssa.RunDefers)
-			if e.canSuspend(i) || (drain && e.handles()) {
-				e.cases++
 			}
 		}
 	}

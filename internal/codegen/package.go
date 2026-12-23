@@ -469,6 +469,9 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 			}
 		}
 		var ops [6]*ssa.Value
+		var lastBoxed types.Type
+		// Index conversions once for numeric helpers and reflect trampolines.
+		var boxes []*ssa.MakeInterface
 		for _, b := range fn.Blocks {
 			for _, inst := range b.Instrs {
 				if usesScheduler(inst) {
@@ -492,13 +495,24 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 					p.spawns = append(p.spawns, x)
 				}
 				if x, ok := inst.(*ssa.MakeInterface); ok {
-					p.table = true
+					t := x.X.Type()
 					if p.reflection != nil {
-						p.retainReflected(x.X.Type(), add)
+						// Constant conversions of a previously seen type add
+						// neither a new reflect shape nor a numeric helper.
+						if _, constant := x.X.(*ssa.Const); !constant || lastBoxed != t {
+							boxes = append(boxes, x)
+						}
 					}
-					for _, sel := range p.localMethods(x.X.Type()) {
-						if !p.hasImportedAdapter(sel) {
-							add(p.methodValue(sel))
+					if t != lastBoxed {
+						lastBoxed = t
+						p.table = true
+						if p.reflection != nil {
+							p.retainReflected(t, add)
+						}
+						for _, sel := range p.localMethods(t) {
+							if !p.hasImportedAdapter(sel) {
+								add(p.methodValue(sel))
+							}
 						}
 					}
 				}
@@ -509,6 +523,14 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 				}
 
 				for _, op := range inst.Operands(ops[:0]) {
+					// Discover guest accessors along with reachable functions.
+					// Only a global used by reachable code needs a host import.
+					if g, ok := (*op).(*ssa.Global); ok && p.guest && p.sharedPackage(g.Pkg.Pkg.Path()) {
+						if p.externalGlobals == nil {
+							p.externalGlobals = make(map[*ssa.Global]int)
+						}
+						p.externalGlobals[g] = -1
+					}
 					if f, ok := (*op).(*ssa.Function); ok {
 						if f.Pkg == nil {
 							if obj, ok := f.Object().(*types.Func); ok {
@@ -581,6 +603,9 @@ func (p *program) functions(packages []*ssa.Package) ([]*ssa.Function, error) {
 					}
 				}
 			}
+		}
+		if len(boxes) != 0 {
+			p.boxSites[fn] = boxes
 		}
 	}
 	return funcs, nil

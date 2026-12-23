@@ -36,6 +36,16 @@ func (p *program) prepareTrace(funcs []*ssa.Function) []*ssa.Function {
 				delete(p.exports, main)
 				p.exports[entry] = "main"
 				funcs = append(funcs, entry)
+				// The runtime entry was not present during reachability.
+				if p.reflection != nil {
+					for _, block := range entry.Blocks {
+						for _, inst := range block.Instrs {
+							if x, ok := inst.(*ssa.MakeInterface); ok {
+								p.boxSites[entry] = append(p.boxSites[entry], x)
+							}
+						}
+					}
+				}
 			}
 			traceFuncs := funcs
 			if p.guest && len(p.sharedRuntimeFunctions) != 0 && p.panicFn != nil {

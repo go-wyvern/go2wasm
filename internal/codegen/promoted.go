@@ -30,9 +30,14 @@ type dispatchSet struct {
 	// all additionally includes host copies, represented by the selection
 	// on the exact embedded prefix used to compute the receiver adjustment.
 	local, all []*types.Selection
-	// Entries line up with all. A nil entry still needs its own selection.
-	sources []*sharedAncestor
-	runs    int
+	// Runs refer to all, in method order. Each run has a single receiver
+	// adjustment and consecutive slots in one immutable host descriptor.
+	runs []promotionRun
+}
+
+type promotionRun struct {
+	start, count int
+	source       *sharedAncestor
 }
 
 func (p *program) methodsFor(t types.Type) *dispatchSet {
@@ -57,28 +62,44 @@ func (p *program) methodsFor(t types.Type) *dispatchSet {
 // but cannot change offsets along any path through it.
 type embeddedMethods struct {
 	prefix           *types.Struct
-	values, pointers []promotion
+	values, pointers promotions
 }
 
 type promotion struct {
 	id        string
 	selection *types.Selection
 	source    *sharedAncestor
+	follows   bool // same path and next host slot as the previous promotion
 }
 
-func (p *program) promotions(t types.Type) []promotion {
+type promotions struct {
+	methods []promotion
+	runs    int // before adding or shadowing any methods
+}
+
+func (p *program) promotions(t types.Type) promotions {
 	e := emitter{program: p}
 	methods := interfaceMethods(types.NewMethodSet(t))
 	list := make([]promotion, len(methods))
+	runs := 0
 	for i, sel := range methods {
 		list[i] = promotion{id: sel.Obj().Id(), selection: sel}
 		if p.hasImportedAdapter(sel) {
 			if a := e.firstSharedAncestor(sel); a != nil {
 				list[i].source = a
+				if i > 0 {
+					prev := &list[i-1]
+					b := prev.source
+					list[i].follows = b != nil && b.records == a.records && b.index+1 == a.index &&
+						slices.Equal(prev.selection.Index()[:b.depth], sel.Index()[:a.depth])
+				}
+				if !list[i].follows {
+					runs++
+				}
 			}
 		}
 	}
-	return list
+	return promotions{list, runs}
 }
 
 func (p *program) embeddedPrefix(st *types.Struct) *embeddedMethods {
@@ -169,14 +190,16 @@ func (p *program) promotedMethods(key methodReceiver, set *dispatchSet) bool {
 		direct = append(direct, &sel)
 	}
 	slices.SortFunc(direct, func(a, b *types.Selection) int { return strings.Compare(a.Obj().Id(), b.Obj().Id()) })
-	all := make([]*types.Selection, 0, len(inherited)+len(direct))
+	all := make([]*types.Selection, 0, len(inherited.methods)+len(direct))
 	var local []*types.Selection
 	var next string
 	if len(direct) != 0 {
 		next = direct[0].Obj().Id()
 	}
-	for i := range inherited {
-		m := &inherited[i]
+	runs := make([]promotionRun, 0, inherited.runs+len(direct))
+	previous := -1
+	for i := range inherited.methods {
+		m := &inherited.methods[i]
 		if hidden[m.id] {
 			continue
 		}
@@ -189,15 +212,15 @@ func (p *program) promotedMethods(key methodReceiver, set *dispatchSet) bool {
 			}
 		}
 		if m.source != nil {
-			if set.sources == nil {
-				set.sources = make([]*sharedAncestor, cap(all))
+			// A shadowed method makes a gap in the source. A direct
+			// method inserted during the merge makes a gap in the target.
+			n := len(runs)
+			if m.follows && previous == i-1 && n != 0 && runs[n-1].start+runs[n-1].count == len(all) {
+				runs[n-1].count++
+			} else {
+				runs = append(runs, promotionRun{len(all), 1, m.source})
 			}
-			j := len(all)
-			set.sources[j] = m.source
-			// Count contiguous source ranges for reserving descriptor copies.
-			if j == 0 || set.sources[j-1] == nil || set.sources[j-1].records != m.source.records || set.sources[j-1].index+1 != m.source.index {
-				set.runs++
-			}
+			previous = i
 			all = append(all, m.selection)
 			continue
 		}
@@ -209,6 +232,7 @@ func (p *program) promotedMethods(key methodReceiver, set *dispatchSet) bool {
 		all = append(all, &sel)
 		local = append(local, &sel)
 	}
+	set.runs = runs
 	set.all = append(all, direct...)
 	set.local = append(local, direct...)
 	return true

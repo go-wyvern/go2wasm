@@ -63,7 +63,6 @@ func (e *emitter) function(fn *ssa.Function) error {
 			e.borrowed[load] = true
 		}
 	}
-	e.findInlineScalars(fn)
 	if e.guest && e.guestEnter == 0 {
 		// A JavaScript caller may still hold an export or table reference after close.
 		e.Code.Op(wasm.GlobalGet, dataBase)
@@ -103,9 +102,19 @@ func (e *emitter) function(fn *ssa.Function) error {
 		e.locals[v] = id
 	}
 	// Allocate up front because a Phi can refer to a later block's result.
+	// Count resume cases while assigning locals. A folded initializer
+	// has neither calls nor suspension points.
+	unwind := e.usesUnwind(fn)
+	handles := unwind && fn.Recover != nil
+	e.starts = make([]int, len(fn.Blocks))
 	for _, block := range fn.Blocks {
+		e.starts[block.Index] = e.cases
+		e.cases++
 		for i := 0; i < len(block.Instrs); i++ {
 			inst := block.Instrs[i]
+			if _, drain := inst.(*ssa.RunDefers); drain && handles || e.canSuspend(inst) {
+				e.cases++
+			}
 			// Piggyback on the local assignment pass. Folded constant tables
 			// contain no calls and may otherwise dominate the unwind scan.
 			if !e.needsRecover && e.panicFn != nil {
@@ -203,7 +212,7 @@ func (e *emitter) function(fn *ssa.Function) error {
 			if !ok {
 				continue
 			}
-			if e.inlineScalars[v] {
+			if tracePureScalar(inst) && e.inlineScalar(block, i, v) {
 				continue
 			}
 			if e.sliceTemps[v] != nil {
@@ -321,7 +330,9 @@ func (e *emitter) function(fn *ssa.Function) error {
 			e.roots[id] = len(e.roots) * 4
 		}
 	}
-	e.prepareUnwind(fn)
+	if unwind {
+		e.prepareUnwind(fn)
+	}
 	if e.suspends[fn] {
 		e.live = e.savedLocals(fn)
 		e.shareBlockLocals(fn)

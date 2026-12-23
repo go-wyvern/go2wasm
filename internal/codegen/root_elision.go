@@ -27,7 +27,15 @@ func (e *emitter) elideTemporaryRoots(fn *ssa.Function) {
 		end := 0
 		var transfer ssa.Instruction
 		var indexed map[ssa.Instruction]bool
-		for i, ins := range block.Instrs {
+		for i := 0; i < len(block.Instrs); i++ {
+			ins := block.Instrs[i]
+			if alloc, ok := ins.(*ssa.Alloc); ok {
+				// An allocation starts a new region. Folded initializer
+				// instructions have no locals or externally visible uses.
+				i += e.tables[alloc].skip
+				end = i + 1
+				continue
+			}
 			if i == end {
 				end = i + 1
 				for end < len(block.Instrs) && e.rootSafeInstruction(block.Instrs[end]) {
@@ -51,10 +59,8 @@ func (e *emitter) elideTemporaryRoots(fn *ssa.Function) {
 			if !ok || v.Referrers() == nil {
 				continue
 			}
-			switch ins.(type) {
-			case *ssa.Alloc, *ssa.Phi:
-				// Alloc locals may represent mutable scalar cells instead of
-				// the allocation address. Phi inputs are assigned on edges.
+			if _, phi := ins.(*ssa.Phi); phi {
+				// Phi inputs are assigned on edges.
 				continue
 			}
 			// The result of a multi-value operation is read only via

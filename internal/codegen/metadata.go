@@ -101,16 +101,24 @@ func (p *program) compactStores(literalBase int) {
 		offset, size int
 		value        metadataValue
 	}
+	// The number of deferred references is exact. Fill their slots in
+	// place instead of copying a wide expression record per pointer.
 	writes := make([]write, 0, len(p.metadataRefs)+len(code)/12)
 	stride := 4
 	next := 0
 	for at := 0; ; {
 		for next < len(p.metadataRefs) && p.metadataRefs[next].pc == at {
-			ref := p.metadataRefs[next]
+			ref := &p.metadataRefs[next]
 			if ref.offset%4 != 0 {
 				stride = 1
 			}
-			writes = append(writes, write{ref.offset, 4, metadataValue{base: p.literalGlobal + 1, bits: uint64(ref.target)}})
+			if len(writes) == cap(writes) {
+				writes = slices.Grow(writes, len(p.metadataRefs)-next)
+			}
+			writes = writes[:len(writes)+1]
+			w := &writes[len(writes)-1]
+			w.offset, w.size = ref.offset, 4
+			w.value.base, w.value.bits = p.literalGlobal+1, uint64(ref.target)
 			next++
 		}
 		if at == len(code) {

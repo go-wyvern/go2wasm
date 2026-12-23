@@ -102,3 +102,55 @@ func TestCompactImportsUnknownInstructions(t *testing.T) {
 		t.Fatal("an unsupported instruction changed the module")
 	}
 }
+
+func TestCompactGuestReferenceOffsets(t *testing.T) {
+	// Exercise both positive and negative deltas. Encounter high numbered
+	// locals first, forcing local 0 into a two-byte slot. A store/reload
+	// and a typed block then change the positions of the remaining calls.
+	build := func() Module {
+		var b Buf
+		b.Op(Call)
+		b.Index(130)
+		for i := 129; i >= 0; i-- {
+			b.Op(LocalGet)
+			b.Index(i)
+			b.Op(Drop)
+		}
+		b.Op(RefFunc)
+		b.Index(131)
+		b.Op(Drop, I32Const, 1, LocalSet)
+		b.Index(129)
+		b.Op(LocalGet)
+		b.Index(129)
+		b.Op(Drop, Block)
+		b.Int(128)
+		b.Op(I32Const, 0, CallIndirect)
+		b.Index(128)
+		b.Op(0, End, LocalGet, 0, Drop, Call)
+		b.Index(130)
+		b.Op(End)
+		f := Function{Locals: bytes.Repeat([]byte{I32}, 130), Code: b}
+		return Module{Imports: make([]Function, 131), Functions: []Function{f, f, {Code: Buf{Call, 0, End}}}, Declared: []int{131}}
+	}
+	want, got := build(), build()
+	CompactImports(&want)
+	ShareBodies(&want)
+	CompactModuleLocals(want.Functions)
+	CompactGuest(&got)
+	if len(got.Imports) != 2 || len(got.Types) != 1 || len(got.Functions[1].Locals) != 0 || !bytes.Equal(Encode(got), Encode(want)) {
+		t.Fatal("fused scan changed the compacted module")
+	}
+}
+
+func TestCompactGuestWithoutRemap(t *testing.T) {
+	for n := 0; n <= 1; n++ {
+		m := Module{Imports: make([]Function, n), Functions: []Function{{Locals: bytes.Repeat([]byte{I32}, 16), Code: Buf{I32Const, 7, LocalSet, 15, LocalGet, 15, Drop, End}}}}
+		if n > 0 {
+			m.Imports[0].ReExport = true
+		}
+		CompactGuest(&m)
+		if len(m.Imports) != n || !bytes.Equal(m.Functions[0].Code, Buf{I32Const, 7, Drop, End}) {
+			t.Fatalf("local folding skipped with %d imports", n)
+		}
+	}
+}

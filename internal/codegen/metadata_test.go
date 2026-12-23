@@ -80,18 +80,19 @@ func TestHostStaticData(t *testing.T) {
 
 func TestDescriptorCopyBoundaries(t *testing.T) {
 	p := new(program)
-	p.addDescriptorCopy(-16, 100, 2, -8)
-	p.addDescriptorCopy(-32, 100, 3, -8)
-	p.addDescriptorCopy(-48, 100, 4, -16)
-	p.addDescriptorCopy(-64, 200, 5, -16)
-	p.addDescriptorCopy(-80, 200, 7, -16)
-	p.addDescriptorCopy(-112, 200, 8, -16)
+	p.addDescriptorCopy(-16, 100, 2, -8, 1)
+	p.addDescriptorCopy(-32, 100, 3, -8, 1)
+	p.addDescriptorCopy(-48, 100, 4, -16, 1)
+	p.addDescriptorCopy(-64, 200, 5, -16, 1)
+	p.addDescriptorCopy(-80, 200, 7, -16, 1)
+	p.addDescriptorCopy(-112, 200, 8, -16, 3)
+	p.addDescriptorCopy(-160, 200, 11, -16, 2)
 	want := []descriptorCopy{
 		{-16, 100, 2, -8, 2},
 		{-48, 100, 4, -16, 1},
 		{-64, 200, 5, -16, 1},
 		{-80, 200, 7, -16, 1},
-		{-112, 200, 8, -16, 1},
+		{-112, 200, 8, -16, 5},
 	}
 	if len(p.descriptorCopies) != len(want) {
 		t.Fatalf("copies %v", p.descriptorCopies)
