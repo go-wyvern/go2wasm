@@ -42,15 +42,6 @@
         <button class="menu" aria-controls="nav" aria-expanded="false" aria-label="{% if zh %}菜单{% else %}Menu{% endif %}"><svg class="icon" aria-hidden="true"><use href="#menu"/></svg></button>
       </div>
     </div>
-    {% if docs_page %}
-    <nav class="manual-tabs" aria-label="{% if zh %}文档导航{% else %}Documentation{% endif %}">
-      <a href="{{ home }}document.html"{% if file == 'document.html' %} aria-current="page"{% endif %}>{% if zh %}概览{% else %}Overview{% endif %}</a>
-      {% for guide in site.data.guides %}
-        {% assign doc_name = guide.slug | append: '.html' %}
-        <a href="{{ home }}{{ doc_name }}"{% if file == doc_name %} aria-current="page"{% endif %}>{{ guide[page.lang].title | escape }}</a>
-      {% endfor %}
-    </nav>
-    {% endif %}
   </header>
   <main id="main">
   {% if file == '' %}
@@ -58,7 +49,14 @@
   {% elsif file == 'showcase.html' %}
     {% include showcase.html %}
   {% else %}
-    <div class="manual-layout">
+    <nav class="manual-tabs" aria-label="{% if zh %}文档导航{% else %}Documentation{% endif %}">
+      <a href="{{ home }}document.html"{% if file == 'document.html' %} aria-current="page"{% endif %}>{% if zh %}概览{% else %}Overview{% endif %}</a>
+      {% for guide in site.data.guides %}
+        {% assign doc_name = guide.slug | append: '.html' %}
+        <a href="{{ home }}{{ doc_name }}"{% if file == doc_name %} aria-current="page"{% endif %}>{{ guide[page.lang].title | escape }}</a>
+      {% endfor %}
+    </nav>
+    <div class="wrap manual-layout">
       {% include manual-nav.html %}
       {% if file == 'document.html' %}
         {% include document.html %}

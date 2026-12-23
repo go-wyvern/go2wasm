@@ -60,12 +60,31 @@
   if (select) {
     const samples = document.querySelectorAll('[data-example]')
     for (const example of samples) {
-      const pre = example.querySelector('pre')
-      const numbers = document.createElement('span')
-      numbers.className = 'line-numbers'
-      numbers.setAttribute('aria-hidden','true')
-      numbers.textContent = pre.textContent.trimEnd().split('\n').map((_,i)=>i+1).join('\n')
-      pre.prepend(numbers)
+      // Number logical lines so wrapped commands still copy verbatim.
+      const code = example.querySelector('code')
+      const lines = []
+      function newLine() {
+        const line = document.createElement('span')
+        line.className = 'example-line'
+        lines.push(line)
+        line.dataset.line = lines.length
+        return line
+      }
+      let line = newLine()
+      for (const token of code.childNodes) {
+        const parts = token.textContent.split('\n')
+        parts.forEach((part, i) => {
+          if (i) {
+            line.append('\n')
+            line = newLine()
+          }
+          const text = token.cloneNode(false)
+          text.textContent = part
+          line.append(text)
+        })
+      }
+      if (!line.textContent) lines.pop()
+      code.replaceChildren(...lines)
     }
     select.onchange = () => {
       for (const example of samples) example.hidden = example.id!==select.value

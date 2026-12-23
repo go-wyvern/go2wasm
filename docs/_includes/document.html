@@ -10,9 +10,9 @@
         <p>go2wasm is a pure Go compiler, CLI and SDK. It translates Go SSA directly to WebAssembly. Run the same Wasm bytes in a Go application or a browser.</p>
         <p>Start with a small function. Choose an example to see how to compile and call <code>Add(2, 3)</code>.</p>
       {% endif %}
-      <div class="manual-actions">
-        <a href="{{ home }}usage.html#quickstart">{% if zh %}开始使用{% else %}Get started{% endif %}</a>
-        <a href="{{ root }}play/{% if zh %}?lang=zh{% endif %}">{% if zh %}打开在线编辑器{% else %}Open playground{% endif %}<svg class="icon ext" aria-hidden="true"><use href="#external"/></svg></a>
+      <div class="actions">
+        <a class="btn primary" href="{{ home }}usage.html#quickstart">{% if zh %}开始使用{% else %}Get started{% endif %}</a>
+        <a class="btn" href="{{ root }}play/{% if zh %}?lang=zh{% endif %}">{% if zh %}打开在线编辑器{% else %}Open playground{% endif %}<svg class="icon ext" aria-hidden="true"><use href="#external"/></svg></a>
       </div>
     </div>
     <div class="example-window">
@@ -65,9 +65,9 @@ session.stop(){% endhighlight %}
       </div>
     </div>
   </section>
-  <div class="learn-heading">
+  <div class="section-head learn-heading">
     <h2>{% if zh %}常用示例{% else %}Explore examples{% endif %}</h2>
-    <a href="{{ repo }}/tree/main/examples">{% if zh %}查看全部源码{% else %}All examples{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+    <a class="next" href="{{ repo }}/tree/main/examples">{% if zh %}查看全部源码{% else %}All examples{% endif %}<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
   </div>
   <div class="learn-cards">
     <a href="{{ home }}usage.html#sdk"><svg class="icon" aria-hidden="true"><use href="#code"/></svg>
