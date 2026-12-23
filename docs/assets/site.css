@@ -51,15 +51,12 @@ a:focus-visible,button:focus-visible {outline:3px solid #437bff;outline-offset:4
 }
 .hero-grid {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center;min-height:582px;position:relative;padding-block:64px}
 .intro {position:relative;z-index:1}
-.status {display:inline-flex;gap:9px;align-items:center;font:600 12px/1.35 var(--mono);text-transform:uppercase;letter-spacing:1.35px;color:var(--blue)}
-.status::before {content:"";width:8px;height:8px;border-radius:50%;background:var(--blue);box-shadow:0 0 0 4px #2d59ff14;margin-inline:4px}
 h1,h2,h3 {font-weight:700;line-height:1.14;text-wrap:balance}
-.hero h1 {font-size:clamp(64px,6.32vw,88px);line-height:1.035;letter-spacing:-.032em;word-spacing:.025em;margin:21px 0 24px}
+.hero h1 {font-size:clamp(64px,6.32vw,88px);line-height:1.035;letter-spacing:-.032em;word-spacing:.025em;margin-bottom:24px}
 .hero h1 span {color:var(--blue)}
 .hero p {font-size:20px;line-height:1.6;color:var(--text);max-width:490px;text-wrap:pretty}
 :lang(zh-CN) .hero h1 {font-size:clamp(56px,5.75vw,79px);line-height:1.16;letter-spacing:-.025em}
 :lang(zh-CN) .hero p {max-width:475px;line-height:1.8;font-size:19px}
-:lang(zh-CN) .status {font-size:14px;line-height:1.5;letter-spacing:1px}
 .actions {gap:14px;margin-top:33px;flex-wrap:wrap}
 .btn {border-radius:9px;background:white;padding:0 22px;min-height:51px;justify-content:center;font-weight:600;gap:14px;border:1px solid #cbd6e9;box-shadow:0 2px 4px #092b7308;transition:background .16s,border-color .16s}
 .btn:hover {border-color:#9ab3fb}
@@ -168,8 +165,8 @@ h1,h2,h3 {font-weight:700;line-height:1.14;text-wrap:balance}
   .github span,.github .ext {display:none}
   .hero-grid {grid-template-columns:1fr;padding-block:44px 14px;max-width:498px}
   .hero::before {mask-image:linear-gradient(transparent 32%,#0006)}
-  .hero h1 {font-size:clamp(48px,14vw,72px);margin:18px 0}
-  :lang(zh-CN) .hero h1 {font-size:clamp(40px,12.3vw,64px);margin:16px 0}
+  .hero h1 {font-size:clamp(48px,14vw,72px);margin-bottom:18px}
+  :lang(zh-CN) .hero h1 {font-size:clamp(40px,12.3vw,64px);margin-bottom:16px}
   .hero p,:lang(zh-CN) .hero p {font-size:17px}
   .hero-art {width:106%;margin:15px -3% 0}
   .section-head,.proposal {align-items:flex-start;flex-direction:column}
