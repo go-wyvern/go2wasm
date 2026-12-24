@@ -4,7 +4,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/go-wyvern/go2wasm/ci.yml?branch=main&label=CI&logo=github)](https://github.com/go-wyvern/go2wasm/actions/workflows/ci.yml?query=branch%3Amain)
 [![Page](https://img.shields.io/github/actions/workflow/status/go-wyvern/go2wasm/pages.yml?branch=main&label=Page&logo=github)](https://github.com/go-wyvern/go2wasm/actions/workflows/pages.yml?query=branch%3Amain)
 [![Codecov](https://codecov.io/gh/go-wyvern/go2wasm/branch/main/graph/badge.svg)](https://app.codecov.io/gh/go-wyvern/go2wasm)
-[![wasm](https://img.shields.io/endpoint?url=https%3A%2F%2Fgo-wyvern.github.io%2Fgo2wasm-bench%2Fapi%2Fwasm.json)](https://go-wyvern.github.io/go2wasm-bench/?workload=run#trends)
+[![WebAssembly wasm32](https://img.shields.io/badge/WebAssembly-wasm32-654FF0?logo=webassembly&logoColor=white)](docs/architecture.md)
 [![benchmark](https://img.shields.io/endpoint?url=https%3A%2F%2Fgo-wyvern.github.io%2Fgo2wasm-bench%2Fapi%2Fbenchmark.json)](https://go-wyvern.github.io/go2wasm-bench/)
 [![Playground](https://img.shields.io/badge/Playground-Run%20Go-654FF0?logo=webassembly&logoColor=white)](https://go-wyvern.github.io/go2wasm/play/)
 
@@ -317,7 +317,7 @@ Each commit on `main` triggers the [SPX workflow](https://github.com/go-wyvern/g
 
 ### Go 1.26.0 upstream results
 
-CI calls [go2wasm-bench](https://github.com/go-wyvern/go2wasm-bench), downloads its report and checks the compiler commit. The `benchmark` badge counts passing Go 1.26.0 single-file runs. The `wasm` badge shows the median module size of those passes. The [dashboard](https://go-wyvern.github.io/go2wasm-bench/) shows the exact compiler commit and downloads for all four checks.
+CI calls [go2wasm-bench](https://github.com/go-wyvern/go2wasm-bench), downloads its report and checks the compiler commit. The `benchmark` badge counts passing Go 1.26.0 single-file runs. The WebAssembly wasm32 badge identifies the output architecture. The [dashboard](https://go-wyvern.github.io/go2wasm-bench/) shows the exact compiler commit and downloads for all four checks.
 
 | Test scope | Passed / eligible | Pass rate |
 | --- | ---: | ---: |
