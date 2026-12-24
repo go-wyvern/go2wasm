@@ -52,9 +52,24 @@ func loadWeb(host js.Value, code []byte) (result *Instance, err error) {
 	web := js.Global().Get("WebAssembly")
 	module := web.Get("Module").New(data)
 	guest := web.Get("Instance").New(module, map[string]any{"host": host}).Get("exports")
+	return NewWebInstance(host, guest)
+}
+
+// NewWebInstance wraps an already-instantiated Guest that was linked against
+// host. It is useful for environments such as native mini-program runtimes
+// whose WebAssembly API performs instantiation asynchronously outside Go.
+// The Guest must expose the normal go2wasm close function and main handle.
+func NewWebInstance(host js.Value, guest js.Value) (result *Instance, err error) {
+	wasmrt.EndBurst()
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("WebAssembly: %v", p)
+		}
+	}()
 	if guest.Get("__go2wasm_close").Type() != js.TypeFunction {
 		return nil, errors.New("missing guest close export")
 	}
+	web := js.Global().Get("WebAssembly")
 	closeGuest := func() error { guest.Call("__go2wasm_close"); return nil }
 	defer func() {
 		if result == nil {
