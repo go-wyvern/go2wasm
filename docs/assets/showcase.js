@@ -22,6 +22,17 @@ if (validID(id)) {
   })
 }
 
+const miniProgramOpen = document.getElementById('mini-program-open')
+const miniProgramDialog = document.getElementById('mini-program-dialog')
+const miniProgramVideo = document.getElementById('mini-program-video')
+if (miniProgramOpen && miniProgramDialog && miniProgramVideo) {
+  miniProgramOpen.addEventListener('click', () => miniProgramDialog.showModal())
+  miniProgramDialog.addEventListener('close', () => {
+    miniProgramVideo.pause()
+    miniProgramVideo.currentTime = 0
+  })
+}
+
 function openGame(id) {
   player.searchParams.set('game',id)
   if (page.searchParams.get('mode') === 'source') player.searchParams.set('mode','source')
