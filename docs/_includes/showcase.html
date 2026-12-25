@@ -26,6 +26,17 @@
         <small id="chart-note"></small>
       </section>
     </div>
+    <section class="mini-program-pick" aria-labelledby="mini-program-title">
+      <button id="mini-program-open" class="mini-program-card" type="button">
+        <span class="mini-program-art"><img src="{{ root }}assets/miniprogram-demo-cover.jpg" alt=""></span>
+        <span class="mini-program-copy">
+          <small>{% if zh %}小程序推荐{% else %}MINI-PROGRAM PICK{% endif %}</small>
+          <strong id="mini-program-title">{% if zh %}游戏视频录制 Demo{% else %}Game video recording demo{% endif %}</strong>
+          <span>{% if zh %}点击查看当前小程序的视频录制效果{% else %}Click to preview the current mini-program recording flow{% endif %} <b aria-hidden="true">→</b></span>
+        </span>
+        <span class="mini-program-qr" aria-label="{% if zh %}小程序二维码占位{% else %}Mini-program QR code placeholder{% endif %}">{% if zh %}二维码{% else %}QR{% endif %}</span>
+      </button>
+    </section>
     <div class="shelf-head">
       <h2>{% if zh %}全部游戏{% else %}All games{% endif %} <span id="count" role="status"></span></h2>
       <label class="game-search">
@@ -47,4 +58,14 @@
   </p>
   <iframe id="spx-player" title="{{ page.title }}" allow="fullscreen; autoplay; gamepad" allowfullscreen></iframe>
 </section>
+<dialog id="mini-program-dialog" class="mini-program-dialog">
+  <form method="dialog" class="mini-program-dialog-bar">
+    <strong>{% if zh %}游戏视频录制 Demo{% else %}Game video recording demo{% endif %}</strong>
+    <button aria-label="{% if zh %}关闭视频{% else %}Close video{% endif %}">×</button>
+  </form>
+  <video id="mini-program-video" controls preload="metadata" poster="{{ root }}assets/miniprogram-demo-cover.jpg" playsinline>
+    <source src="https://go2wasm.gopluscdn.com/videos/0ef87c9518b34c290e2e17faad1efb1c.mov" type="video/quicktime">
+    {% if zh %}当前浏览器不支持视频播放。{% else %}Your browser does not support video playback.{% endif %}
+  </video>
+</dialog>
 <script type="module" src="{{ root }}assets/showcase.js"></script>

@@ -36,6 +36,22 @@
 #picks button::after {content:"";display:block;width:6px;height:6px;border-radius:10px;background:#92a5ca}
 #picks button[aria-pressed=true]::after {width:21px;background:white}
 .leaderboard {border:1px solid var(--line);border-radius:20px;padding:20px 22px 16px}
+.mini-program-pick {margin-top:22px}
+.mini-program-card {display:grid;grid-template-columns:220px 1fr 132px;align-items:center;gap:22px;width:100%;padding:14px 18px 14px 14px;border:1px solid var(--line);border-radius:18px;background:linear-gradient(110deg,#f5f8ff,#fff);text-align:left;box-shadow:0 7px 24px #2842730d;cursor:pointer}
+.mini-program-card:hover {border-color:#a9befb;box-shadow:0 10px 28px #2842731a;transform:translateY(-1px)}
+.mini-program-art {display:block;overflow:hidden;border-radius:12px;aspect-ratio:16/9;background:#dfe7fb}
+.mini-program-art img {display:block;width:100%;height:100%;object-fit:cover}
+.mini-program-copy {display:grid;gap:7px}
+.mini-program-copy small {color:var(--blue);font-size:11px;font-weight:700;letter-spacing:.13em}
+.mini-program-copy strong {font-size:22px;letter-spacing:-.025em}
+.mini-program-copy>span {color:var(--text);font-size:14px}
+.mini-program-copy b {color:var(--blue);font-size:18px}
+.mini-program-qr {display:grid;place-items:center;height:102px;border:1px dashed #b9c5d8;border-radius:12px;background:#eef1f6;color:#8b96a9;font-weight:650;font-size:14px}
+.mini-program-dialog {width:min(860px,calc(100vw - 32px));padding:0;border:0;border-radius:16px;background:#0b1530;box-shadow:0 24px 80px #08132bcc;overflow:hidden}
+.mini-program-dialog::backdrop {background:#09142b99;backdrop-filter:blur(3px)}
+.mini-program-dialog-bar {display:flex;align-items:center;justify-content:space-between;padding:13px 16px;color:#fff;background:#101e3e}
+.mini-program-dialog-bar button {color:#fff;font-size:26px;line-height:1;padding:0 4px}
+.mini-program-dialog video {display:block;width:100%;max-height:78vh;background:#050a17}
 .leaderboard h2 {font-size:21px;gap:8px;letter-spacing:-.03em}
 .leaderboard .icon {color:var(--blue)}
 .board-modes {display:flex;background:#f1f4fb;border-radius:9px;padding:3px}
@@ -112,6 +128,11 @@
   .caption h3 {font-size:15px}
   .caption small {font-size:11px}
   .caption::after {display:none}
+  .mini-program-card {grid-template-columns:1fr auto;gap:13px;padding:10px}
+  .mini-program-art {grid-column:1/-1}
+  .mini-program-copy strong {font-size:19px}
+  .mini-program-copy>span {font-size:13px}
+  .mini-program-qr {width:76px;height:76px;font-size:12px}
 }
 @media(max-width:390px){
   .arcade-head h1 {font-size:25px}
